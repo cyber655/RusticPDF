@@ -34,6 +34,7 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             pdf_editor::snap::install();
             let mut app = App::new(&cc.egui_ctx, engine, Settings::load());
+            app.look_for_updates_daily();
             if let Some(f) = file {
                 app.open_path(&f);
             }

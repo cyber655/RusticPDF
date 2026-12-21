@@ -3,6 +3,7 @@
 
 use egui_kittest::{Harness, kittest::Queryable};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
+use pdf_editor::app::updates::{Source, Version};
 use pdf_editor::app::{App, Settings};
 use pdf_editor::document::Pdf;
 use pdf_editor::pdfium::Engine;
@@ -2810,4 +2811,73 @@ fn scroll_to_end_of_first_page(h: &mut Ui) {
         wheel(h, -100.0);
     }
     settle(h);
+}
+
+/// An app that finds the given answer instead of asking GitHub.
+fn with_updates<'a>(settings: impl Fn() -> Settings + 'a, latest: fn(&str) -> anyhow::Result<Option<Version>>) -> Ui<'a> {
+    let mut h = start_with(None, settings);
+    app(&mut h).updates.source = Source { repository: "https://github.com/a/b", latest };
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn a_newer_version_is_offered_for_download() {
+    let mut h = with_updates(Settings::default, |_| Ok(Some([999, 0, 0])));
+    shot(&mut h, "update-search");
+    h.get_by_label("Check for updates").click();
+    settle(&mut h);
+    shot(&mut h, "update-found");
+    assert!(h.query_by_label("Version 999.0.0 is available.").is_some());
+    h.get_by_label("Download").click();
+    h.step();
+    let opened = h.output().platform_output.commands.iter().any(
+        |c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url == "https://github.com/a/b/releases/latest"),
+    );
+    assert!(opened);
+    h.get_by_label("Later").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Version 999.0.0 is available.").is_none());
+}
+
+#[test]
+fn a_search_without_a_result_is_answered_only_if_asked() {
+    let newest = "You have the newest version, ";
+    for (latest, answer) in [
+        ((|_| Ok(Some([0, 0, 1]))) as fn(&str) -> _, newest),
+        (|_| Ok(None), newest),
+        (|_| Err(anyhow::anyhow!("no internet")), "Could not look for updates: no internet"),
+    ] {
+        let mut h = with_updates(Settings::default, latest);
+        app(&mut h).look_for_updates_daily();
+        settle(&mut h);
+        assert_eq!(app(&mut h).message_text(), None);
+        h.get_by_label("Check for updates").click();
+        settle(&mut h);
+        assert!(app(&mut h).message_text().unwrap().starts_with(answer));
+        assert!(h.query_by_label("Download").is_none());
+    }
+}
+
+#[test]
+fn updates_are_searched_once_a_day_and_never_if_turned_off() {
+    let path = std::env::temp_dir().join(format!("pdf-editor-updates-{}/settings.txt", std::process::id()));
+    let open = || with_updates(|| Settings::load_from(path.clone()), |_| Ok(Some([999, 0, 0])));
+    let found = |h: &mut Ui| {
+        app(h).look_for_updates_daily();
+        settle(h);
+        h.query_by_label("Download").is_some()
+    };
+    assert!(found(&mut open()));
+    assert!(!found(&mut open()), "already searched today");
+    // The next day, but turned off.
+    let mut settings = Settings::load_from(path.clone());
+    settings.updates_checked = "2020-01-01".into();
+    settings.save();
+    let mut h = open();
+    h.get_by_label("Check once a day").click();
+    h.run_steps(2);
+    assert!(!found(&mut h));
+    assert!(!found(&mut open()), "still turned off after a restart");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

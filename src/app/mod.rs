@@ -10,6 +10,7 @@ mod platform;
 mod settings;
 mod sidebar;
 mod textures;
+pub mod updates;
 mod website;
 
 use crate::document::Pdf;
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use textures::Textures;
+use updates::Updates;
 
 pub const ACCENT: Color32 = Color32::from_rgb(37, 120, 235);
 
@@ -80,6 +82,7 @@ pub struct App {
     quitting: bool,
     title: String,
     settings: Settings,
+    pub updates: Updates,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
     /// It got the keys pressed in this frame, even if that has just ended it.
@@ -135,6 +138,7 @@ impl App {
             quitting: false,
             title: String::new(),
             settings,
+            updates: Updates::default(),
             typing: None,
             number_has_keys: false,
             enter_shown: None,
@@ -647,12 +651,13 @@ impl App {
 
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
-        self.textures.is_idle()
+        self.textures.is_idle() && self.updates.is_idle()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = self.ctx.clone();
         self.textures.poll(&ctx);
+        self.poll_updates();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
             if self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) {
@@ -667,6 +672,7 @@ impl App {
             website::beside(ui, |ui| self.toolbar(ui));
             ui.add_space(3.0);
         });
+        self.update_bar(ui);
         if self.open.is_some() {
             self.show_sidebar(ui);
             self.show_panel(ui);
@@ -699,6 +705,8 @@ impl App {
             if ui.button("Open…").clicked() {
                 self.start(Next::OpenDialog);
             }
+            ui.add_space((ui.available_height() - 110.0).max(20.0));
+            self.update_settings(ui);
         });
         if hovering {
             let r = ui.max_rect().shrink(14.0);

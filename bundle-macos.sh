@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds "dist/PDF Editor.app", which runs without Rust or this folder, and a
-# .zip of it to pass on.
+# .dmg to pass on: it shows the app next to the Applications folder.
 set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.cargo/bin:$PATH"
@@ -10,7 +10,7 @@ cargo build --release
 # still open would crash it.
 final="dist/PDF Editor.app"
 app="dist/new/PDF Editor.app"
-rm -rf dist/new
+rm -rf dist/new dist/dmg
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp target/release/pdf-editor "$app/Contents/MacOS/pdf-editor"
 cp vendor/pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
@@ -38,7 +38,10 @@ codesign --force --sign - "$app"
 rm -rf "$final"
 mv "$app" "$final"
 rmdir dist/new
-zip="dist/PDF-Editor-$version-macos-$(uname -m).zip"
-rm -f "$zip"
-ditto -c -k --keepParent "$final" "$zip"
-echo "Built $final and $zip"
+dmg="dist/PDF-Editor-$version-macos-$(uname -m).dmg"
+mkdir dist/dmg
+ditto "$final" "dist/dmg/PDF Editor.app"
+ln -s /Applications dist/dmg/Applications
+hdiutil create -quiet -ov -volname "PDF Editor" -srcfolder dist/dmg -format UDZO "$dmg"
+rm -rf dist/dmg
+echo "Built $final and $dmg"

@@ -6,7 +6,7 @@
 
 Edit text, pictures and pages directly in the PDF.
 
-[Features](#features) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
+[Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
@@ -83,12 +83,23 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 
 <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd> also works for copy, paste and print.
 
+## Install
+
+Download the .dmg from the [latest release](../../releases/latest), open it and drag the editor into the Applications folder.
+It needs macOS 13 or newer and a Mac with Apple Silicon.
+
+The app is not signed by Apple, so macOS blocks it the first time. Open it once, then go to
+**System Settings → Privacy & Security** and click **Open Anyway**.
+
+Once a day the editor asks GitHub for a newer version and offers the download. It sends nothing about your files, and the
+start screen has a switch to turn this off.
+
 ## Build
 
 You need [Rust](https://rustup.rs). On a Mac with Apple Silicon it works right away:
 
 ```sh
-./bundle-macos.sh           # builds "dist/PDF Editor.app" and a .zip of it
+./bundle-macos.sh           # builds "dist/PDF Editor.app" and a .dmg to pass on
 cargo run --release         # or run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
@@ -96,7 +107,7 @@ cargo clippy --all-targets  # linter, rules are in Cargo.toml
 
 `vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). On another platform, replace it with the
-matching download. The finished app needs macOS 13 or newer.
+matching download.
 
 ## How it works
 

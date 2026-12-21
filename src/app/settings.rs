@@ -11,16 +11,28 @@ pub struct Settings {
     pub granularity: Granularity,
     /// Text below makes way for text that gets longer.
     pub make_room: bool,
+    pub look_for_updates: bool,
+    /// The day of the last search for updates, like "2026-12-31".
+    pub updates_checked: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { path: None, panel_open: true, granularity: Granularity::Paragraph, make_room: true }
+        Self {
+            path: None,
+            panel_open: true,
+            granularity: Granularity::Paragraph,
+            make_room: true,
+            look_for_updates: true,
+            updates_checked: String::new(),
+        }
     }
 }
 
 const PANEL_CLOSED: &str = "panel=closed";
 const NO_ROOM: &str = "text_below=stays";
+const NO_UPDATES: &str = "updates=off";
+const UPDATES_CHECKED: &str = "updates_checked=";
 const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Paragraph, "select=paragraph"),
     (Granularity::Line, "select=line"),
@@ -43,6 +55,8 @@ impl Settings {
             panel_open: !has(PANEL_CLOSED),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
             make_room: !has(NO_ROOM),
+            look_for_updates: !has(NO_UPDATES),
+            updates_checked: text.lines().find_map(|l| l.trim().strip_prefix(UPDATES_CHECKED)).unwrap_or_default().into(),
         }
     }
 
@@ -56,7 +70,9 @@ impl Settings {
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
-        let _ = std::fs::write(path, format!("{panel}\n{select}\n{room}\n"));
+        let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
+        let checked = &self.updates_checked;
+        let _ = std::fs::write(path, format!("{panel}\n{select}\n{room}\n{updates}\n{UPDATES_CHECKED}{checked}\n"));
     }
 }
 
