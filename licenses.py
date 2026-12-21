@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Collects the licenses of everything that is part of the finished app.
 
-Usage: licenses.py <folder>. Called by bundle-macos.sh. Fails if a library
-comes without a license text and none can be found for it.
+Usage: licenses.py <folder> <folder of PDFium>. Called by the bundle scripts.
+Fails if a library comes without a license text and none can be found for it.
 """
 
 import json
@@ -35,7 +35,7 @@ SOFTWARE."""
 
 
 def run(*command):
-    return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout
 
 
 def shipped_packages():
@@ -64,10 +64,12 @@ def own_texts(package):
 def standard_text(package):
     """For libraries that name their license but do not include its text."""
     if "Apache-2.0" in package["license"]:
-        return (ROOT / "LICENSE").read_text().strip()
+        return (ROOT / "LICENSE").read_text(encoding="utf-8").strip()
     if package["license"] == "MIT":
         authors = ", ".join(re.sub(r"\s*<.*?>", "", a) for a in package["authors"])
         return f"Copyright (c) {authors}\n\n{MIT}"
+    if package["license"] == "BSL-1.0":
+        return (ROOT / "vendor/pdfium/licenses/dragonbox-Boost.txt").read_text(encoding="utf-8").strip()
     return None
 
 
@@ -103,21 +105,21 @@ def rust_libraries():
 
 
 def glyph_list():
-    lines = (ROOT / "assets/glyphlist.txt").read_text().splitlines()
+    lines = (ROOT / "assets/glyphlist.txt").read_text(encoding="utf-8").splitlines()
     end = next(i for i, line in enumerate(lines) if not line.startswith("#"))
     return "\n".join(line[2:] for line in lines[:end]) + "\n"
 
 
 def main():
-    out = Path(sys.argv[1])
+    out, pdfium = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     count, text = rust_libraries()
-    (out / "Rust libraries.txt").write_text(text)
-    (out / "Adobe Glyph List.txt").write_text(glyph_list())
+    (out / "Rust libraries.txt").write_text(text, encoding="utf-8")
+    (out / "Adobe Glyph List.txt").write_text(glyph_list(), encoding="utf-8")
     std = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copy(std, out / "Rust standard library.html")
-    shutil.copytree(ROOT / "vendor/pdfium/licenses", out / "PDFium", dirs_exist_ok=True)
-    shutil.copy(ROOT / "vendor/pdfium/LICENSE", out / "PDFium/LICENSE.txt")
+    shutil.copytree(pdfium / "licenses", out / "PDFium", dirs_exist_ok=True)
+    shutil.copy(pdfium / "LICENSE", out / "PDFium/LICENSE.txt")
     print(f"Licenses of {count} Rust libraries, PDFium and the Adobe Glyph List collected")
 
 

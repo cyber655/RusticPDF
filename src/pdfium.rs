@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_ulong, c_void};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 type Doc = *mut c_void;
 type Page = *mut c_void;
@@ -130,8 +131,10 @@ fn library_candidates() -> Vec<PathBuf> {
         dirs.push(dir.to_path_buf());
         dirs.push(dir.join("../Frameworks"));
     }
-    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium/lib"));
-    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium/bin"));
+    // While developing. Other systems than macOS use what fetch-pdfium.sh downloads.
+    let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    let downloaded = vendor.join(format!("pdfium-{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+    dirs.extend([vendor.join("pdfium/lib"), downloaded.join("lib"), downloaded.join("bin")]);
     dirs.into_iter().map(|d| d.join(&name)).collect()
 }
 
@@ -275,6 +278,14 @@ pub type StdWidths = HashMap<&'static str, HashMap<char, f64>>;
 
 type Job = Box<dyn FnOnce(&Pdfium) + Send>;
 
+/// PDFium crashes if two threads use it at once, even with different documents.
+/// The app has one engine, but nothing keeps a test from starting another.
+static IN_USE: Mutex<()> = Mutex::new(());
+
+fn use_alone() -> MutexGuard<'static, ()> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Handle to the thread that owns PDFium.
 #[derive(Clone)]
 pub struct Engine {
@@ -286,15 +297,21 @@ impl Engine {
     pub fn start() -> Result<Self> {
         let (jobs, inbox): (Sender<Job>, Receiver<Job>) = channel();
         let (ready, started) = channel();
-        std::thread::Builder::new().name("pdfium".into()).spawn(move || match Pdfium::load() {
-            Ok(p) => {
-                let _ = ready.send(Ok(p.standard_widths()));
-                for job in inbox {
-                    job(&p);
+        std::thread::Builder::new().name("pdfium".into()).spawn(move || {
+            let alone = use_alone();
+            let started = Pdfium::load().map(|p| (p.standard_widths(), p));
+            drop(alone);
+            match started {
+                Ok((widths, p)) => {
+                    let _ = ready.send(Ok(widths));
+                    for job in inbox {
+                        let _alone = use_alone();
+                        job(&p);
+                    }
                 }
-            }
-            Err(e) => {
-                let _ = ready.send(Err(e));
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                }
             }
         })?;
         let std_widths = started.recv().context("PDFium did not start")??.into();

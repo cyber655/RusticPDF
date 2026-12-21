@@ -2,6 +2,9 @@
 /target
 /dist
 
+# Downloaded by fetch-pdfium.sh
+/vendor/pdfium-*
+
 # Rust tooling
 *.rs.bk
 *.profraw

@@ -16,7 +16,7 @@ cp target/release/pdf-editor "$app/Contents/MacOS/pdf-editor"
 cp vendor/pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
 cp assets/icon.icns "$app/Contents/Resources/"
 cp LICENSE NOTICE "$app/Contents/Resources/"
-python3 licenses.py "$app/Contents/Resources/Licenses"
+python3 licenses.py "$app/Contents/Resources/Licenses" vendor/pdfium
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

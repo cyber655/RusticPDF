@@ -1,5 +1,6 @@
 //! Printing through the dialog of the operating system, which brings the
 //! preview, the choice of printer and paper, page ranges and "Save as PDF".
+//! That is macOS only; elsewhere the PDF viewer of the system takes over.
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -173,7 +174,27 @@ mod native {
 #[cfg(target_os = "macos")]
 pub use native::{show_dialog, to_file};
 
+/// Without a print dialog of our own, the PDF viewer of the system prints. It
+/// opens a copy, so that changes that are not saved yet are included.
 #[cfg(not(target_os = "macos"))]
-pub fn show_dialog(_pdf: &[u8], _title: &str) -> anyhow::Result<()> {
-    anyhow::bail!("Printing is only available on macOS so far. Save the file and print it from a PDF viewer.")
+pub fn show_dialog(pdf: &[u8], title: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let path = private_folder()?.join(std::path::Path::new(title).file_name().unwrap_or("Document.pdf".as_ref()));
+    std::fs::write(&path, pdf)?;
+    let viewer = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(viewer).arg(&path).spawn().context("No PDF viewer found to print with")?;
+    Ok(())
+}
+
+/// A new folder for temporary files that other users cannot look into.
+#[cfg(not(target_os = "macos"))]
+fn private_folder() -> std::io::Result<std::path::PathBuf> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let folder = std::env::temp_dir().join(format!("pdf-editor-{}-{now}", std::process::id()));
+    #[allow(unused_mut)]
+    let mut new = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    new.create(&folder)?;
+    Ok(folder)
 }

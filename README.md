@@ -25,7 +25,7 @@ By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**: in
 - **Pictures**: add, move, turn and resize them, with the mouse or with exact numbers.
 - **Pages**: drop in other PDFs, drag pages to reorder them, add empty ones, delete what you don't need.
 - **History**: undo everything, or jump back to any of the last 200 changes.
-- **Print**: with a preview, in original size, including changes you have not saved yet.
+- **Print**, including changes you have not saved yet.
 - **Every PDF version** from 1.0 to 2.0 can be opened and edited.
 
 <details>
@@ -55,11 +55,12 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
 
-**Printing** opens the macOS dialog. Pages are centered on the paper and only made smaller if they do not fit.
+**Printing** opens the macOS dialog with a preview. Pages are centered on the paper in original size and only made smaller if
+they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where you can print it.
 
 **Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before.
 
-**Window.** Dragging it to the top of the screen makes it fill the screen; dragging it away brings the old size back.
+**Window** (macOS). Dragging it to the top of the screen makes it fill the screen; dragging it away brings the old size back.
 
 </details>
 
@@ -81,33 +82,44 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 | <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis |
 | Pinch or <kbd>⌘</kbd> scroll | Zoom |
 
-<kbd>Ctrl</kbd> instead of <kbd>⌘</kbd> also works for copy, paste and print.
+On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste and print.
 
 ## Install
 
-Download the .dmg from the [latest release](../../releases/latest), open it and drag the editor into the Applications folder.
-It needs macOS 13 or newer and a Mac with Apple Silicon.
+Download the file for your computer from the [latest release](../../releases/latest):
 
-The app is not signed by Apple, so macOS blocks it the first time. Open it once, then go to
-**System Settings → Privacy & Security** and click **Open Anyway**.
+| System | File | Then |
+|---|---|---|
+| **macOS** 13 or newer, Apple Silicon | `macos-arm64.dmg` | Open it and drag the editor into the Applications folder |
+| **Windows** 10 or 11 | `windows-x64.zip` (most computers) or `windows-arm64.zip` | Unpack it and start `PDF Editor.exe` |
+| **Linux** | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `pdf-editor` |
+
+The editor is not signed, so the system warns you the first time:
+
+- **macOS** blocks it. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows** may show a blue window. Click **More info**, then **Run anyway**.
 
 Once a day the editor asks GitHub for a newer version and offers the download. It sends nothing about your files, and the
 start screen has a switch to turn this off.
 
 ## Build
 
-You need [Rust](https://rustup.rs). On a Mac with Apple Silicon it works right away:
+You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, use Git Bash.
 
 ```sh
-./bundle-macos.sh           # builds "dist/PDF Editor.app" and a .dmg to pass on
-cargo run --release         # or run it directly
+./fetch-pdfium.sh           # only on Windows and Linux: downloads PDFium
+cargo run --release         # run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
+./bundle-macos.sh           # builds the .app and .dmg into "dist"
+./bundle.sh                 # the same for Windows (.zip) and Linux (.tar.gz)
 ```
 
 `vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
-[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). On another platform, replace it with the
-matching download.
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries).
+
+[GitHub Actions](.github/workflows/build.yml) tests and builds all systems. For a new release, raise the version in
+`Cargo.toml` and `Cargo.lock`, and push a tag with the same number, such as `v0.2.0`. Then publish the draft that appears under Releases.
 
 ## How it works
 
@@ -121,4 +133,4 @@ byte of the page alone. [`src/lib.rs`](src/lib.rs) has an overview of the module
 
 PDFium and the Adobe Glyph List keep their own licenses, see `vendor/pdfium/LICENSE`,
 `vendor/pdfium/licenses` and the top of `assets/glyphlist.txt`. The finished app contains these and the licenses of all
-Rust libraries in `Contents/Resources/Licenses`, collected by [`licenses.py`](licenses.py).
+Rust libraries in the folder `Licenses` (on a Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](licenses.py).
