@@ -9,6 +9,7 @@ use crate::lexer::{Op, Token, parse};
 use crate::pdfium::StdWidths;
 use crate::shape::{self, Shape};
 use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -48,14 +49,50 @@ pub enum Item {
 /// belong together.
 pub const BREAK_MARK: &[u8] = b"EdBreak";
 
+/// Marks text in a box whose width was chosen. A PDF does not know such boxes,
+/// and short lines do not show how wide theirs is.
+pub const BOX_MARK: &[u8] = b"EdBox";
+
+/// The box some text is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextBox {
+    /// All text of the box has the same number.
+    pub id: u32,
+    /// In parts of the font size, so that it grows with the letters.
+    pub width: f64,
+}
+
+impl TextBox {
+    /// The name in the content of the page, after [`BOX_MARK`].
+    pub fn name(&self) -> String {
+        format!("{}_{:.0}", self.id, self.width * 1000.0)
+    }
+
+    fn parse(name: &[u8]) -> Option<TextBox> {
+        let (id, width) = std::str::from_utf8(name).ok()?.split_once('_')?;
+        let width = width.parse::<u32>().ok().filter(|w| *w > 0)?;
+        Some(TextBox { id: id.parse().ok()?, width: width as f64 / 1000.0 })
+    }
+}
+
+/// What the marks in front of some text say.
+#[derive(Default)]
+struct Marks {
+    ops: Vec<usize>,
+    breaks: usize,
+    text_box: Option<TextBox>,
+}
+
 /// The text shown by one operator.
 #[derive(Clone)]
 pub struct Run {
     pub stream: usize,
     pub op: usize,
-    /// Number of typed line breaks in front, and the operator that says so.
+    /// Number of typed line breaks in front.
     pub breaks: usize,
-    pub mark: Option<usize>,
+    pub text_box: Option<TextBox>,
+    /// The operators that say so.
+    pub marks: Vec<usize>,
     pub font: usize,
     /// Resource name of the font.
     pub font_name: Vec<u8>,
@@ -83,6 +120,12 @@ impl Run {
             }
             Item::Adjust(a) => -a / 1000.0 * self.size * self.h_scale,
         }
+    }
+
+    /// Font size as it appears on the page.
+    pub fn visible_size(&self) -> f64 {
+        let m = self.matrix_at(0.0);
+        (m.a.hypot(m.b) * self.size).abs()
     }
 
     /// Text space at offset `x` into the run → page space.
@@ -205,6 +248,8 @@ pub struct Scene {
     pub lines: Vec<Line>,
     pub pictures: Vec<Picture>,
     pub drawings: Vec<Drawing>,
+    /// The paragraphs of the lines somebody has asked for, see [`Scene::paragraph`].
+    paragraphs: RefCell<HashMap<usize, Vec<usize>>>,
 }
 
 #[derive(Clone)]
@@ -329,6 +374,7 @@ impl Scene {
                 lines: vec![],
                 pictures: vec![],
                 drawings: vec![],
+                paragraphs: RefCell::default(),
             },
         };
         let gfx = Gfx {
@@ -367,6 +413,17 @@ impl Scene {
     /// known.
     pub fn breaks(&self, line: usize) -> usize {
         self.lines[line].runs.iter().map(|r| self.runs[*r].breaks).max().unwrap_or(0)
+    }
+
+    /// The box a line is in, if its width was chosen.
+    pub fn text_box(&self, line: usize) -> Option<TextBox> {
+        self.lines[line].runs.iter().find_map(|r| self.runs[*r].text_box)
+    }
+
+    /// Width of that box in points.
+    pub fn box_width(&self, line: usize) -> Option<f64> {
+        let run = self.lines[line].runs.iter().map(|r| &self.runs[*r]).find(|r| r.text_box.is_some())?;
+        Some(run.text_box?.width * run.visible_size())
     }
 
     /// Whether every letter in the range has a known meaning.
@@ -428,6 +485,17 @@ impl Scene {
         }
     }
 
+    /// The lines of the paragraph or list a line belongs to. That takes long on
+    /// pages with very much text, so it is only found out once.
+    pub fn paragraph(&self, line: usize) -> Vec<usize> {
+        if let Some(lines) = self.paragraphs.borrow().get(&line) {
+            return lines.clone();
+        }
+        let lines = paragraph(self, line);
+        self.paragraphs.borrow_mut().insert(line, lines.clone());
+        lines
+    }
+
     /// What is under a point (page space)? Text wins over the pictures and
     /// shapes behind it; among those the topmost wins.
     pub fn hit(&self, p: Point, g: Granularity, slack: f64) -> Option<Selection> {
@@ -439,7 +507,7 @@ impl Scene {
             let x = l.frame.invert()?.apply(p).0;
             let at = l.units.iter().position(|u| x < u.x1).unwrap_or(l.units.len() - 1);
             let units = match g {
-                Granularity::Paragraph => return Some(Selection::Paragraph(paragraph(self, i))),
+                Granularity::Paragraph => return Some(Selection::Paragraph(self.paragraph(i))),
                 Granularity::Line => 0..l.units.len(),
                 Granularity::Letter => at..at + 1,
                 Granularity::Word => l.word_at(at),
@@ -693,7 +761,7 @@ impl Builder<'_> {
         // Extent of the path being built, and whether it will become a clip.
         let (mut path, mut is_clip) = (Bounds::EMPTY, false);
         let mut path_start = None;
-        let mut mark = None;
+        let mut marks = Marks::default();
 
         for (oi, op) in ops.iter().enumerate() {
             let mut next_line = |tx: f64, ty: f64, x: &mut Option<f64>| {
@@ -809,14 +877,21 @@ impl Builder<'_> {
                     }
                     let runs = self.scene.runs.len();
                     x = x.and_then(|x| self.show(me, oi, op, &g, tlm, x));
-                    if let (Some((at, breaks)), Some(run)) = (mark.take(), self.scene.runs.get_mut(runs)) {
-                        (run.mark, run.breaks) = (Some(at), breaks);
+                    let marks = std::mem::take(&mut marks);
+                    if let Some(run) = self.scene.runs.get_mut(runs) {
+                        (run.marks, run.breaks, run.text_box) = (marks.ops, marks.breaks, marks.text_box);
                     }
                 }
                 b"MP" => {
-                    let count = op.name_arg().and_then(|n| n.strip_prefix(BREAK_MARK));
-                    let count = count.and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
-                    mark = count.filter(|n| (1..100).contains(n)).map(|n: usize| (oi, n));
+                    let name = op.name_arg().unwrap_or_default();
+                    let count = name.strip_prefix(BREAK_MARK).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
+                    if let Some(breaks) = count.filter(|n| (1..100).contains(n)) {
+                        marks.ops.push(oi);
+                        marks.breaks = breaks;
+                    } else if let Some(text_box) = name.strip_prefix(BOX_MARK).and_then(TextBox::parse) {
+                        marks.ops.push(oi);
+                        marks.text_box = Some(text_box);
+                    }
                 }
                 b"w" => g.line_width = op.nums::<1>().map_or(1.0, |n| n[0]),
                 b"g" | b"rg" | b"k" => g.fill = Paintbrush::set_by(op),
@@ -865,7 +940,8 @@ impl Builder<'_> {
             stream: me,
             op: oi,
             breaks: 0,
-            mark: None,
+            text_box: None,
+            marks: vec![],
             font,
             font_name,
             size: t.size,

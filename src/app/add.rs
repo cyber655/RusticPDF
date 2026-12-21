@@ -141,11 +141,14 @@ impl App {
 }
 
 /// Text for a screen position on a page that is drawn at `rect`. On a page
-/// without text it looks like the page before.
+/// without text it looks like the end of the page before.
 fn new_text(scene: &Scene, before: Option<&Scene>, rect: Rect, zoom: f32, pos: Pos2) -> NewText {
     let at = (pos - rect.min) / zoom;
-    let model = before.filter(|_| scene.lines.is_empty()).unwrap_or(scene);
-    let mut text = NewText::like(model, (at.x as f64, at.y as f64));
+    let at = (at.x as f64, at.y as f64);
+    let mut text = match before.filter(|_| scene.lines.is_empty()) {
+        Some(before) => NewText::like_end(before, at),
+        None => NewText::like(scene, at),
+    };
     // The position is at the middle of the letters.
     text.at.1 += MIDDLE * text.size;
     text

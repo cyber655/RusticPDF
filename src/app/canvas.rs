@@ -2,11 +2,12 @@
 
 use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
-use super::align::Aligned;
+use super::align::{self, Aligned, Edges};
+use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint};
 use crate::edit::{self, Cut, Format, NewText, Notes};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
-use crate::geom::{Affine, Point, Quad, quad_center, quad_contains};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::room::Room;
 use crate::scene::{Granularity, Line, Rgb, Scene, Selection};
 use crate::shape::{Kind, stretch};
@@ -130,6 +131,8 @@ enum Drag {
     /// Pull at the sides of a shape as it was at the start: -1 is left or down,
     /// 1 is right or up, 0 stays.
     Stretch { quad: Quad, sides: (i8, i8), total: Point },
+    /// Pull at the side of a text box. The text editor does that, see [`Pulled`].
+    Width(Side),
 }
 
 /// Shapes are smaller than this only by accident (points).
@@ -180,6 +183,41 @@ enum MouseUse {
     Text,
     /// A click anywhere else, which ends typing.
     Elsewhere,
+    /// The side of a box was released that was only selected before.
+    Released,
+}
+
+/// A grip of the text box that is being pulled.
+#[derive(Clone, Copy)]
+struct Pull {
+    grip: Grip,
+    pulled: Pulled,
+    /// The text was only selected before, so typing ends with this.
+    ends_typing: bool,
+}
+
+/// How everything was when a grip was grabbed.
+#[derive(Clone, Copy)]
+enum Pulled {
+    Side {
+        side: Side,
+        /// Where it was grabbed, along the baseline.
+        from: f64,
+        sides: (f64, f64),
+    },
+    Corner {
+        /// Where it was grabbed, in page space.
+        from: Point,
+        /// The opposite corner of the letters, which stays.
+        anchor: Point,
+        doubling: Point,
+        transform: Affine,
+        sides: (f64, f64),
+        /// The sides if they were chosen before, also by the last pull.
+        chosen: Option<(f64, f64)>,
+        /// End of the longest line.
+        widest: f64,
+    },
 }
 
 /// What happens to the typed text when typing ends.
@@ -236,6 +274,11 @@ pub struct TextEditor {
     /// Cursor movement by mouse: fixed end and moving end.
     set_cursor: Option<Cursor>,
     mouse_anchor: Option<usize>,
+    pull: Option<Pull>,
+    /// What the pulled side can line up with, once that is known.
+    edges: Option<Edges>,
+    /// Where it does, as displayed.
+    lined_up: Option<f64>,
     /// Restarts the blinking whenever the cursor moves.
     last_cursor: Cursor,
     moved_at: f64,
@@ -365,9 +408,9 @@ impl TextEditor {
 
     /// The text box: as wide as the column, as high as the text. One for each
     /// page the text is on.
-    fn outlines(&self) -> Vec<(ObjectId, Quad)> {
+    fn outlines(&self, zoom: f32) -> Vec<(ObjectId, Quad)> {
         let l = self.text_line();
-        let (left, right) = self.flow.sides();
+        let (left, right) = self.sides();
         let (mut x0, mut x1) = (left, right);
         let mut heights: Vec<(ObjectId, f64, f64, f64)> = vec![];
         for (x, y) in &self.carets {
@@ -378,13 +421,114 @@ impl TextEditor {
                 None => heights.push((page, lift, *y, *y)),
             }
         }
-        let pad = 0.15 * l.size;
+        let (beside, above) = text_box::pad(l.size, zoom * self.format.transform.det().abs().sqrt() as f32);
         let outline = |(page, lift, y0, y1)| {
-            let (low, high) = (y0 + l.descent * l.size - pad, y1 + l.ascent * l.size + pad);
+            let (low, high) = (y0 + l.descent * l.size - above, y1 + l.ascent * l.size + above);
             let frame = self.frame().then(&self.lifted(lift));
-            (page, crate::geom::quad_of(&frame, x0 - 2.0 * pad, low, x1 + 2.0 * pad, high))
+            (page, crate::geom::quad_of(&frame, x0 - beside, low, x1 + beside, high))
         };
         heights.into_iter().map(outline).collect()
+    }
+
+    /// Left and right side of the box, along the baseline.
+    fn sides(&self) -> (f64, f64) {
+        self.format.sides.unwrap_or(self.flow.sides())
+    }
+
+    /// The box on the first page on the screen, if its sides can be pulled. They
+    /// cannot if only one line of a paragraph is edited.
+    fn box_on_screen(&self, view: &View) -> Option<[Pos2; 4]> {
+        if !self.flow.whole && self.flow.lines.len() > 1 {
+            return None;
+        }
+        let (_, outline) = self.outlines(view.zoom).into_iter().find(|(page, _)| *page == self.page)?;
+        let (rect, to_view) = (view.rect_of(self.page)?, self.scene.page_box.to_view());
+        Some(outline.map(|p| {
+            let (x, y) = to_view.apply(p);
+            rect.min + vec2(x as f32, y as f32) * view.zoom
+        }))
+    }
+
+    /// Where a screen position is along the baseline.
+    fn along(&self, view: &View, pos: Pos2) -> Option<f64> {
+        let p = to_page(&self.scene, view.rect_of(self.page)?, view.zoom, pos)?;
+        Some(self.frame().invert()?.apply(p).0)
+    }
+
+    fn start_pull(&mut self, grip: Grip, view: &View, pos: Pos2, ends_typing: bool) {
+        (self.edges, self.lined_up) = (None, None);
+        let pulled = match grip {
+            Grip::Side(side) => self.along(view, pos).map(|from| Pulled::Side { side, from, sides: self.sides() }),
+            Grip::Corner(corner) => self.grab_corner(corner, view, pos),
+        };
+        self.pull = pulled.map(|pulled| Pull { grip, pulled, ends_typing });
+    }
+
+    fn grab_corner(&self, corner: usize, view: &View, pos: Pos2) -> Option<Pulled> {
+        let from = to_page(&self.scene, view.rect_of(self.page)?, view.zoom, pos)?;
+        let (_, outline) = self.outlines(view.zoom).into_iter().find(|(page, _)| *page == self.page)?;
+        let (frame, transform, sides) = (self.frame(), self.format.transform, self.sides());
+        let inverse = frame.invert()?;
+        let scale = transform.det().abs().sqrt();
+        let (_, above) = text_box::pad(self.text_line().size, view.zoom * scale as f32);
+        let (low, high) = (inverse.apply(outline[0]).1 + above, inverse.apply(outline[2]).1 - above);
+        let widest = self.carets.iter().map(|c| c.0).fold(sides.0 + 2.0 * self.text_line().size, f64::max);
+        let letters = quad_of(&frame, sides.0, low, widest, high);
+        Some(Pulled::Corner {
+            from,
+            anchor: letters[(corner + 2) % 4],
+            doubling: text_box::doubling(&letters, corner, view.zoom as f64),
+            transform,
+            sides,
+            chosen: self.format.sides,
+            widest,
+        })
+    }
+
+    /// With `is_free`, a side goes exactly where the mouse is.
+    fn pull_to(&mut self, pull: Pull, view: &View, pos: Pos2, is_free: bool) {
+        match pull.pulled {
+            Pulled::Side { side, from, sides } => self.pull_side_to(side, from, sides, view, pos, is_free),
+            Pulled::Corner { from, anchor, doubling, transform, sides, chosen, widest } => {
+                let rect = view.rect_of(self.page);
+                let Some(p) = rect.and_then(|r| to_page(&self.scene, r, view.zoom, pos)) else { return };
+                if p == from && transform == self.format.transform {
+                    return;
+                }
+                let k = text_box::factor((p.0 - from.0, p.1 - from.1), doubling).max(0.02);
+                let before = self.scene.lines[self.line].frame.then(&transform);
+                self.format.transform = transform.then(&Affine::scale(k, k).around(anchor));
+                self.format.sides = chosen;
+                if chosen.is_none() && self.scene.box_width(self.line).is_none() {
+                    let right = text_box::right_after(sides.1, widest, &before, &self.frame());
+                    self.format.sides = (right < sides.1 - 0.01).then_some((sides.0, right));
+                }
+            }
+        }
+    }
+
+    fn pull_side_to(&mut self, side: Side, from: f64, sides: (f64, f64), view: &View, pos: Pos2, is_free: bool) {
+        let Some(x) = self.along(view, pos) else { return };
+        let mut by = x - from;
+        if by == 0.0 && self.format.sides.is_none() {
+            return;
+        }
+        let at = if side == Side::Left { sides.0 } else { sides.1 };
+        // Only text that is upright as displayed lines up.
+        let to_view = self.frame().then(&self.scene.page_box.to_view());
+        let is_upright = to_view.a > 0.0 && to_view.b.abs() < 1e-3 * to_view.a;
+        let edges = self.edges.as_ref().filter(|_| is_upright && !is_free);
+        self.lined_up = edges.and_then(|e| e.closest(side, to_view.apply((at + by, 0.0)).0, view.zoom));
+        if let Some(x) = self.lined_up {
+            by = (x - to_view.e) / to_view.a - at;
+        }
+        let (first, last) = Flow::sides_on_page(&self.scene, &self.frame());
+        let least = 2.0 * self.text_line().size;
+        let (left, right) = sides;
+        self.format.sides = Some(match side {
+            Side::Left => ((left + by).max(first).min(right - least), right),
+            Side::Right => (left, (right + by).min(last).max(left + least)),
+        });
     }
 
     /// The text as it was before typing.
@@ -491,10 +635,10 @@ impl TextEditor {
 
     /// The point of the text that is at a screen position.
     fn hit(&self, visible: &[PlacedPage], zoom: f32, pos: Pos2) -> Option<(ObjectId, Point)> {
-        self.outlines().into_iter().find_map(|(page, outline)| {
+        self.outlines(zoom).into_iter().find_map(|(page, outline)| {
             let place = visible.iter().find(|p| p.id == page)?;
             let p = to_page(&self.scene, place.rect, zoom, pos)?;
-            quad_contains(&outline, p, 3.0 / zoom as f64).then_some((page, p))
+            quad_contains(&outline, p, 0.0).then_some((page, p))
         })
     }
 
@@ -503,8 +647,28 @@ impl TextEditor {
         let (pointer, pressed, down, shift) = ui.input(|i| {
             (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift)
         });
+        if let Some(pull) = self.pull {
+            if let (true, Some(pos)) = (down, pointer) {
+                self.pull_to(pull, view, pos, ui.input(|i| i.modifiers.shift || i.modifiers.alt));
+                self.box_on_screen(view).inspect(|c| ui.ctx().set_cursor_icon(text_box::grip_cursor(c, pull.grip)));
+                return MouseUse::Text;
+            }
+            (self.pull, self.lined_up) = (None, None);
+            return if pull.ends_typing { MouseUse::Released } else { MouseUse::Text };
+        }
+        if bg.contains_pointer()
+            && let (Some(pos), Some(corners)) = (pointer, self.box_on_screen(view))
+            && let Some(grip) = text_box::grip_near(&corners, pos)
+        {
+            ui.ctx().set_cursor_icon(text_box::grip_cursor(&corners, grip));
+            if pressed && bg.is_pointer_button_down_on() {
+                self.start_pull(grip, view, pos, false);
+                return MouseUse::Text;
+            }
+        }
         let hit = pointer.and_then(|pos| self.hit(visible, view.zoom, pos));
-        if bg.contains_pointer() && hit.is_some() {
+        let on_grip = pointer.zip(self.box_on_screen(view)).is_some_and(|(p, c)| text_box::grip_near(&c, p).is_some());
+        if bg.contains_pointer() && hit.is_some() && !on_grip {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
         if pressed && bg.is_pointer_button_down_on() {
@@ -545,7 +709,7 @@ impl TextEditor {
     fn closest_index(&self, view: &View, pos: Pos2) -> Option<usize> {
         // The page under the pointer, or the first one if it is on none.
         let is_beside = |page: &ObjectId| view.rect_of(*page).is_some_and(|r| r.y_range().contains(pos.y));
-        let page = self.outlines().into_iter().map(|(page, _)| page).find(is_beside).unwrap_or(self.page);
+        let page = self.outlines(view.zoom).into_iter().map(|(page, _)| page).find(is_beside).unwrap_or(self.page);
         let p = to_page(&self.scene, view.rect_of(page)?, view.zoom, pos)?;
         Some(self.index_at(page, p))
     }
@@ -694,14 +858,20 @@ impl TextEditor {
             }
         }
         let to_view = self.scene.page_box.to_view();
-        for (page, outline) in self.outlines() {
+        for (page, outline) in self.outlines(view.zoom) {
             let Some(rect) = view.rect_of(page) else { continue };
             let corner = |p| {
                 let (x, y) = to_view.apply(p);
                 rect.min + vec2(x as f32, y as f32) * view.zoom
             };
             let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
-            ui.painter().add(Shape::closed_line(outline.map(corner).to_vec(), stroke));
+            text_box::paint(ui, &outline.map(corner), stroke);
+        }
+        if let Some(corners) = self.box_on_screen(view) {
+            text_box::paint_grips(ui, &corners);
+        }
+        if let (Some(x), Some(rect)) = (self.lined_up, view.rect_of(self.page)) {
+            align::paint_edge(ui, rect, x, view.zoom);
         }
         let head = self.last_cursor.head;
         let ends = self.on_screen(view, head, low).zip(self.on_screen(view, head, high));
@@ -711,7 +881,7 @@ impl TextEditor {
         {
             self.follow = false;
             let place = Rect::from_two_pos(a, b);
-            if self.mouse_anchor.is_none() && !ui.clip_rect().contains_rect(place) {
+            if self.mouse_anchor.is_none() && self.pull.is_none() && !ui.clip_rect().contains_rect(place) {
                 ui.scroll_to_rect(place.expand(40.0), None);
             }
         }
@@ -769,6 +939,12 @@ impl Layout {
 }
 
 impl App {
+    /// The frame around the text that is being edited, on its first page.
+    pub(super) fn edited_frame(&self) -> Option<Quad> {
+        let e = self.editor.as_ref()?;
+        e.outlines(self.canvas.zoom).into_iter().find(|(page, _)| *page == e.page).map(|(_, outline)| outline)
+    }
+
     /// Screen position of a point on a visible page.
     pub fn screen_pos(&self, page: ObjectId, p: Point) -> Option<Pos2> {
         let rect = self.page_rect(page)?;
@@ -938,7 +1114,13 @@ impl App {
             self.canvas.aligned = None;
             self.finish_adjust();
         }
-        if bg.clicked() || bg.double_clicked() {
+        // A click on a grip was meant for that, unless something else is there.
+        let is_on_grip = |app: &mut App| {
+            let grabbed = pointer.zip(handles.as_ref()).and_then(|(p, h)| h.grab(p));
+            grabbed.is_some_and(|d| !matches!(d, Drag::Move { .. }))
+                && pointer.is_some_and(|p| app.pick(p, page_under(visible, p)).is_none())
+        };
+        if (bg.clicked() || bg.double_clicked()) && !is_on_grip(self) {
             self.click(pointer, bg.double_clicked(), visible);
         }
 
@@ -976,7 +1158,9 @@ impl App {
             .then(&Affine::scale(zoom, zoom))
             .then(&Affine::translate(rect.min.x as f64, rect.min.y as f64));
         let kind = self.shape().map(|s| s.kind);
-        self.placement().map(|p| SelectionHandles { handles: Handles::new(&p.quad, &to_screen, kind), to_screen })
+        let quad = self.placement()?.quad;
+        let frame = self.selected_frame(&quad);
+        Some(SelectionHandles { handles: Handles::new(&quad, frame.as_ref(), &to_screen, kind), to_screen })
     }
 
     /// Start a drag: on a handle, on the selection, or on something new.
@@ -986,15 +1170,34 @@ impl App {
         self.canvas.drag_from = press;
         self.canvas.aligned = None;
         let grabbed = handles.and_then(|h| h.grab(press));
+        if let Some(Drag::Width(side)) = grabbed {
+            self.canvas.drag = None;
+            self.pull_side(side, press);
+            return;
+        }
         self.canvas.drag = grabbed;
         if grabbed.is_none() {
             self.finish_edits();
-            self.selected = self.pick(press, page_under(visible, press));
+            self.selected = self.pick_or_box(press, page_under(visible, press));
             self.canvas.drag = self.selected.is_some().then_some(Drag::Move { total: (0.0, 0.0) });
         }
         let angle = self.placement().map(|p| p.angle);
         if let (Some(Drag::Rotate { before, .. }), Some(angle)) = (&mut self.canvas.drag, angle) {
             *before = angle;
+        }
+    }
+
+    /// Pull at the side of the box of the selected text.
+    fn pull_side(&mut self, side: Side, press: Pos2) {
+        self.finish_adjust();
+        let Some(Selected { page, sel }) = self.selected.clone() else { return };
+        let lines = self.scene(page).and_then(|s| text_box::whole_lines(&s, &sel));
+        let Some(lines) = lines else { return };
+        self.selected = Some(Selected { page, sel: Selection::Paragraph(lines) });
+        self.start_typing(None, None);
+        let view = View { zoom: self.canvas.zoom, pages: self.canvas.places.clone() };
+        if let Some(e) = &mut self.editor {
+            e.start_pull(Grip::Side(side), &view, press, true);
         }
     }
 
@@ -1017,7 +1220,7 @@ impl App {
 
     fn click(&mut self, pointer: Option<Pos2>, is_double: bool, visible: &[PlacedPage]) {
         let on_page = |pos: Pos2| page_under(visible, pos);
-        let hit = pointer.and_then(|p| self.pick(p, on_page(p)));
+        let hit = pointer.and_then(|p| self.pick_or_box(p, on_page(p)));
         let is_text = hit.as_ref().is_some_and(|h| h.sel.is_text());
         if is_text && hit == self.selected {
             // Second click on the same text: start typing right there. A
@@ -1033,7 +1236,7 @@ impl App {
         } else {
             self.finish_edits();
             // The click may have ended an edit that moved things around.
-            self.selected = pointer.and_then(|p| self.pick(p, on_page(p)));
+            self.selected = pointer.and_then(|p| self.pick_or_box(p, on_page(p)));
         }
     }
 
@@ -1042,7 +1245,13 @@ impl App {
         let over_handle = handles.and_then(|h| h.grab(pos));
         match over_handle {
             Some(Drag::Rotate { .. }) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
-            Some(Drag::Scale { .. }) => ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe),
+            Some(Drag::Scale { .. } | Drag::Width(_)) => {
+                if let Some(h) = handles
+                    && let Some(grip) = text_box::grip_near(&h.handles.corners, pos)
+                {
+                    ui.ctx().set_cursor_icon(text_box::grip_cursor(&h.handles.corners, grip));
+                }
+            }
             Some(Drag::Stretch { sides, .. }) => {
                 if let Some(h) = handles {
                     ui.ctx().set_cursor_icon(h.handles.cursor(sides));
@@ -1050,13 +1259,13 @@ impl App {
             }
             _ => {
                 let page = page_under(visible, pos);
-                if let (Some(hit), Some(PlacedPage { rect, .. })) = (self.pick(pos, page), page)
+                if let (Some(hit), Some(PlacedPage { rect, .. })) = (self.pick_or_box(pos, page), page)
                     && let Some(scene) = self.scene(hit.page)
                 {
                     let zoom = self.canvas.zoom as f64;
                     ui.ctx().set_cursor_icon(CursorIcon::Move);
                     let m = scene.page_box.to_view().then(&Affine::scale(zoom, zoom));
-                    let quad = scene.quad(&hit.sel).map(|p| m.apply(p));
+                    let quad = self.outline_of(&scene, &hit.sel).map(|p| m.apply(p));
                     let points = quad.map(|(x, y)| rect.min + vec2(x as f32, y as f32));
                     // Beside a line instead of on it.
                     let points = if hit.sel.is_text() { points } else { grown(&points, 2.0) };
@@ -1070,7 +1279,8 @@ impl App {
     /// Where they are now: a drag in this frame has moved them.
     fn paint_handles(&mut self, ui: &Ui, to_screen: &Affine) {
         let Some(p) = self.placement() else { return };
-        let h = Handles::new(&p.quad, to_screen, self.shape().map(|s| s.kind));
+        let frame = self.selected_frame(&p.quad);
+        let h = Handles::new(&p.quad, frame.as_ref(), to_screen, self.shape().map(|s| s.kind));
         h.paint(ui);
         if matches!(self.canvas.drag, Some(Drag::Rotate { .. })) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -1084,7 +1294,7 @@ impl App {
         }
     }
 
-    fn pick(&mut self, pos: Pos2, page: Option<PlacedPage>) -> Option<Selected> {
+    pub(super) fn pick(&mut self, pos: Pos2, page: Option<PlacedPage>) -> Option<Selected> {
         let PlacedPage { id: page, rect } = page?;
         let scene = self.scene(page)?;
         let p = to_page(&scene, rect, self.canvas.zoom, pos)?;
@@ -1127,11 +1337,10 @@ impl App {
                 let target = ((before - raw) / grid).round() * grid;
                 self.apply_total("Rotate", Affine::rotate_deg(before - target).around(center));
             }
+            Drag::Width(_) => {}
             Drag::Scale { anchor, corner } => {
-                let axis = (corner.0 - anchor.0, corner.1 - anchor.1);
-                let len2 = axis.0 * axis.0 + axis.1 * axis.1;
                 let current = self.adjust.as_ref().map_or(1.0, |a| a.m.det().abs().sqrt());
-                let step = ((b.0 - a.0) * axis.0 + (b.1 - a.1) * axis.1) / len2.max(1e-9);
+                let step = text_box::factor((b.0 - a.0, b.1 - a.1), (corner.0 - anchor.0, corner.1 - anchor.1)) - 1.0;
                 let k = (current + step * fine).max(0.02);
                 self.apply_total("Resize", Affine::scale(k, k).around(anchor));
             }
@@ -1226,6 +1435,9 @@ impl App {
             field: egui::Id::unique(("page_text", now.to_bits())),
             set_cursor: Some(if is_part { chosen } else { Cursor::at(end) }),
             mouse_anchor: None,
+            pull: None,
+            edges: None,
+            lined_up: None,
             last_cursor: Cursor::default(),
             moved_at: now,
             follow: false,
@@ -1283,12 +1495,24 @@ impl App {
     /// Mouse, keyboard and cursor of the text being typed. A click elsewhere ends
     /// it and still has to be handled.
     fn type_text(&mut self, ui: &mut Ui, bg: &egui::Response, visible: &[PlacedPage]) -> MouseUse {
+        if let Some(e) = self.editor.as_ref().filter(|e| e.pull.is_some() && e.edges.is_none()) {
+            let (page, scene, own) = (e.page, e.scene.clone(), e.flow.lines.clone());
+            let edges = self.edges_for(page, &scene, &own);
+            self.editor.as_mut().unwrap().edges = Some(edges);
+        }
         let Some(e) = &mut self.editor else { return MouseUse::Elsewhere };
         let view = View { zoom: self.canvas.zoom, pages: self.canvas.places.clone() };
-        if e.follow_mouse(ui, bg, visible, &view) == MouseUse::Elsewhere {
-            self.finish_text_editor(Ending::Keep);
-            self.selected = None;
-            return MouseUse::Elsewhere;
+        match e.follow_mouse(ui, bg, visible, &view) {
+            MouseUse::Text => {}
+            MouseUse::Elsewhere => {
+                self.finish_text_editor(Ending::Keep);
+                self.selected = None;
+                return MouseUse::Elsewhere;
+            }
+            MouseUse::Released => {
+                self.finish_text_editor(Ending::Keep);
+                return MouseUse::Text;
+            }
         }
 
         // Keys may be meant for a number in the panel or in an open menu.
@@ -1447,6 +1671,9 @@ impl App {
         }
         let old = e.old_text();
         let (label, about) = match &e.new {
+            None if old == e.text && e.format.sides.is_some() => {
+                ("Text width", format!("“{}”", e.text.trim().replace(BREAK, " ")))
+            }
             Some(_) => ("Add text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
             None if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
             None => ("Edit text", super::history::changed_words(&old, &e.text)),
@@ -1526,7 +1753,7 @@ fn type_breaks(events: &mut [egui::Event]) -> bool {
 }
 
 /// Screen position → page space, for a page drawn at `rect`.
-fn to_page(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> Option<Point> {
+pub(super) fn to_page(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> Option<Point> {
     let v = (pos - rect.min) / zoom;
     Some(scene.page_box.to_view().invert()?.apply((v.x as f64, v.y as f64)))
 }
@@ -1536,7 +1763,9 @@ struct Handles {
     corners: [Pos2; 4],
     top: Pos2,
     knob: Pos2,
+    /// Of the element itself. The corners can be those of a box around it.
     quad: Quad,
+    is_text_box: bool,
     kind: Option<Kind>,
 }
 
@@ -1559,8 +1788,8 @@ fn grown(corners: &[Pos2; 4], by: f32) -> [Pos2; 4] {
 }
 
 impl Handles {
-    fn new(quad: &Quad, m: &Affine, kind: Option<Kind>) -> Self {
-        let corners = quad.map(|p| {
+    fn new(quad: &Quad, text_box: Option<&Quad>, m: &Affine, kind: Option<Kind>) -> Self {
+        let corners = text_box.unwrap_or(quad).map(|p| {
             let (x, y) = m.apply(p);
             Pos2::new(x as f32, y as f32)
         });
@@ -1568,7 +1797,7 @@ impl Handles {
         let bottom = corners[0] + (corners[1] - corners[0]) / 2.0;
         let up = (top - bottom).normalized();
         let up = if up.length() > 0.5 { up } else { vec2(0.0, -1.0) };
-        Self { corners, top, knob: top + up * KNOB_DISTANCE, quad: *quad, kind }
+        Self { corners, top, knob: top + up * KNOB_DISTANCE, quad: *quad, is_text_box: text_box.is_some(), kind }
     }
 
     /// Where a shape can be pulled, and which of its sides follow.
@@ -1593,13 +1822,7 @@ impl Handles {
     fn cursor(&self, sides: (i8, i8)) -> CursorIcon {
         let along = (self.corners[1] - self.corners[0]).normalized() * sides.0 as f32;
         let up = (self.corners[3] - self.corners[0]).normalized() * sides.1 as f32;
-        // The y axis of the screen points down.
-        match (along + up).angle().to_degrees().rem_euclid(180.0) {
-            a if !(22.5..157.5).contains(&a) => CursorIcon::ResizeHorizontal,
-            a if a < 67.5 => CursorIcon::ResizeNwSe,
-            a if a < 112.5 => CursorIcon::ResizeVertical,
-            _ => CursorIcon::ResizeNeSw,
-        }
+        text_box::cursor_along(along + up)
     }
 
     fn grab(&self, p: Pos2, m: &Affine) -> Option<Drag> {
@@ -1617,8 +1840,17 @@ impl Handles {
             // hide the text in it.
             return None;
         }
+        match text_box::grip_near(&self.corners, p).filter(|_| self.is_text_box) {
+            Some(Grip::Side(side)) => return Some(Drag::Width(side)),
+            Some(Grip::Corner(i)) => {
+                let anchor = self.quad[(i + 2) % 4];
+                let by = text_box::doubling(&self.quad, i, m.det().abs().sqrt());
+                return Some(Drag::Scale { anchor, corner: (anchor.0 + by.0, anchor.1 + by.1) });
+            }
+            None => {}
+        }
         for i in 0..4 {
-            if p.distance(self.corners[i]) < reach {
+            if !self.is_text_box && p.distance(self.corners[i]) < reach {
                 return Some(Drag::Scale { anchor: self.quad[(i + 2) % 4], corner: self.quad[i] });
             }
         }
@@ -1635,6 +1867,9 @@ impl Handles {
         p.add(Shape::closed_line(border.to_vec(), border_line));
         p.line_segment([self.top, self.knob], line);
         p.circle(self.knob, KNOB, Color32::WHITE, line);
+        if self.is_text_box {
+            return text_box::paint_grips(ui, &self.corners);
+        }
         let grips = if self.kind.is_some() { self.grips().into_iter().map(|g| g.0).collect() } else { self.corners.to_vec() };
         for c in grips {
             p.rect(

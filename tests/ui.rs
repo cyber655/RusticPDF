@@ -127,14 +127,19 @@ fn click_twice(h: &mut Ui, pos: Pos2) {
 }
 
 fn drag(h: &mut Ui, from: Pos2, path: &[Pos2]) {
-    h.event(Event::PointerMoved(from));
+    drag_with(h, from, path, Modifiers::NONE);
+}
+
+fn drag_with(h: &mut Ui, from: Pos2, path: &[Pos2], modifiers: Modifiers) {
+    h.event_modifiers(Event::PointerMoved(from), modifiers);
     h.step();
-    button(h, from, true, Modifiers::NONE);
+    button(h, from, true, modifiers);
     for p in path {
-        h.event(Event::PointerMoved(*p));
+        h.event_modifiers(Event::PointerMoved(*p), modifiers);
         h.step();
     }
-    button(h, *path.last().unwrap(), false, Modifiers::NONE);
+    button(h, *path.last().unwrap(), false, modifiers);
+    h.event_modifiers(Event::PointerMoved(*path.last().unwrap()), Modifiers::NONE);
     h.run_steps(2);
 }
 
@@ -1579,7 +1584,7 @@ fn new_text_lines_up_with_the_page_before() {
     let s = scene(&mut h, 1);
     assert!(near(s.lines[0].size, 20.0) && s.runs[0].color == Some([1.0, 0.0, 0.0]), "looks like the title");
     app(&mut h).undo();
-    // Elsewhere only the left edge counts, and the text looks like most of the page before.
+    // Elsewhere only the left edge counts, and the text looks like the end of the page before.
     let at = on_page(&mut h, 1, 75.0, 250.0);
     add_text_at(&mut h, at, Modifiers::NONE);
     let (x, y) = start_of_line(&mut h, 1, 0);
@@ -1593,6 +1598,30 @@ fn new_text_lines_up_with_the_page_before() {
         let start = start_of_line(&mut h, 1, 0).0;
         assert!((start - x).abs() < 0.6, "{start}, not {x}");
         app(&mut h).undo();
+    }
+}
+
+#[test]
+fn text_on_an_empty_page_looks_like_the_end_of_the_page_before() {
+    // Most text is black and 12 high. The last line has a bullet of another
+    // size, and below it there is only the number of the page.
+    let first = text(72.0, 700.0, "Most of the text on this page looks like this line")
+        + &text(72.0, 680.0, "and there is more of it in this line, which is long as well")
+        + "0 0 1 rg BT /F1 7 Tf 72 300 Td (*) Tj /F1 9 Tf 12 0 Td (Smaller text in blue at the end) Tj ET\n"
+        + "0 g BT /F1 14 Tf 500 40 Td (12) Tj ET\n";
+    for (empty, size, color) in [(true, 9.0, [0.0, 0.0, 1.0]), (false, 16.0, [0.0; 3])] {
+        let second = if empty { String::new() } else { "BT /F1 16 Tf 72 700 Td (Its own look) Tj ET\n".into() };
+        let mut h = open_pages("look", 0, &[first.clone(), second], None);
+        for _ in 0..30 {
+            wheel(&mut h, -100.0);
+        }
+        settle(&mut h);
+        let at = on_page(&mut h, 1, 200.0, 500.0);
+        add_text_at(&mut h, at, Modifiers::NONE);
+        let s = scene(&mut h, 1);
+        let line = (0..s.lines.len()).find(|l| s.text(*l, 0..s.lines[*l].units.len()).trim() == "New").unwrap();
+        assert!(near(s.lines[line].size, size), "{} not {size}", s.lines[line].size);
+        assert_eq!(s.runs[s.lines[line].runs[0]].color.unwrap_or_default(), color);
     }
 }
 
@@ -1623,6 +1652,303 @@ fn text_lines_up_on_turned_pages() {
     drag(&mut h, from, &[from + (to - from) / 2.0, to]);
     let (x, y) = start_of_line(&mut h, 1, 0);
     assert!(near(x, 100.0) && near(y, 80.0), "{x} {y}");
+}
+
+#[test]
+fn moved_text_lines_up_on_the_right() {
+    // "Title" ends furthest to the right on the page before.
+    let mut h = open_second_page("move_right", 0, text(200.0, 642.0, "Moved further"));
+    let right_of = |h: &mut Ui, page: usize, line: usize| {
+        let (s, start) = (scene(h, page), start_of_line(h, page, line).0);
+        let units = &s.lines[line].units;
+        start + units[units.len() - 1].x1 - units[0].x0
+    };
+    let s = scene(&mut h, 0);
+    let title = (0..s.lines.len()).find(|l| s.lines[*l].size > 15.0).unwrap();
+    let (goal, own) = (right_of(&mut h, 0, title), right_of(&mut h, 1, 0));
+    // As far from the edge of the page as "One" is on the left: 595 - 72 = 523.
+    for goal in [goal, 523.0] {
+        // Alt is for exact moves, a tenth as far as the mouse.
+        for (modifiers, wanted) in [(Modifiers::NONE, goal), (Modifiers::ALT, own + 0.1 * (goal + 3.0 - own))] {
+            let from = on_page(&mut h, 1, 210.0, 196.0);
+            let to = on_page(&mut h, 1, 210.0 + goal - own + 3.0, 296.0);
+            drag_with(&mut h, from, &[from + (to - from) / 2.0, to], modifiers);
+            let now = right_of(&mut h, 1, 0);
+            assert!((now - wanted).abs() < 0.1, "{now}, not {wanted}");
+            app(&mut h).undo();
+        }
+    }
+}
+
+#[test]
+fn the_sides_of_a_box_line_up_with_other_text() {
+    let texts = [
+        (72.0, 700.0, 12.0, "A line that shows how wide the text on this page is"),
+        (100.0, 500.0, 12.0, "Some more words that are in a box of their own and long"),
+    ];
+    let mut h = open_paragraph("box_lines_up", 0, &texts);
+    let goal = extent(&mut h, texts[0].3).1;
+    let p = word(&mut h, "more");
+    click(&mut h, p);
+    let sides = |h: &mut Ui| {
+        let s = scene(h, 0);
+        let line = (0..s.lines.len()).find(|l| s.box_width(*l).is_some()).expect("a box");
+        let left = start_of_line(h, 0, line).0;
+        (left, left + s.box_width(line).unwrap())
+    };
+    // Released 4 beside the goal.
+    let [_, low, high, _] = frame_corners(&mut h);
+    let (from, zoom) = (low + (high - low) / 2.0, (on_page(&mut h, 0, 1.0, 0.0) - on_page(&mut h, 0, 0.0, 0.0)).x);
+    let to = on_page(&mut h, 0, goal + 4.0, 338.0).x + 10.0_f32.max(0.3 * 12.0 * zoom);
+    drag(&mut h, from, &[from + vec2(-20.0, 0.0), Pos2::new(to, from.y)]);
+    settle(&mut h);
+    let (left, right) = sides(&mut h);
+    assert!(near(left, 100.0) && (right - goal).abs() < 0.1, "{left} {right}, not {goal}");
+    pull(&mut h, 100.0 - 8.0, 338.0, -25.0);
+    let (left, right) = sides(&mut h);
+    assert!((left - 72.0).abs() < 0.1 && (right - goal).abs() < 0.1, "{left} {right}");
+}
+
+/// Bottom left, bottom right, top right and top left of the frame around text.
+fn frame_corners(h: &mut Ui) -> [Pos2; 4] {
+    let app = app(h);
+    let page = app.selected.as_ref().unwrap().page;
+    let letters = app.placement().unwrap().quad;
+    let frame = app.text_frame().unwrap_or(letters);
+    frame.map(|p| app.screen_pos(page, p).unwrap())
+}
+
+#[test]
+fn every_corner_resizes_the_letters() {
+    for rotate in [0, 90] {
+        let place = if rotate == 0 { "1 0 0 1 200 442" } else { "0 1 -1 0 400 200" };
+        let content = format!("BT /F1 12 Tf {place} Tm (One two three four) Tj ET\n");
+        let mut h = open_pages("corners", rotate, &[content], None);
+        let line = 400.0;
+        let p = on_page(&mut h, 0, 205.0, line - 4.0);
+        click(&mut h, p);
+        for corner in 0..4 {
+            let c = frame_corners(&mut h);
+            let out = vec2(if corner == 1 || corner == 2 { 40.0 } else { -40.0 }, if corner < 2 { 20.0 } else { -20.0 });
+            let opposite = |h: &mut Ui| app(h).placement().unwrap().quad[(corner + 2) % 4];
+            let (before, size) = (opposite(&mut h), scene(&mut h, 0).lines[0].size);
+            drag(&mut h, c[corner], &[c[corner] + out / 2.0, c[corner] + out]);
+            settle(&mut h);
+            if rotate == 0 && corner == 1 {
+                shot(&mut h, "33_corner");
+            }
+            let (after, larger) = (opposite(&mut h), scene(&mut h, 0).lines[0].size);
+            assert!(larger > 1.15 * size && larger < 2.0 * size, "corner {corner}: {size} → {larger}");
+            assert!((before.0 - after.0).abs() < 0.1 && (before.1 - after.1).abs() < 0.1, "the opposite corner stays");
+            assert_eq!(trimmed(&mut h), ["One two three four"]);
+            app(&mut h).undo();
+            settle(&mut h);
+            assert!(near(scene(&mut h, 0).lines[0].size, 12.0), "one undo step");
+            let p = on_page(&mut h, 0, 205.0, line - 4.0);
+            keys(&mut h, Key::Escape, 1);
+            click(&mut h, p);
+        }
+    }
+}
+
+#[test]
+fn lines_that_are_added_to_a_box_belong_to_it() {
+    let mut h = open_paragraph("box_more", 0, &[(72.0, 700.0, 12.0, "Above")]);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Text");
+    let at = on_page(&mut h, 0, 100.0, 300.0);
+    click(&mut h, at);
+    type_slowly(&mut h, "Some new text");
+    // Pulling a grip while typing gives it a width.
+    let c = frame_corners(&mut h);
+    drag(&mut h, c[1], &[c[1] + vec2(6.0, 3.0), c[1] + vec2(12.0, 6.0)]);
+    keys(&mut h, Key::Enter, 1);
+    // More text, some time later.
+    type_at_end(&mut h, "text", " that goes on. And on 12 times, Until it needs a second line and after that Even a third one, because it is so long that Two are not enough.");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert!(now.len() > 3, "{now:#?}");
+    assert_eq!(selected_text(&mut h), now[1..], "all of it is selected");
+    let s = scene(&mut h, 0);
+    assert!((1..now.len()).all(|l| s.box_width(l).is_some()), "every line knows its box");
+    keys(&mut h, Key::Escape, 1);
+    assert_eq!(clicked(&mut h, "third"), now[1..]);
+}
+
+#[test]
+fn a_line_without_a_mark_still_belongs_to_the_box_above() {
+    // The box is 200 wide, and only its first line says so.
+    let page = |below: &str| {
+        let marked = "/EdBox1_16667 MP\nBT /F1 12 Tf 72 700 Td (Eins zwei drei, Vier und Zehn) Tj ET\n";
+        marked.to_string() + &text(72.0, 686.0, below)
+    };
+    for (below, is_one) in [("Unterbrechung", true), ("Kurz", false)] {
+        let mut h = open_pages("box_unmarked", 0, &[page(below)], None);
+        app(&mut h).granularity = Granularity::Paragraph;
+        assert_eq!(clicked(&mut h, "Eins").len(), if is_one { 2 } else { 1 }, "{below}");
+    }
+}
+
+#[test]
+fn a_corner_resizes_while_typing() {
+    let mut h = open_paragraph("corner_typing", 0, &[(72.0, 700.0, 12.0, "Above")]);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Text");
+    let at = on_page(&mut h, 0, 100.0, 300.0);
+    click(&mut h, at);
+    type_slowly(&mut h, "Some new text");
+    // The box goes to the margin, and the frame is 10 points of the screen beside it.
+    let line = (0..2).find(|l| trimmed(&mut h)[*l] == "Some new text").unwrap();
+    let base = start_of_line(&mut h, 0, line).1;
+    let low = scene(&mut h, 0).lines[line].descent * 12.0;
+    let from = on_page(&mut h, 0, 523.0, base - low) + vec2(10.0, 6.0);
+    drag(&mut h, from, &[from + vec2(30.0, 15.0), from + vec2(60.0, 30.0)]);
+    shot(&mut h, "34_corner_typing");
+    type_slowly(&mut h, " here");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h)[1..], ["Some new text here"]);
+    let size = scene(&mut h, 0).lines[1].size;
+    assert!(size > 15.0 && size < 24.0, "{size}");
+}
+
+#[test]
+fn a_click_on_a_grip_keeps_the_selection() {
+    let mut h = open_paragraph("grip_click", 0, &[(72.0, 700.0, 12.0, "Some text")]);
+    let selected = clicked(&mut h, "Some");
+    assert_eq!(selected, ["Some text"]);
+    let c = frame_corners(&mut h);
+    for at in [c[0], c[1], c[2], c[3], c[1] + (c[2] - c[1]) / 2.0] {
+        click(&mut h, at);
+        assert_eq!(selected_text(&mut h), selected, "{at:?}");
+    }
+    let elsewhere = on_page(&mut h, 0, 300.0, 400.0);
+    click(&mut h, elsewhere);
+    assert!(app(&mut h).selected.is_none());
+}
+
+/// Drag from a place on the page by some points to the right.
+fn pull(h: &mut Ui, x: f64, y: f64, by: f32) {
+    let from = on_page(h, 0, x, y);
+    let zoom = (on_page(h, 0, x + 1.0, y) - from).x;
+    drag(h, from, &[from + vec2(by * zoom / 2.0, 0.0), from + vec2(by * zoom, 0.0)]);
+    settle(h);
+}
+
+#[test]
+fn pulling_the_side_of_a_paragraph_breaks_its_lines_again() {
+    let mut h = open_paragraph("box_side", 0, &PARAGRAPH);
+    let right = extent(&mut h, PARAGRAPH[0].3).1;
+    let p = word(&mut h, "few");
+    click(&mut h, p);
+    shot(&mut h, "28_box");
+    // The frame is a little beside the text.
+    pull(&mut h, right + 8.0, 160.0, -100.0);
+    shot(&mut h, "29_narrow_box");
+    let now = trimmed(&mut h);
+    assert_eq!(now.len(), 5, "{now:#?}");
+    assert_eq!(now[..now.len() - 1].join(" "), PARAGRAPH[..3].iter().map(|p| p.3).collect::<Vec<_>>().join(" "));
+    for line in &now[..now.len() - 1] {
+        let (x0, x1, _) = extent(&mut h, line);
+        assert!(near(x0, 72.0) && x1 < right - 99.0, "{line}: {x0} {x1}");
+    }
+    assert!(scene(&mut h, 0).lines.iter().all(|l| near(l.size, 12.0)), "the letters keep their size");
+    assert_eq!(selected_text(&mut h).len(), now.len() - 1, "it stays selected as a whole");
+    app(&mut h).undo();
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    // The left side moves the start of the lines.
+    let p = word(&mut h, "few");
+    click(&mut h, p);
+    pull(&mut h, 72.0 - 8.0, 160.0, 60.0);
+    let now = trimmed(&mut h);
+    let (x0, x1, _) = extent(&mut h, &now[1]);
+    assert!(now.len() == 4 && near(x0, 132.0) && x1 < right + 1.0, "{x0} {x1} {now:#?}");
+}
+
+#[test]
+fn a_text_box_keeps_its_width_after_saving() {
+    let mut h = open_paragraph("box_saved", 0, &[(72.0, 700.0, 12.0, "One two three")]);
+    let p = word(&mut h, "One");
+    click(&mut h, p);
+    // Clicking beside the text selects it as well, and the frame is wide.
+    let empty = on_page(&mut h, 0, 300.0, 138.0);
+    keys(&mut h, Key::Escape, 1);
+    assert!(app(&mut h).selected.is_none());
+    click(&mut h, empty);
+    assert_eq!(selected_text(&mut h), ["One two three"]);
+    // It goes as far as the margin on the left: 595 - 72 = 523.
+    pull(&mut h, 523.0 + 8.0, 138.0, -363.0);
+    assert_eq!(trimmed(&mut h), ["One two three"], "160 is wide enough");
+    let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+    let path = std::env::temp_dir().join(format!("rusticpdf-box_again-{}.pdf", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut h = open_page(path);
+    app(&mut h).granularity = Granularity::Paragraph;
+    type_at_end(&mut h, "three", " four five six");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now, ["One two three", "four five six"]);
+    // Narrow lines belong together, too, and a box can become wider again.
+    let p = word(&mut h, "five");
+    assert_eq!(clicked(&mut h, "five"), now);
+    assert!(app(&mut h).page_area().contains(p));
+    pull(&mut h, 160.0 + 8.0, 145.0, 200.0);
+    assert_eq!(trimmed(&mut h), ["One two three four five six"]);
+}
+
+#[test]
+fn a_box_can_be_pulled_while_typing() {
+    let mut h = open_paragraph("box_typing", 0, &[(72.0, 700.0, 12.0, "Above")]);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Text");
+    let at = on_page(&mut h, 0, 100.0, 300.0);
+    click(&mut h, at);
+    type_slowly(&mut h, "Some new text in a box");
+    shot(&mut h, "30_typing_box");
+    pull(&mut h, 523.0 + 8.0, 300.0, -335.0);
+    shot(&mut h, "31_typing_narrow_box");
+    let now = trimmed(&mut h);
+    assert!(now.len() > 2 && now[1].starts_with("Some new"), "{now:#?}");
+    // Typing just goes on.
+    type_slowly(&mut h, " here");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now[1..].join(" "), "Some new text in a box here");
+    assert_eq!(clicked(&mut h, "Some"), now[1..]);
+}
+
+#[test]
+fn a_list_can_be_made_narrower() {
+    let texts = [
+        (72.0, 700.0, 12.0, "1. Apples and pears from the garden"),
+        (72.0, 685.0, 12.0, "2. Bread and butter from the baker"),
+    ];
+    let mut h = open_paragraph("box_list", 0, &texts);
+    assert_eq!(clicked(&mut h, "Apples").len(), 2);
+    let right = app(&mut h).placement().unwrap().quad[1].0;
+    pull(&mut h, 523.0 + 8.0, 142.0, (right - 60.0 - 523.0) as f32);
+    let now = trimmed(&mut h);
+    assert!(now.len() > 2 && now[0].starts_with("1. Apples") && now.iter().any(|l| l.starts_with("2. Bread")), "{now:#?}");
+    assert_eq!(clicked(&mut h, "Bread"), now, "still one list");
+}
+
+#[test]
+fn a_box_grows_with_its_letters_and_works_on_turned_pages() {
+    for rotate in [0, 90] {
+        // Upright on both, and starts at (100, 200) as displayed.
+        let place = if rotate == 0 { "1 0 0 1 100 642" } else { "0 1 -1 0 200 100" };
+        let start = if rotate == 0 { (100.0, 642.0) } else { (200.0, 100.0) };
+        let content = format!("BT /F1 12 Tf {place} Tm (One two three four) Tj ET\n");
+        let mut h = open_pages("box_turned", rotate, &[content], None);
+        let p = on_page(&mut h, 0, 105.0, 196.0);
+        click(&mut h, p);
+        let margin = if rotate == 0 { 595.0 } else { 842.0 } - 72.0;
+        pull(&mut h, margin + 8.0, 196.0, (160.0 - margin) as f32);
+        assert_eq!(trimmed(&mut h), ["One two", "three four"], "turned by {rotate}");
+        app(&mut h).apply("Resize", rusticpdf::geom::Affine::scale(2.0, 2.0).around(start));
+        app(&mut h).finish_adjust();
+        let s = scene(&mut h, 0);
+        assert!(near(s.lines[0].size, 24.0) && (s.box_width(0).unwrap() - 120.0).abs() < 2.0, "{:?}", s.box_width(0));
+    }
 }
 
 fn picture_file(name: &str, picture: &image::DynamicImage) -> PathBuf {

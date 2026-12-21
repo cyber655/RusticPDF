@@ -27,6 +27,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 ## Features
 
 - **Text**: double-click and type. Move, turn, resize, recolor or delete it by paragraph, line, word or single letter.
+- **Text boxes**: pull the left or right side to change where the lines break, or a corner to resize the letters.
 - **Room for more**: when text gets longer, everything below moves down, onto a new page if needed.
 - **Pictures**: add, move, turn and resize them, with the mouse or with exact numbers.
 - **Lines and boxes**: pull them longer or larger, move them, change color and thickness, or delete them.
@@ -42,6 +43,10 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 
 **Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
 (the default), the whole paragraph is one text box, and words also move up again when there is room.
+
+**Text boxes.** Pull the left or right side of the frame to make a text narrower or wider, and a corner to make the letters
+larger or smaller. The panel takes an exact font size. The width stays after saving. A click on the empty space beside a
+line selects its text, too.
 
 **Lists** are one text, too: every item wraps on its own, and the items below move along with their bullets.
 <kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number.
@@ -60,8 +65,9 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
 
 **Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
-to the place of the last text there, which is faintly outlined. In that place, new text also gets its font, size and color.
-Hold <kbd>Alt</kbd> to place it freely.
+to the place of the last text there. In that place, new text also gets its font, size and color. On an empty page, it looks
+like the text at the end of the page before, wherever it is. Text you drag also snaps with its right edge. The sides of a
+text box snap to other text on the same page, too. Hold <kbd>Alt</kbd> to place it freely.
 
 **Pictures.** Drag the round handle to turn, a corner to resize. The panel takes rotations down to 0.01°.
 

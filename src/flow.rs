@@ -4,7 +4,7 @@
 
 use crate::font::UNKNOWN;
 use crate::geom::Affine;
-use crate::scene::{Line, Place, Rgb, Scene};
+use crate::scene::{Line, Place, Rgb, Scene, Unit};
 use std::ops::Range;
 
 /// Where a line that gets too long continues. All positions are in the
@@ -26,6 +26,8 @@ pub struct Flow {
     limit: f64,
     /// Where lines that have to be added start.
     left: f64,
+    /// The text goes this far to the right, because its box now starts there.
+    shift: f64,
     /// From one line that has to be added to the next.
     leading: f64,
     /// Both edges are straight, except in the last line.
@@ -275,6 +277,8 @@ struct Seen {
     first_word: f64,
     /// Number of typed line breaks in front.
     breaks: usize,
+    /// Number of the box it is in, if the width of that was chosen.
+    text_box: Option<u32>,
     /// Left edge of the bullet of an item, which is in the line or beside it.
     bullet: Option<f64>,
     /// The bullet, if it is a text of its own.
@@ -310,6 +314,7 @@ fn seen_from(scene: &Scene, line: usize) -> Vec<Seen> {
             size: most,
             first_word: b - a,
             breaks: scene.breaks(i),
+            text_box: scene.text_box(i).map(|b| b.id),
             bullet: starts_item(scene, i).then_some(x + a),
             mark: None,
             alike: same_size && scene.runs[l.runs[0]].stream == stream,
@@ -723,6 +728,10 @@ impl Flow {
             out.rows.extend(&b.flow.rows);
             out.starts.extend(&b.flow.starts);
         }
+        if let Some(width) = scene.box_width(first) {
+            out.limit = out.sides().0 + width;
+            blocks.iter_mut().for_each(|b| b.flow.limit = out.limit);
+        }
         Flow { blocks, ..out }
     }
 
@@ -874,6 +883,7 @@ impl Flow {
             starts: vec![0.0],
             limit: f64::MAX,
             left: 0.0,
+            shift: 0.0,
             leading: SINGLE * size,
             justified: false,
             space: space.unwrap_or(0.26 * size),
@@ -948,7 +958,22 @@ impl Flow {
         // Lines that were typed below each other also belong together.
         let goes_on = |w: &&[usize]| {
             let (a, b) = (&seen[w[0]], &seen[w[1]]);
-            b.breaks > 0 || is_paragraph && (wraps(a, b) || is_broken(a, b))
+            let is_same_box = match (a.text_box, b.text_box) {
+                (None, None) => false,
+                // Something else may have written this line again, without the
+                // box. It still belongs to it if it had to be a new line.
+                (Some(_), None) => {
+                    let width = scene.box_width(a.line).unwrap_or(f64::MAX);
+                    let is_full = a.right + flow.space + b.first_word > left + width - 0.05 * size;
+                    if !is_full || is_far || (a.left - b.left).abs() > 0.1 * size || !looks_alike(scene, a.line, b.line) {
+                        return false;
+                    }
+                    b.bullet.is_none()
+                }
+                (a, b) if a != b => return false,
+                _ => b.bullet.is_none(),
+            };
+            b.breaks > 0 || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b))
         };
         let at = block.iter().position(|i| *i == me).unwrap();
         for w in block[at..].windows(2).take_while(goes_on) {
@@ -957,7 +982,7 @@ impl Flow {
             flow.rows.push(below.y);
             flow.starts.push(below.left);
             flow.joins.push(match below.breaks {
-                0 if !ends_early(&seen[w[0]], below) => join(scene, seen[w[0]].line, below.line),
+                0 if below.text_box.is_some() || !ends_early(&seen[w[0]], below) => join(scene, seen[w[0]].line, below.line),
                 n => Join::Broken(n.max(1)),
             });
             flow.left = below.left;
@@ -976,7 +1001,8 @@ impl Flow {
                 let gaps: f64 = words.windows(2).map(|w| l.units[w[1].start].x0 - l.units[w[0].end - 1].x1).sum();
                 space.is_some_and(|s| words.len() > 2 && gaps / (words.len() - 1) as f64 > 1.08 * s)
             };
-            flow.justified = full.len() > 2 || full.iter().any(|i| stretched(**i));
+            // Lines of a narrow box can be equally long by chance.
+            flow.justified = full.len() > 2 && own.text_box.is_none() || full.iter().any(|i| stretched(**i));
         } else {
             // Like the other text of the page, or with the same margin as on the left.
             let (from, to) = page_extent(scene, &scene.lines[line].frame);
@@ -992,6 +1018,9 @@ impl Flow {
             }
         }
         flow.limit = flow.limit.max(own.right);
+        if let Some(width) = scene.box_width(line) {
+            flow.limit = flow.sides().0 + width;
+        }
         if flow.lines.len() == 1
             && let [_, text, ..] = &word_ranges(&scene.lines[line])[..]
             && starts_item(scene, line)
@@ -1083,6 +1112,29 @@ impl Flow {
     /// Break the lines again. Takes the words of every line of the flow, and
     /// which lines have to be filled again because of a change. Returns how far
     /// each word moves, and the words (line, word) that lose their hyphen.
+    /// The same text in a box with these sides.
+    pub fn with_sides(&self, (left, right): (f64, f64)) -> Flow {
+        let mut flow = self.clone();
+        let shift = left - self.sides().0;
+        flow.put_into(shift, right);
+        for b in &mut flow.blocks {
+            b.text += shift;
+            b.flow.put_into(shift, right);
+        }
+        flow
+    }
+
+    fn put_into(&mut self, shift: f64, limit: f64) {
+        self.starts.iter_mut().chain([&mut self.left]).for_each(|x| *x += shift);
+        (self.shift, self.limit) = (shift, limit);
+    }
+
+    /// How far left and right a side of the box can be: a little text has to
+    /// fit, and it stays on the page.
+    pub fn sides_on_page(scene: &Scene, frame: &Affine) -> (f64, f64) {
+        page_extent(scene, frame)
+    }
+
     pub fn arrange(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
         if self.blocks.is_empty() { self.arrange_lines(words, changed) } else { self.arrange_list(words, changed) }
     }
@@ -1101,6 +1153,8 @@ impl Flow {
             let (mut empty, mut along) = (vec![], vec![]);
             let drop = if g.is_typed {
                 g.words[0][0].joint = Joint::Space;
+                // Its places below are already the new ones.
+                g.flow.shift = 0.0;
                 // The bullet and the text go where those of the other items are.
                 let bullet = g.words[0][0];
                 let start = head.text.max(g.flow.starts[0] + bullet.x1 - bullet.x0 + g.flow.space);
@@ -1253,7 +1307,7 @@ impl Flow {
             // They have no letters, so nothing else says where they are.
             let first = row_of.len() - words[s].len();
             for (m, row) in moves[s].iter_mut().zip(&row_of[first..]).take(empty) {
-                m.1 = rows[*row].y - y;
+                *m = (self.shift, rows[*row].y - y);
             }
         }
         let count = rows.len();
@@ -1280,7 +1334,7 @@ impl Flow {
                 continue;
             }
             let start = rows.get(r).map_or(self.left, |row| row.start);
-            let start = if r == 0 { words[0].first().map_or(start, |w| w.x0) } else { start };
+            let start = if r == 0 { words[0].first().map_or(start, |w| w.x0 + self.shift) } else { start };
             // In justified text, a line can be so full that its spaces got
             // narrower. It stays like that as long as it fits.
             if in_place && self.justified && self.is_squeezed(words, &all[next..own.end], start) {
@@ -1502,6 +1556,40 @@ pub struct TextLook {
     pub color: Rgb,
 }
 
+/// How most letters of a line look.
+pub fn look_of(scene: &Scene, line: usize) -> TextLook {
+    let line = &scene.lines[line];
+    let letters = |run: usize| {
+        let is_letter = |u: &&Unit| u.text.contains(char::is_alphanumeric);
+        line.units.iter().filter(is_letter).filter(|u| matches!(u.place, Place::InRun { run: r, .. } if r == run)).count()
+    };
+    // The first one of those with equally many.
+    let most = (0..line.runs.len()).rev().max_by_key(|r| letters(*r)).unwrap_or(0);
+    let run = &scene.runs[line.runs[most]];
+    TextLook { font: run.font, size: line.size, color: run.color.unwrap_or_default() }
+}
+
+/// The last line of the text of a page, going by where it is. That is not the
+/// number of the page or of a table, so it has some words if there are any.
+pub fn last_line(scene: &Scene) -> Option<usize> {
+    let to_view = scene.page_box.to_view();
+    let words = |line: usize| {
+        let l = &scene.lines[line];
+        let is_word = |w: &Range<usize>| scene.text(line, w.clone()).chars().filter(|c| c.is_alphabetic()).count() > 1;
+        word_ranges(l).iter().filter(|w| is_word(w)).count()
+    };
+    let is_upright = |l: &Line| {
+        let m = l.frame.then(&to_view);
+        m.a > 0.0 && m.b.abs() < 1e-3 * m.a
+    };
+    let height = |line: &usize| to_view.apply((scene.lines[*line].frame.e, scene.lines[*line].frame.f)).1;
+    let lowest = |least: usize| {
+        let lines = (0..scene.lines.len()).filter(|i| is_upright(&scene.lines[*i]) && words(*i) >= least);
+        lines.max_by(|a, b| height(a).total_cmp(&height(b)))
+    };
+    lowest(3).or_else(|| lowest(1))
+}
+
 /// How most of the page's text looks.
 pub fn usual_text(scene: &Scene) -> Option<TextLook> {
     let mut found: Vec<((usize, i64), usize, Rgb)> = vec![];
@@ -1529,7 +1617,7 @@ mod tests {
         let (joins, starts) = (vec![Join::Space; rows.len() - 1], vec![0.0; rows.len()]);
         let rows = rows.into();
         let (whole, first) = (false, 0);
-        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0, blocks: vec![] }
+        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, shift: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0, blocks: vec![] }
     }
 
     /// Change the first line only.

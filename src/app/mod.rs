@@ -12,6 +12,7 @@ mod panel;
 mod platform;
 mod settings;
 mod sidebar;
+mod text_box;
 mod textures;
 pub mod updates;
 mod website;
@@ -78,6 +79,7 @@ pub struct App {
     pub open: Option<OpenFile>,
     textures: Textures,
     scenes: HashMap<ObjectId, (u64, Rc<Scene>)>,
+    known_sides: text_box::KnownSides,
     pub selected: Option<Selected>,
     adjust: Option<Adjust>,
     editor: Option<TextEditor>,
@@ -151,6 +153,7 @@ impl App {
             engine,
             open: None,
             scenes: HashMap::new(),
+            known_sides: text_box::KnownSides::default(),
             selected: None,
             adjust: None,
             editor: None,
@@ -217,6 +220,7 @@ impl App {
             Ok(pdf) => {
                 self.textures.clear();
                 self.scenes.clear();
+                self.known_sides = text_box::KnownSides::default();
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
                 self.canvas = CanvasState::default();

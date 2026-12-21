@@ -2,13 +2,15 @@
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
 use crate::document::{PageBox, Pdf, Resolve, num_of};
-use crate::flow::{BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, spread, usual_text, visible_units, word_of};
+use crate::flow::{
+    BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, last_line, look_of, spread, usual_text, visible_units, word_of,
+};
 use crate::font::{Code, Font, Style};
 use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
-use crate::scene::{BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, Unit};
+use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
@@ -278,6 +280,9 @@ pub struct Format {
     pub transform: Affine,
     /// Factor for the gaps between the lines.
     pub spacing: f64,
+    /// Left and right side of the text box, if that was changed. Like the
+    /// carets, from the start of the first line as it was.
+    pub sides: Option<(f64, f64)>,
     pub color: Option<Rgb>,
     /// Characters of the text with a color of their own. Later ones win.
     pub marked: Vec<(Range<usize>, Rgb)>,
@@ -285,7 +290,7 @@ pub struct Format {
 
 impl Default for Format {
     fn default() -> Self {
-        Format { transform: Affine::IDENTITY, spacing: 1.0, color: None, marked: vec![] }
+        Format { transform: Affine::IDENTITY, spacing: 1.0, sides: None, color: None, marked: vec![] }
     }
 }
 
@@ -333,11 +338,14 @@ pub fn retype(
 ) -> Result<Typed> {
     let before = flow.segments(scene);
     let mut notes = Notes::default();
+    let resized = format.sides.map(|sides| flow.with_sides(sides));
+    let changed = if resized.is_some() { vec![true; segments.len()] } else { lines_to_fill(flow, segments, &before) };
+    let flow = resized.as_ref().unwrap_or(flow);
     let (mut text, runs) = FlowText::read(pdf, scene, flow, segments, &before, &mut notes)?;
-    text.arrange(&lines_to_fill(flow, segments, &before), format.spacing);
+    text.arrange(&changed, format.spacing);
     let plan = room.map(|r| text.make_room(r)).unwrap_or_default();
     notes.leaves_box = plan.leaves_box;
-    let has_changed = (0..text.edited).any(|i| segments[i] != before[i]);
+    let has_changed = resized.is_some() || (0..text.edited).any(|i| segments[i] != before[i]);
     let out = text.page_edit(runs, &plan, format, has_changed);
 
     let mut result = Typed { notes, carets: text.carets(), ..Typed::default() };
@@ -544,6 +552,11 @@ impl<'a> FlowText<'a> {
     fn page_edit(&self, runs: Vec<Vec<Planned>>, plan: &Plan, format: &Format, has_changed: bool) -> PageEdit {
         let scene = self.scene;
         let marks = breaks_in_front(&self.words, scene.breaks(self.flow.lines[0]));
+        // The box keeps its number when its width changes again.
+        let new_id = || scene.runs.iter().filter_map(|r| r.text_box).map(|b| b.id).max().unwrap_or(0) + 1;
+        let id = scene.text_box(self.flow.lines[0]).map_or_else(new_id, |b| b.id);
+        let width = scene.box_width(self.flow.lines[0]);
+        let width = format.sides.map(|(left, right)| right - left).or(width);
         let mut out = PageEdit::default();
         // Place of the first character of a line in the text.
         let mut first = 0;
@@ -563,6 +576,9 @@ impl<'a> FlowText<'a> {
                 let m = run.matrix_at(0.0);
                 let scale = m.a.hypot(m.b);
                 let start = left + line.run_x[ri] + planned.moved;
+                // Also for lines that are new in a box.
+                let text_box = width.filter(|_| is_edited);
+                let text_box = text_box.map(|w| TextBox { id, width: w / run.visible_size().max(1e-6) });
                 let mut parts: Vec<Part> = vec![];
                 let (mut x, mut last, mut shorter) = (0.0, None, false);
                 for p in planned.items {
@@ -596,7 +612,7 @@ impl<'a> FlowText<'a> {
                         } else {
                             moved.then(|| by(along, up))
                         };
-                        parts.push(Part { items: vec![p], x, transform, color, sheet, breaks: Some(breaks) });
+                        parts.push(Part { items: vec![p], x, transform, color, sheet, breaks: Some(breaks), text_box });
                     }
                     x += width;
                 }
@@ -605,7 +621,7 @@ impl<'a> FlowText<'a> {
                 // Once something changes, nobody could tell any more where a line
                 // ended early.
                 let is_marked = is_edited && has_changed && parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
-                if planned.touched || shorter || is_marked || parts.iter().any(changes) {
+                if planned.touched || shorter || is_marked || is_edited && format.sides.is_some() || parts.iter().any(changes) {
                     out.runs.push((planned.run, parts));
                 }
             }
@@ -1059,6 +1075,8 @@ struct Part {
     sheet: usize,
     /// Typed line breaks in front, if that has changed.
     breaks: Option<usize>,
+    /// The box it is in now, if that has changed.
+    text_box: Option<TextBox>,
 }
 
 /// Something else than text that gets another place.
@@ -1478,9 +1496,9 @@ impl PageEdit {
                     }
                     let writer = TextWriter { ctx, state, run, parts, names: &names };
                     let bytes = if sheet == 0 { writer.replaced(self.clips)? } else { writer.copied()? };
-                    // The mark is written again with the text.
+                    // The marks are written again with the text.
                     if sheet == 0 {
-                        edit.ops.extend(run.mark.map(Replacement::removed));
+                        edit.ops.extend(run.marks.iter().copied().map(Replacement::removed));
                     }
                     edit.ops.push(Replacement { op, bytes });
                 }
@@ -1576,9 +1594,13 @@ impl TextWriter<'_> {
             if let Some(c) = part.color {
                 put(out, &c.map(|v| v as f64), "rg");
             }
-            if breaks > 0 && part.items.iter().any(|p| !matches!(p, Piece::Original(Item::Adjust(_)))) {
-                put_name(out, &[BREAK_MARK, breaks.to_string().as_bytes()].concat());
-                out.extend_from_slice(b"MP\n");
+            if part.items.iter().any(|p| !matches!(p, Piece::Original(Item::Adjust(_)))) {
+                let breaks = (breaks > 0).then(|| [BREAK_MARK, breaks.to_string().as_bytes()].concat());
+                let text_box = part.text_box.or(run.text_box).map(|b| [BOX_MARK, b.name().as_bytes()].concat());
+                for mark in breaks.into_iter().chain(text_box) {
+                    put_name(out, &mark);
+                    out.extend_from_slice(b"MP\n");
+                }
             }
             put_pieces(out, run, &part.items, self.names);
             if part.color.is_some() {
@@ -1899,11 +1921,20 @@ impl NewText {
         }
     }
 
-    /// Looks like the start of a line.
+    /// Looks like most of a line. Its start can be a bullet with another font.
     pub fn like_line(scene: &Scene, line: usize, at: Point) -> NewText {
-        let line = &scene.lines[line];
-        let run = &scene.runs[line.runs[0]];
-        NewText::with_look(scene, TextLook { font: run.font, size: line.size, color: run.color.unwrap_or_default() }, at)
+        NewText::with_look(scene, look_of(scene, line), at)
+    }
+
+    /// For the page after this one: looks like the text at the end of it, as if
+    /// that went on.
+    pub fn like_end(scene: &Scene, at: Point) -> NewText {
+        let mut text = last_line(scene).map_or_else(|| NewText::like(scene, at), |l| NewText::like_line(scene, l, at));
+        // White text needs the dark background of its own page.
+        if text.color.iter().all(|c| *c > 0.9) {
+            text.color = [0.0; 3];
+        }
+        text
     }
 
     fn with_look(scene: &Scene, TextLook { font, size, color }: TextLook, at: Point) -> NewText {
