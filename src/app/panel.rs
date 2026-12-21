@@ -29,6 +29,17 @@ fn points(v: &mut f64) -> DragValue<'_> {
     DragValue::new(v).speed(0.25).max_decimals(2).update_while_editing(false)
 }
 
+/// Colors in a PDF are the numbers on the screen, not amounts of light, for
+/// which egui takes numbers with a fraction.
+fn color_button(ui: &mut Ui, color: &mut [f32; 3]) -> bool {
+    let mut bytes = color.map(|v| (v * 255.0).round() as u8);
+    let has_changed = ui.color_edit_button_srgb(&mut bytes).changed();
+    if has_changed {
+        *color = bytes.map(|v| v as f32 / 255.0);
+    }
+    has_changed
+}
+
 /// Width of each of two labelled fields that share a row.
 fn pair_width(ui: &Ui) -> f32 {
     (ui.available_width() - 2.0 * LABEL_WIDTH - 3.0 * ui.spacing().item_spacing.x) / 2.0
@@ -298,7 +309,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.strong("Color");
                 ui.horizontal(|ui| {
-                    if ui.color_edit_button_rgb(&mut color).changed() {
+                    if color_button(ui, &mut color) {
                         self.set_color(color);
                     }
                 });
