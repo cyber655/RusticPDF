@@ -34,10 +34,12 @@ pub struct CanvasState {
     pub near_thumbs: HashSet<ObjectId>,
     zoom_request: f32,
     center_request: bool,
+    /// How far the view is scrolled: sideways from the middle of the pages, and
+    /// down from the top.
     offset: Vec2,
     scroll_id: Option<egui::Id>,
-    /// How much wider the content is than the view. None until a new file has
-    /// been placed.
+    /// How much wider the content is than the view, see [`Layout::overhang`].
+    /// None until a new file has been placed.
     overhang: Option<f32>,
     drag: Option<Drag>,
     /// Pointer position up to which the drag has been applied.
@@ -906,35 +908,59 @@ const MAX_ZOOM: f32 = 16.0;
 const KNOB: f32 = 6.0;
 const KNOB_DISTANCE: f32 = 26.0;
 
-/// Page positions in the scrolled content.
+/// Page positions in the scrolled content. Sideways, a page only moves as far as
+/// it does not fit into the view: one wide page does not make the others loose.
 struct Layout {
-    rects: Vec<Rect>,
-    size: Vec2,
+    /// Top edge and size of each page.
+    pages: Vec<(f32, Vec2)>,
+    height: f32,
+    view: Vec2,
 }
 
 impl Layout {
     fn new(sizes: &[(f64, f64)], zoom: f32, view: Vec2) -> Self {
-        let widest = sizes.iter().map(|s| s.0 as f32 * zoom).fold(0.0, f32::max);
-        let width = (widest + 2.0 * MARGIN).max(view.x);
         // Pages that fit into the view as a whole are centered vertically, too.
         let gaps = PAGE_GAP * sizes.len().saturating_sub(1) as f32;
         let height = sizes.iter().map(|s| s.1 as f32 * zoom).sum::<f32>() + gaps + 2.0 * MARGIN;
         let mut y = MARGIN + (view.y - height).max(0.0) / 2.0;
-        let rects: Vec<Rect> = sizes
+        let pages = sizes
             .iter()
             .map(|(w, h)| {
-                let s = vec2(*w as f32, *h as f32) * zoom;
-                let r = Rect::from_min_size(Pos2::new((width - s.x) / 2.0, y), s);
-                y += s.y + PAGE_GAP;
-                r
+                let size = vec2(*w as f32, *h as f32) * zoom;
+                let top = y;
+                y += size.y + PAGE_GAP;
+                (top, size)
             })
             .collect();
-        Self { rects, size: vec2(width, height.max(view.y)) }
+        Self { pages, height: height.max(view.y), view }
+    }
+
+    fn page_overhang(&self, size: Vec2) -> f32 {
+        (size.x + 2.0 * MARGIN - self.view.x).max(0.0)
+    }
+
+    /// How much wider than the view the pages are that are visible when it is
+    /// scrolled down to `top`.
+    fn overhang(&self, top: f32) -> f32 {
+        let is_visible = |(y, size): &&(f32, Vec2)| *y < top + self.view.y && y + size.y > top;
+        self.pages.iter().filter(is_visible).map(|(_, size)| self.page_overhang(*size)).fold(0.0, f32::max)
+    }
+
+    /// Where a page is, with x from the left edge of the view and y from the top
+    /// of the content. The view is `sideways` from the middle of the pages, and
+    /// `overhang` is that of the content.
+    fn place(&self, page: usize, sideways: f32, overhang: f32) -> Rect {
+        let (top, size) = self.pages[page];
+        let own = self.page_overhang(size);
+        // The widest page also follows when the view is pulled past its edge.
+        let moved = if own < overhang { sideways.clamp(-own / 2.0, own / 2.0) } else { sideways };
+        Rect::from_min_size(Pos2::new((self.view.x - size.x) / 2.0 - moved, top), size)
     }
 
     /// Page closest to a height.
     fn at(&self, y: f32) -> usize {
-        self.rects.iter().position(|r| y < r.bottom() + PAGE_GAP / 2.0).unwrap_or(self.rects.len() - 1)
+        let is_above = |(top, size): &(f32, Vec2)| y < top + size.y + PAGE_GAP / 2.0;
+        self.pages.iter().position(is_above).unwrap_or(self.pages.len() - 1)
     }
 }
 
@@ -1000,52 +1026,62 @@ impl App {
                 Some(p) => p - area.min,
                 None => area.size() / 2.0,
             };
-            let at = (self.canvas.offset + focus).to_pos2();
+            let Vec2 { x: sideways, y: top } = self.canvas.offset;
+            let at = Pos2::new(focus.x, top + focus.y);
             let i = before.at(at.y);
-            let relative = (at - before.rects[i].min) / before.rects[i].size();
-            let mut j = layout.rects[i].min.to_vec2() + relative * layout.rects[i].size() - focus;
-            if self.canvas.fit && self.canvas.offset.y < before.rects[0].top() {
-                j.y = 0.0;
+            let old = before.place(i, sideways, self.canvas.overhang.unwrap_or(0.0));
+            let new = layout.place(i, 0.0, 0.0);
+            let mut j = new.min + (at - old.min) / old.size() * new.size() - focus;
+            if self.canvas.fit {
+                j.x = 0.0;
+                if top < before.pages[0].0 {
+                    j.y = 0.0;
+                }
             }
-            jump = Some(j);
+            jump = Some(j.to_vec2());
             self.canvas.zoom = zoom;
         }
-        // Pages are centered in the content, so the content has to be centered
-        // in the view: for a new file, and when a wider page is added.
-        let overhang = layout.size.x - area.width();
-        match self.canvas.overhang.replace(overhang) {
-            None => jump = Some(vec2(overhang / 2.0, 0.0)),
-            Some(_) if jump.is_some() && self.canvas.fit => jump = jump.map(|j| vec2(overhang / 2.0, j.y)),
-            Some(before) if jump.is_none() && before != overhang => {
-                jump = Some(self.canvas.offset + vec2((overhang - before) / 2.0, 0.0));
-            }
-            Some(_) => {}
+        // A new file starts at the top, in the middle.
+        if self.canvas.overhang.is_none() {
+            jump = Some(Vec2::ZERO);
         }
         if std::mem::take(&mut self.canvas.center_request) {
-            jump = Some(vec2(overhang / 2.0, jump.unwrap_or(self.canvas.offset).y));
+            jump = Some(vec2(0.0, jump.unwrap_or(self.canvas.offset).y));
         }
         if let Some(i) = self.canvas.go_to.take().and_then(|p| pages.iter().position(|q| *q == p)) {
-            let x = jump.map_or(self.canvas.offset.x, |j| j.x);
-            jump = Some(vec2(x, layout.rects[i].top() - PAGE_GAP));
+            let x = jump.unwrap_or(self.canvas.offset).x;
+            jump = Some(vec2(x, layout.pages[i].0 - PAGE_GAP));
             self.canvas.fit_page = i;
         }
 
+        let target = jump.unwrap_or(self.canvas.offset);
+        let overhang = layout.overhang(target.y.clamp(0.0, layout.height - area.height()));
         let mut scroll = egui::ScrollArea::both().auto_shrink(false);
+        if self.canvas.overhang.replace(overhang) != Some(overhang) || jump.is_some() {
+            // The content got wider or narrower on both sides: stay where we are.
+            scroll = scroll.horizontal_scroll_offset((target.x + overhang / 2.0).clamp(0.0, overhang));
+            // The scroll area would still spring back to the old edges.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        }
         if let Some(j) = jump {
-            scroll = scroll.scroll_offset(j.max(Vec2::ZERO));
+            scroll = scroll.vertical_scroll_offset(j.y.max(0.0));
             // A scroll animation that is still running aims at the old place.
             if let Some(id) = self.canvas.scroll_id {
                 egui::containers::scroll_area::State::default().store(&self.ctx, id);
             }
         }
         let out = scroll.show_viewport(ui, |ui, viewport| {
-            ui.set_min_size(layout.size);
+            ui.set_min_size(vec2(area.width() + overhang, layout.height));
             let origin = ui.min_rect().min;
             let background = ui.interact(ui.clip_rect(), ui.scope_id().with("background"), Sense::click_and_drag());
             let mut near = HashSet::new();
             let mut visible = vec![];
-            let place = |(id, rect): (&ObjectId, &Rect)| PlacedPage { id: *id, rect: rect.translate(origin.to_vec2()) };
-            self.canvas.places = pages.iter().zip(&layout.rects).map(place).collect();
+            let sideways = area.left() - origin.x - overhang / 2.0;
+            let place = |(i, id): (usize, &ObjectId)| PlacedPage {
+                id: *id,
+                rect: layout.place(i, sideways, overhang).translate(vec2(area.left(), origin.y)),
+            };
+            self.canvas.places = pages.iter().enumerate().map(place).collect();
             for place in &self.canvas.places {
                 let PlacedPage { id, rect } = *place;
                 if ui.is_rect_visible(rect.expand(1000.0)) {
@@ -1067,8 +1103,8 @@ impl App {
             self.canvas.visible = visible;
         });
         self.canvas.scroll_id = Some(out.id);
-        let offset = out.state.clamped_offset();
-        if !self.canvas.fit || (jump.is_none() && offset != self.canvas.offset) {
+        let offset = out.state.clamped_offset() - vec2(overhang / 2.0, 0.0);
+        if !self.canvas.fit || (jump.is_none() && offset.y != self.canvas.offset.y) {
             self.canvas.fit_page = self.canvas.current;
         }
         self.canvas.offset = offset;

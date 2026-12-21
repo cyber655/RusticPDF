@@ -1073,18 +1073,94 @@ fn keys_work_again_when_a_number_field_disappears_while_typing() {
     assert!(scene(&mut h, 0).pictures.is_empty());
 }
 
+/// Swipe with two fingers on a trackpad, and leave them there.
+fn swipe(h: &mut Ui, delta: Vec2) {
+    let at = app(h).page_area().center();
+    h.event(Event::PointerMoved(at));
+    for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::Move] {
+        let delta = if phase == egui::TouchPhase::Start { Vec2::ZERO } else { delta / 2.0 };
+        let source = egui::MouseWheelSource::Trackpad;
+        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, modifiers: Modifiers::NONE, source });
+        h.step();
+    }
+}
+
+#[test]
+fn only_pages_wider_than_the_view_move_sideways() {
+    // The last page is wider than the view when the others fit.
+    let mixed = blank("sideways", &[(595, 842), (595, 842), (842, 595)]);
+    let mut h = start(None);
+    app(&mut h).open_path(&mixed);
+    settle(&mut h);
+    // Fixed zoom: fitting would make the wide page narrower.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
+    h.run_steps(3);
+    for x in [-200.0, 200.0, 200.0] {
+        swipe(&mut h, vec2(x, 0.0));
+        assert!(off_center(&mut h, 0).x.abs() < 0.6, "{:?}", off_center(&mut h, 0));
+    }
+    let ids = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    while app(&mut h).page_rect(ids[2]).is_none_or(|r| r.top() > app(&mut h).page_area().center().y) {
+        wheel(&mut h, -100.0);
+        for (i, id) in ids.iter().enumerate() {
+            if app(&mut h).page_rect(*id).is_some() {
+                assert!(off_center(&mut h, i).x.abs() < 0.6, "page {i}: {:?}", off_center(&mut h, i));
+            }
+        }
+    }
+    // Both are visible: only the wide one moves, up to its edge.
+    scroll(&mut h, vec2(-400.0, 0.0));
+    let (area, wide) = (app(&mut h).page_area(), app(&mut h).page_rect(ids[2]).unwrap());
+    assert!((area.right() - wide.right() - 28.0).abs() < 1.0, "{area:?} {wide:?}");
+    assert!(off_center(&mut h, 1).x.abs() < 0.6);
+    shot(&mut h, "11_mixed_pages_sideways");
+    // It is gone, and the other one stays where it is.
+    while app(&mut h).page_rect(ids[2]).is_some() {
+        wheel(&mut h, 100.0);
+        assert!(off_center(&mut h, 1).x.abs() < 0.6);
+    }
+    swipe(&mut h, vec2(200.0, 0.0));
+    assert!(off_center(&mut h, 1).x.abs() < 0.6);
+    std::fs::remove_file(mixed).unwrap();
+}
+
+#[test]
+fn a_page_moved_sideways_stays_there_when_a_wider_one_comes_into_view() {
+    let mixed = blank("wider", &[(595, 842), (842, 595)]);
+    let mut h = start(None);
+    app(&mut h).open_path(&mixed);
+    settle(&mut h);
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+        h.run_steps(3);
+    }
+    scroll(&mut h, vec2(-2000.0, 0.0));
+    let ids = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    assert!(app(&mut h).page_rect(ids[1]).is_none());
+    let before = off_center(&mut h, 0).x;
+    assert!(before < -50.0, "{before}");
+    while app(&mut h).page_rect(ids[1]).is_none() {
+        wheel(&mut h, -50.0);
+        assert!((off_center(&mut h, 0).x - before).abs() < 1.0, "{before} {:?}", off_center(&mut h, 0));
+    }
+    assert!((off_center(&mut h, 1).x - before).abs() < 1.0, "{before} {:?}", off_center(&mut h, 1));
+    std::fs::remove_file(mixed).unwrap();
+}
+
 #[test]
 fn fit_brings_the_page_back_to_the_middle() {
-    // One wider page makes it possible to scroll sideways.
     let mixed = blank("fit", &[(595, 842), (595, 842), (1191, 842)]);
-    for (sideways, zoom, shortcut) in [(-250.0, false, false), (250.0, false, true), (-250.0, true, false)] {
+    for (sideways, shortcut) in [(-250.0, false), (250.0, true)] {
         let mut h = start(None);
         app(&mut h).open_path(&mixed);
         settle(&mut h);
         let page = app(&mut h).open.as_ref().unwrap().pdf.pages()[0];
         let width = app(&mut h).page_rect(page).unwrap().width();
         wheel(&mut h, -150.0);
-        if zoom {
+        // Only a page that does not fit can be moved sideways.
+        for _ in 0..3 {
             h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
             h.run_steps(3);
         }
@@ -1100,9 +1176,6 @@ fn fit_brings_the_page_back_to_the_middle() {
         let after = off_center(&mut h, 0);
         assert!(after.x.abs() < 1.0, "{after:?}");
         assert!((app(&mut h).page_rect(page).unwrap().width() - width).abs() < 1.0);
-        if !zoom {
-            assert!((after.y - before.y).abs() < 1.0, "only sideways: {before:?} {after:?}");
-        }
     }
     std::fs::remove_file(mixed).unwrap();
 }
