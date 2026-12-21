@@ -458,7 +458,8 @@ impl App {
                 self.delete_pages();
             }
         }
-        if key(Key::Enter) {
+        // Taken away, or the same key press would end typing again.
+        if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
             self.edit_selected_text();
         }
         let Some(selected) = self.selected.clone() else { return };

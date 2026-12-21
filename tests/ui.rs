@@ -2842,6 +2842,20 @@ fn numbers_of_new_items_go_on() {
 }
 
 #[test]
+fn enter_starts_typing_in_the_selected_text() {
+    let mut h = open_paragraph("enter_starts", 0, &LOOSE);
+    clicked(&mut h, "Second");
+    keys(&mut h, Key::Enter, 1);
+    // The cursor is at the end, and the keys move it instead of the text.
+    keys(&mut h, Key::ArrowUp, 1);
+    keys(&mut h, Key::End, 1);
+    type_slowly(&mut h, " and more");
+    assert_eq!(trimmed(&mut h)[5], "Second of them; and more");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(spots(&mut h), LOOSE.map(|t| (t.0, t.1)));
+}
+
+#[test]
 fn a_heading_with_a_number_is_no_list() {
     let texts = [
         (72.0, 700.0, 12.0, "1. General."),
