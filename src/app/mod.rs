@@ -590,7 +590,9 @@ impl App {
                 }
                 self.granularity_choice(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Fit").on_hover_text("Fit the page width and center the page").clicked() {
+                    // Stays on until the user zooms.
+                    let fit = egui::Button::new("Fit").selected(has_file && self.canvas.fit);
+                    if ui.add(fit).on_hover_text("Fit the page width and center the page").clicked() {
                         self.canvas.fit_width();
                     }
                     if ui.button("+").on_hover_text("Zoom in").clicked() {

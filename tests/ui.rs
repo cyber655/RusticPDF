@@ -1181,6 +1181,32 @@ fn fit_brings_the_page_back_to_the_middle() {
 }
 
 #[test]
+fn fit_button_shows_whether_the_page_is_being_fitted() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT;
+    let is_on = |h: &Ui| h.get_by_label("Fit").accesskit_node().toggled() == Some(Toggled::True);
+    assert!(!is_on(&start(None)), "nothing to fit without a file");
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let mut h = start(Some("chrome.pdf"));
+        h.ctx.set_theme(theme);
+        h.run_steps(3);
+        assert!(is_on(&h));
+        shot(&mut h, &format!("fit_on_{theme:?}"));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+        h.run_steps(3);
+        assert!(!is_on(&h), "zooming ends it");
+        shot(&mut h, &format!("fit_off_{theme:?}"));
+        h.get_by_label("Fit").click();
+        h.run_steps(3);
+        assert!(is_on(&h));
+        // Fitting again does not turn it off.
+        h.get_by_label("Fit").click();
+        h.run_steps(3);
+        assert!(is_on(&h));
+    }
+}
+
+#[test]
 fn history_lists_all_changes_and_jumps_to_any_of_them() {
     let mut h = start(Some("chrome.pdf"));
     let title = |h: &mut Ui| lines(h, 0)[0].clone();
