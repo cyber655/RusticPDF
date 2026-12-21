@@ -886,3 +886,29 @@ fn round_shapes_can_be_turned_and_colored() {
     let looks: Vec<_> = new.drawings.iter().map(|d| d.paint.as_ref().unwrap()).map(|p| (p.fill, p.stroke)).collect();
     assert_eq!(looks, [(Some([1.0, 0.0, 0.0]), Some([0.0; 3])), (Some([0.0; 3]), None)]);
 }
+
+/// An edit that is taken back can have made a page. Its number is free again, and
+/// whatever gets it next must not be taken for a page and left out.
+#[test]
+fn numbers_of_pages_that_were_taken_back_can_be_used_again() {
+    let typed = |pages: usize| {
+        let mut pdf = open(FORMS);
+        let first = pdf.pages()[0];
+        // As if text did not fit while typing, a few times.
+        for objects in 0..pages {
+            for _ in 0..objects {
+                pdf.add(lopdf::Object::Null);
+            }
+            pdf.add_page(first);
+            pdf.rollback();
+        }
+        let s = scene(&pdf, 0);
+        edit::add_text(&mut pdf, &s, &edit::NewText::like(&s, (50.0, 60.0))).unwrap();
+        pdf.commit("Add text");
+        shot(&pdf, 0)
+    };
+    let right = typed(0);
+    for pages in 1..10 {
+        assert!(typed(pages).rgba == right.rgba, "after {pages} pages");
+    }
+}

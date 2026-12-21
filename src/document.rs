@@ -385,6 +385,9 @@ impl Pdf {
         let mut change = std::mem::take(&mut self.pending);
         self.swap(&mut change);
         self.doc.max_id = self.pending_max_id;
+        // These numbers are free again. What gets them next, such as a font, would
+        // be taken for a page and left out.
+        self.page_nodes.retain(|id| id.0 <= self.pending_max_id);
     }
 
     /// Finish an edit as one undo step. Returns false if nothing changed.
