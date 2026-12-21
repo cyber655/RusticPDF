@@ -54,6 +54,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # Cargo then counts in the log too, which progress.pl shows as a bar.
+      CARGO_TERM_PROGRESS_WHEN: always
+      CARGO_TERM_PROGRESS_WIDTH: 100
     steps:
       - uses: actions/checkout@v7
       - name: Rust
@@ -70,9 +74,12 @@ jobs:
           # The Vulkan loader crashes when several tests start it at the same time.
           echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
       - run: ./fetch-pdfium.sh
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      - run: ${{ runner.os == 'macOS' && './bundle-macos.sh' || './bundle.sh' }}
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | perl .github/progress.pl
+      - name: Tests
+        run: cargo test --locked 2>&1 | perl .github/progress.pl
+      - name: Package
+        run: ${{ runner.os == 'macOS' && './bundle-macos.sh' || './bundle.sh' }} 2>&1 | perl .github/progress.pl
       - uses: actions/upload-artifact@v7
         if: ${{ !matrix.only_check }}
         with:
