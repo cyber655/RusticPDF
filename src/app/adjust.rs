@@ -1,7 +1,7 @@
 //! Moving, turning, scaling and recoloring with a live preview. A drag or a
 //! slider movement becomes a single undo step.
 
-use super::{App, Selected, history};
+use super::{App, Selected, history, new_pages_hint};
 use crate::edit::{self, Spaced};
 use crate::flow;
 use crate::geom::{Affine, Quad, quad_center, quad_of};
@@ -267,7 +267,7 @@ impl App {
         }
         let page = a.scene.page;
         if a.spaced.new_pages > 0 {
-            self.notify("What no longer fits is on a new page");
+            self.notify(new_pages_hint(a.spaced.new_pages));
         } else if a.spaced.leaves_box {
             self.notify("The box or table around this text does not grow with it");
         }

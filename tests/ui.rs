@@ -2124,7 +2124,7 @@ fn a_paragraph_can_be_spread_over_two_pages() {
     let (first, second) = (lines(&mut h, 0).len(), lines(&mut h, 1).len());
     assert!(first >= 4 && second >= 2 && first + second == 9, "{first} + {second}");
     assert_eq!(selected_text(&mut h).len(), first, "what is still on this page");
-    assert_eq!(app(&mut h).message_text(), Some("What no longer fits is on a new page"));
+    assert_eq!(app(&mut h).message_text(), Some("Added a new page because the content no longer fit"));
     app(&mut h).undo();
     h.run_steps(3);
     assert_eq!((page_count(&mut h), lines(&mut h, 0).len()), (1, 9));
@@ -3146,7 +3146,7 @@ fn what_does_not_fit_goes_to_a_new_page() {
     let second = lines(&mut h, 1);
     type_at_end(&mut h, "ends", LONGER);
     shot(&mut h, "43_overflow");
-    assert_eq!(app(&mut h).message_text(), Some("What no longer fits is on a new page"));
+    assert_eq!(app(&mut h).message_text(), Some("Added a new page because the content no longer fit"));
     assert_eq!(page_count(&mut h), 3);
     assert_eq!(lines(&mut h, 2), second, "the page after it is not affected");
     let moved = lines(&mut h, 1);

@@ -95,6 +95,12 @@ pub struct App {
     pub clipboard_has_text: fn() -> bool,
 }
 
+/// Tells why there are more pages than before.
+fn new_pages_hint(added: usize) -> String {
+    let pages = if added == 1 { "a new page".into() } else { format!("{added} new pages") };
+    format!("Added {pages} because the content no longer fit")
+}
+
 const fn cmd(key: Key) -> KeyboardShortcut {
     KeyboardShortcut::new(Modifiers::COMMAND, key)
 }

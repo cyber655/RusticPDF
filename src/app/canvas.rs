@@ -2,7 +2,7 @@
 
 use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
-use super::{ACCENT, App, Selected};
+use super::{ACCENT, App, Selected, new_pages_hint};
 use crate::edit::{self, Cut, Format, NewText, Notes};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Quad, quad_center, quad_contains};
@@ -1210,10 +1210,10 @@ impl App {
         match added.and_then(|_| edit::retype(&mut open.pdf, &e.scene, &e.flow, &e.segments, &e.format, room)) {
             Ok(new) => {
                 (e.carets, e.cuts) = (new.carets, new.cuts);
-                let more_pages = new.new_pages > std::mem::replace(&mut e.new_pages, new.new_pages);
+                let more_pages = new.new_pages.saturating_sub(std::mem::replace(&mut e.new_pages, new.new_pages));
                 let own = &e.scene.fonts[e.scene.run_of(e.line, &units).font].name;
                 let hint = if new.notes == e.notes {
-                    more_pages.then(|| "What no longer fits is on a new page".into())
+                    (more_pages > 0).then(|| new_pages_hint(more_pages))
                 } else if !new.notes.missing.is_empty() {
                     let list: String = new.notes.missing.iter().collect();
                     Some(format!("No font on this computer has: {list}"))
