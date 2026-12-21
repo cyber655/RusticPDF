@@ -6,19 +6,21 @@
 
 A simple, lightweight PDF editor written in Rust. Edit text, pictures and pages directly in the PDF.
 
-### [⬇ Download the latest version](https://github.com/cyber655/rusticpdf/releases/latest)
-
+**[⬇ Download the latest version](https://github.com/cyber655/rusticpdf/releases/latest)**<br>
 For macOS, Windows and Linux · [Which file do I need?](#install) · [All versions](https://github.com/cyber655/rusticpdf/releases)
 
 [Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
   <img src="assets/screenshot-light.png" width="900" alt="The editor with an open PDF: pages on the left, a selected paragraph in the middle, its settings on the right">
 </picture>
+</p>
 
-<a href="https://www.detailed-charts.com/"><img src="assets/detailed-charts.svg" width="20" height="20" align="center" alt=""></a>
-By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**: interactive quarterly charts of the largest listed companies.
+<a href="https://www.detailed-charts.com/"><img src="assets/detailed-charts.svg" width="20" height="20" align="texttop" alt=""></a>
+By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**:<br>
+Interactive, detailed quarterly charts of listed companies: revenue by segment and more.
 
 </div>
 
@@ -101,9 +103,10 @@ Download the file for your computer from the [latest release](https://github.com
 
 | System | File | Then |
 |---|---|---|
-| **macOS** 13 or newer, Apple Silicon | `macos-arm64.dmg` | Open it and drag the editor into the Applications folder |
+| **macOS** 13 or newer, Apple Silicon (M1 or newer) | `macos-arm64.dmg` | Open it and drag the editor into the Applications folder |
 | **Windows** 10 or 11 | `windows-x64.zip` (most computers) or `windows-arm64.zip` | Unpack it and start `RusticPDF.exe` |
-| **Linux** | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `rusticpdf` |
+| **Linux**: Ubuntu 22.04 or newer, and [others](#compatibility) | Ubuntu, Debian, Mint: `linux-x64.deb` (most computers) or `linux-arm64.deb` | Open it with the app center, or run `sudo apt install ./RusticPDF-….deb` |
+| | Others: `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `rusticpdf` |
 
 The editor is not signed, so the system warns you the first time:
 
@@ -112,6 +115,18 @@ The editor is not signed, so the system warns you the first time:
 
 Once a day the editor asks GitHub for a newer version and offers the download. It sends nothing about your files, and the
 start screen has a switch to turn this off.
+
+### Compatibility
+
+| | Intel / AMD (x64) | ARM (arm64) |
+|---|---|---|
+| **macOS** 13 or newer | No | Yes: all Macs with an M chip (M1, M2, M3, M4 and newer) |
+| **Windows** 10 or 11 | Yes | Yes, such as Snapdragon laptops |
+| **Ubuntu** 22.04 or newer | Yes | Yes |
+| **Other Linux** with glibc 2.35 or newer, such as Debian 12, Linux Mint 21 or Fedora 36 | Yes | Yes |
+
+Linux needs a desktop with X11 or Wayland. Systems without glibc, such as Alpine, and 32-bit systems are not supported.
+The automatic tests run on macOS 15, Windows Server 2022 (x64), Windows 11 (ARM), Ubuntu 22.04 and Ubuntu 26.04.
 
 ## Build
 
@@ -123,7 +138,7 @@ cargo run --release         # run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
 ./bundle-macos.sh           # builds the .app and .dmg into "dist"
-./bundle.sh                 # the same for Windows (.zip) and Linux (.tar.gz)
+./bundle.sh                 # the same for Windows (.zip) and Linux (.tar.gz, .deb)
 ```
 
 `vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from

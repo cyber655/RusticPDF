@@ -48,6 +48,9 @@ jobs:
           # The oldest one available: what is built here also runs on newer systems.
           - { name: linux-x64, runner: ubuntu-22.04 }
           - { name: linux-arm64, runner: ubuntu-22.04-arm }
+          # The newest LTS. Only checked: these files would not run on older systems.
+          - { name: ubuntu-26.04-x64, runner: ubuntu-26.04, only_check: true }
+          - { name: ubuntu-26.04-arm64, runner: ubuntu-26.04-arm, only_check: true }
     defaults:
       run:
         shell: bash
@@ -63,20 +66,50 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers fonts-liberation fonts-dejavu-core
+          sudo apt-get install -y mesa-vulkan-drivers fontconfig fonts-liberation fonts-dejavu-core
+          # The Vulkan loader crashes when several tests start it at the same time.
+          echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
       - run: ./fetch-pdfium.sh
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: ${{ runner.os == 'macOS' && './bundle-macos.sh' || './bundle.sh' }}
       - uses: actions/upload-artifact@v7
+        if: ${{ !matrix.only_check }}
         with:
           name: ${{ matrix.name }}
           path: dist/RusticPDF-*
           if-no-files-found: error
 
+  # The finished package installs and starts on the newest Ubuntu LTS.
+  install:
+    needs: build
+    name: install-${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-26.04 }
+          - { name: linux-arm64, runner: ubuntu-26.04-arm }
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.name }}
+          path: dist
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb xvfb
+      - name: Still runs after 20 seconds
+        run: |
+          code=0
+          timeout 20 xvfb-run -a rusticpdf || code=$?
+          test "$code" = 124
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, install]
     runs-on: ubuntu-latest
     permissions:
       contents: write
