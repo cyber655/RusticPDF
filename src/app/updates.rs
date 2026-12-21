@@ -20,22 +20,33 @@ pub struct Source {
     pub latest: fn(&str) -> Result<Option<Version>>,
 }
 
+/// Why updates are looked for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Reason {
+    Daily,
+    /// The user clicked the button and expects an answer in any case.
+    Asked,
+}
+
 struct Check {
     result: Receiver<Result<Option<Version>>>,
-    /// The user clicked the button and expects an answer in any case.
-    asked: bool,
+    reason: Reason,
 }
 
 pub struct Updates {
     pub source: Source,
     check: Option<Check>,
     newer: Option<Version>,
+    /// The user does not want to be reminded of it now.
+    later: bool,
+    /// How the last search ended: the reason if it failed.
+    ended: Option<Result<(), String>>,
 }
 
 impl Default for Updates {
     fn default() -> Self {
         let source = Source { repository: env!("CARGO_PKG_REPOSITORY"), latest: latest_on_github };
-        Self { source, check: None, newer: None }
+        Self { source, check: None, newer: None, later: false, ended: None }
     }
 }
 
@@ -96,11 +107,11 @@ impl App {
     /// Called at the start: looks for updates once a day, unless turned off.
     pub fn look_for_updates_daily(&mut self) {
         if self.settings.look_for_updates && self.settings.updates_checked != today() {
-            self.look_for_updates(false);
+            self.look_for_updates(Reason::Daily);
         }
     }
 
-    fn look_for_updates(&mut self, asked: bool) {
+    pub(super) fn look_for_updates(&mut self, reason: Reason) {
         let source = self.updates.source;
         if source.repository.is_empty() || self.updates.check.is_some() {
             return;
@@ -112,23 +123,26 @@ impl App {
             let _ = send.send((source.latest)(source.repository));
             ctx.request_repaint();
         });
-        self.updates.check = Some(Check { result, asked });
+        self.updates.check = Some(Check { result, reason });
     }
 
     pub(super) fn poll_updates(&mut self) {
         let Some(check) = &self.updates.check else { return };
-        let asked = check.asked;
+        // "About" shows the answer itself.
+        let asked = check.reason == Reason::Asked && self.about.is_none();
         let result = match check.result.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("the search was interrupted")),
         };
         self.updates.check = None;
+        self.updates.ended = Some(result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
         match result {
             Ok(latest) => {
                 self.settings.updates_checked = today();
                 self.settings.save();
                 self.updates.newer = latest.filter(|v| Some(*v) > parse(env!("CARGO_PKG_VERSION")));
+                self.updates.later = false;
                 if asked && self.updates.newer.is_none() {
                     self.notify(concat!("You have the newest version, ", env!("CARGO_PKG_VERSION"), "."));
                 }
@@ -141,7 +155,7 @@ impl App {
 
     /// A line below the toolbar once there is a newer version.
     pub(super) fn update_bar(&mut self, ui: &mut Ui) {
-        let Some(version) = self.updates.newer else { return };
+        let Some(version) = self.updates.newer.filter(|_| !self.updates.later) else { return };
         egui::Panel::top("update").show(ui, |ui| {
             ui.add_space(3.0);
             // As high as a button, so that everything shares one center line.
@@ -155,23 +169,54 @@ impl App {
                     self.ctx.open_url(OpenUrl::new_tab(page));
                 }
                 if ui.button("Later").clicked() {
-                    self.updates.newer = None;
+                    self.updates.later = true;
                 }
             });
             ui.add_space(3.0);
         });
     }
 
+    /// Whether there is a newer version, in the window "About RusticPDF".
+    pub(super) fn update_status(&mut self, ui: &mut Ui) {
+        if self.updates.source.repository.is_empty() {
+            return;
+        }
+        if !self.updates.is_idle() {
+            ui.label("Checking for updates…");
+            return;
+        }
+        if let Some(version) = self.updates.newer {
+            ui.strong(format!("Version {} is ready to download.", text(version)));
+            let download = egui::Button::new(RichText::new("Download latest version").color(Color32::WHITE)).fill(ACCENT);
+            let page = latest_page(self.updates.source.repository);
+            if ui.add(download).on_hover_text(&page).clicked() {
+                self.ctx.open_url(OpenUrl::new_tab(page));
+            }
+            return;
+        }
+        match &self.updates.ended {
+            Some(Ok(())) => _ = ui.label("You have the newest version."),
+            Some(Err(e)) => _ = ui.colored_label(ui.visuals().error_fg_color, format!("Could not look for updates: {e}")),
+            None => {}
+        }
+        if ui.button("Check for updates").clicked() {
+            self.look_for_updates(Reason::Asked);
+        }
+    }
+
     /// The version and the settings for updates, on the welcome screen.
     pub(super) fn update_settings(&mut self, ui: &mut Ui) {
         ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
+        if ui.button("About RusticPDF").clicked() {
+            self.open_about();
+        }
         if self.updates.source.repository.is_empty() {
             return;
         }
         let idle = self.updates.is_idle();
         let label = if idle { "Check for updates" } else { "Checking…" };
         if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
-            self.look_for_updates(true);
+            self.look_for_updates(Reason::Asked);
         }
         let daily = ui.checkbox(&mut self.settings.look_for_updates, "Check once a day");
         if daily.on_hover_text("Asks GitHub for the newest version. Nothing about your files is sent.").changed() {

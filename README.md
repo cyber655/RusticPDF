@@ -114,7 +114,8 @@ The editor is not signed, so the system warns you the first time:
 - **Windows** may show a blue window. Click **More info**, then **Run anyway**.
 
 Once a day the editor asks GitHub for a newer version and offers the download. It sends nothing about your files, and the
-start screen has a switch to turn this off.
+menu **Settings** has a switch to turn this off. To look right away, choose **Check for Updates…** in the
+menu **RusticPDF** on a Mac, or **Help** elsewhere.
 
 ### Compatibility
 

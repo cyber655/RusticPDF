@@ -3,6 +3,7 @@
 
 use egui_kittest::{Harness, kittest::Queryable};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
+use rusticpdf::app::commands::Command;
 use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Settings};
 use rusticpdf::document::Pdf;
@@ -38,6 +39,8 @@ fn start_with<'a>(file: Option<&str>, settings: impl Fn() -> Settings + 'a) -> U
                 // Most tests were written for whole lines.
                 a.granularity = Granularity::Line;
                 a.clipboard_has_text = || false;
+                // The same height on every system, for clicks at fixed places.
+                a.menus_in_window = false;
                 if let Some(f) = &file {
                     a.open_path(f);
                 }
@@ -3444,6 +3447,159 @@ fn a_newer_version_is_offered_for_download() {
     h.get_by_label("Later").click();
     h.run_steps(2);
     assert!(h.query_by_label("Version 999.0.0 is available.").is_none());
+}
+
+fn opened(h: &Ui, url: &str) -> bool {
+    let commands = &h.output().platform_output.commands;
+    commands.iter().any(|c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url == url))
+}
+
+#[test]
+fn the_menu_opens_about_and_looks_for_updates() {
+    let mut h = with_updates(Settings::default, |_| Ok(Some([999, 0, 0])));
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::About).unwrap();
+    settle(&mut h);
+    shot(&mut h, "about");
+    assert!(h.query_by_label("Download latest version").is_none(), "not searched yet");
+    h.get_by_label("Explore the charts").click();
+    h.step();
+    assert!(opened(&h, "https://www.detailed-charts.com/"));
+    send.send(Command::CheckForUpdates).unwrap();
+    settle(&mut h);
+    shot(&mut h, "about-update");
+    h.get_by_label("Download latest version").click();
+    h.step();
+    assert!(opened(&h, "https://github.com/a/b/releases/latest"));
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Close").is_none());
+    // Putting it off hides the bar, but "About" still knows.
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    h.get_by_label("About RusticPDF").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Download latest version").is_some());
+    keys(&mut h, Key::Escape, 1);
+    h.run_steps(3);
+    assert!(h.query_by_label("Close").is_none());
+    send.send(Command::Website).unwrap();
+    h.step();
+    assert!(opened(&h, "https://www.detailed-charts.com/"));
+}
+
+#[test]
+fn about_shows_how_the_search_ended() {
+    for (latest, answer) in [
+        ((|_| Ok(None)) as fn(&str) -> _, "You have the newest version."),
+        (|_| Err(anyhow::anyhow!("no internet")), "Could not look for updates: no internet"),
+    ] {
+        let mut h = with_updates(Settings::default, latest);
+        let (send, _) = app(&mut h).connect_menu();
+        send.send(Command::CheckForUpdates).unwrap();
+        settle(&mut h);
+        assert!(h.query_by_label(answer).is_some());
+        assert_eq!(app(&mut h).message_text(), None, "said only once");
+    }
+}
+
+#[test]
+fn about_ends_typing_and_keeps_the_text() {
+    let mut h = start(Some("chrome.pdf"));
+    let (send, _) = app(&mut h).connect_menu();
+    let first = lines(&mut h, 0)[0].clone();
+    let at = word(&mut h, &first);
+    double_click(&mut h, at);
+    h.event(Event::Text("Typed".into()));
+    h.run_steps(2);
+    send.send(Command::About).unwrap();
+    settle(&mut h);
+    let before = lines(&mut h, 0);
+    assert!(before.iter().any(|l| l.contains("Typed")));
+    keys(&mut h, Key::Delete, 1);
+    assert_eq!(lines(&mut h, 0), before, "keys do nothing behind the window");
+    shot(&mut h, "about-file");
+}
+
+#[test]
+fn the_menus_do_the_same_as_the_keys() {
+    let mut h = start(Some("chrome.pdf"));
+    let (send, state) = app(&mut h).connect_menu();
+    let choose = |h: &mut Ui, command| {
+        send.send(command).unwrap();
+        h.run_steps(3);
+    };
+    let on = |command| state.get().setting(command) == Some(true);
+    let old = lines(&mut h, 0);
+    let at = word(&mut h, &old[0]);
+    click(&mut h, at);
+    h.run_steps(20);
+    choose(&mut h, Command::Delete);
+    let shorter = lines(&mut h, 0);
+    assert_eq!(shorter.len(), old.len() - 1);
+    choose(&mut h, Command::Undo);
+    assert_eq!(lines(&mut h, 0), old);
+    choose(&mut h, Command::Redo);
+    assert_eq!(lines(&mut h, 0), shorter);
+    // Quitting asks about it, and nothing else can be chosen meanwhile.
+    choose(&mut h, Command::Quit);
+    assert!(h.query_by_label("Don't save").is_some());
+    assert!(!state.get().allows(Command::Undo));
+    choose(&mut h, Command::Undo);
+    assert_eq!(lines(&mut h, 0), shorter);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(state.get().allows(Command::Undo));
+    choose(&mut h, Command::Undo);
+    // While typing, undo and copy belong to the text field.
+    double_click(&mut h, at);
+    h.run_steps(20);
+    h.event(Event::Text("Typed".into()));
+    h.run_steps(3);
+    assert!(lines(&mut h, 0).iter().any(|l| l.contains("Typed")));
+    choose(&mut h, Command::Undo);
+    assert!(!lines(&mut h, 0).iter().any(|l| l.contains("Typed")));
+    keys(&mut h, Key::Escape, 1);
+    assert_eq!(lines(&mut h, 0), old);
+    // Settings.
+    choose(&mut h, Command::SelectBy(Granularity::Word));
+    assert!(app(&mut h).granularity == Granularity::Word);
+    assert!(on(Command::SelectBy(Granularity::Word)) && on(Command::DailyUpdates));
+    choose(&mut h, Command::DailyUpdates);
+    choose(&mut h, Command::MakeRoom);
+    assert!(!on(Command::DailyUpdates) && !on(Command::MakeRoom));
+}
+
+#[test]
+fn the_window_has_menus_where_the_screen_has_none() {
+    let mut h = start(Some("chrome.pdf"));
+    app(&mut h).menus_in_window = true;
+    settle(&mut h);
+    let choose = |h: &mut Ui, path: &[&str]| {
+        for name in path {
+            // The menus are above buttons with the same name.
+            let top = h.get_all_by_label(name).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+            top.unwrap().click();
+            h.run_steps(4);
+        }
+    };
+    let old = lines(&mut h, 0);
+    let at = word(&mut h, &old[0]);
+    click(&mut h, at);
+    h.run_steps(20);
+    choose(&mut h, &["Edit"]);
+    shot(&mut h, "menu-edit");
+    choose(&mut h, &["Delete"]);
+    assert_eq!(lines(&mut h, 0).len(), old.len() - 1);
+    assert!(h.query_by_label("Cut").is_none(), "the menu closes");
+    choose(&mut h, &["File", "Exit"]);
+    assert!(h.query_by_label("Don't save").is_some());
+    choose(&mut h, &["Cancel", "Settings", "Select Text By"]);
+    shot(&mut h, "menu-settings");
+    choose(&mut h, &["Word"]);
+    assert!(app(&mut h).granularity == Granularity::Word);
+    choose(&mut h, &["Help", "About RusticPDF"]);
+    assert!(h.query_by_label("Explore the charts").is_some());
 }
 
 #[test]

@@ -1,9 +1,11 @@
 //! User interface.
 
+mod about;
 mod add;
 mod adjust;
 mod canvas;
 mod clipboard;
+pub mod commands;
 mod history;
 mod panel;
 mod platform;
@@ -89,6 +91,16 @@ pub struct App {
     title: String,
     settings: Settings,
     pub updates: Updates,
+    /// The window "About RusticPDF", while it is open.
+    about: Option<about::About>,
+    /// The connection to the menus at the top of the screen.
+    menu: Option<commands::Menu>,
+    /// Whether the menus are in the window instead. Tests change it.
+    pub menus_in_window: bool,
+    /// What was chosen in them.
+    chosen: Option<commands::Command>,
+    /// Text pasted before this time does not go to the pointer.
+    paste_in_middle_until: f64,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
     /// It got the keys pressed in this frame, even if that has just ended it.
@@ -151,6 +163,11 @@ impl App {
             title: String::new(),
             settings,
             updates: Updates::default(),
+            about: None,
+            menu: None,
+            menus_in_window: !cfg!(target_os = "macos"),
+            chosen: None,
+            paste_in_middle_until: 0.0,
             typing: None,
             number_has_keys: false,
             enter_shown: None,
@@ -407,7 +424,7 @@ impl App {
     }
 
     fn shortcuts(&mut self) {
-        if self.confirm.is_some() {
+        if self.confirm.is_some() || self.about.is_some() {
             return;
         }
         let ctx = self.ctx.clone();
@@ -509,6 +526,10 @@ impl App {
             }
         });
         r.response.on_hover_text("How much text a click selects");
+        self.set_granularity(chosen);
+    }
+
+    fn set_granularity(&mut self, chosen: Granularity) {
         if chosen != self.granularity {
             self.finish_edits();
             self.granularity = chosen;
@@ -679,6 +700,7 @@ impl App {
         let ctx = self.ctx.clone();
         self.textures.poll(&ctx);
         self.poll_updates();
+        self.poll_menu();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
             if self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) {
@@ -688,6 +710,9 @@ impl App {
         }
         self.shortcuts();
 
+        if self.menus_in_window {
+            self.menu_bar(ui);
+        }
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(5.0);
             website::beside(ui, |ui| self.toolbar(ui));
@@ -713,8 +738,10 @@ impl App {
         self.dropped_files();
         self.settle_adjust(&ctx);
         self.confirm_dialog();
+        self.about_window();
         self.show_message(ui);
         self.update_title();
+        self.update_menu();
     }
 
     fn show_welcome(&mut self, ui: &mut Ui) {
@@ -726,7 +753,7 @@ impl App {
             if ui.button("Open…").clicked() {
                 self.start(Next::OpenDialog);
             }
-            ui.add_space((ui.available_height() - 110.0).max(20.0));
+            ui.add_space((ui.available_height() - 140.0).max(20.0));
             self.update_settings(ui);
         });
         if hovering {

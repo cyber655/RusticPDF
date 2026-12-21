@@ -52,6 +52,10 @@ egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
 egui_system_font_provider = "0.38"
 
 [[test]]
+name = "menu"
+harness = false
+
+[[test]]
 name = "print"
 harness = false
 

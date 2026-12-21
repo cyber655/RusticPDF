@@ -78,7 +78,8 @@ impl App {
     /// Open the text at the pointer, or new text if there is none. Its text
     /// field then takes what is pasted, still in this frame.
     fn start_pasting(&mut self) {
-        let pointer = self.ctx.input(|i| i.pointer.hover_pos()).filter(|p| self.page_area().contains(*p));
+        let from_menu = self.ctx.input(|i| i.time) < std::mem::take(&mut self.paste_in_middle_until);
+        let pointer = self.ctx.input(|i| i.pointer.hover_pos()).filter(|p| !from_menu && self.page_area().contains(*p));
         let at = pointer.and_then(|p| Some((p, self.page_at(p)?)));
         self.placing_text = false;
         if let Some((pos, page)) = at {

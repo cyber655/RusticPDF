@@ -34,6 +34,16 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             rusticpdf::snap::install();
             let mut app = App::new(&cc.egui_ctx, engine, Settings::load());
+            #[cfg(target_os = "macos")]
+            {
+                let (send, state) = app.connect_menu();
+                let ctx = cc.egui_ctx.clone();
+                rusticpdf::menu::install(move |command| {
+                    // Fails only while the app is closing.
+                    let _ = send.send(command);
+                    ctx.request_repaint();
+                }, state);
+            }
             app.look_for_updates_daily();
             if let Some(f) = file {
                 app.open_path(&f);
