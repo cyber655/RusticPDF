@@ -1,13 +1,11 @@
 # Tests and builds the editor on every system. The finished files can be
-# downloaded from the page of each run. A tag like "v0.2.0" also makes a draft
-# of a release with them, which becomes public when you publish it on GitHub.
+# downloaded from the page of each run. It only starts by hand: on GitHub under
+# Actions > Build > Run workflow. Started on a tag like "v0.2.0" instead of a
+# branch, it also makes a draft of a release, which becomes public when you
+# publish it on GitHub.
 name: Build
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
