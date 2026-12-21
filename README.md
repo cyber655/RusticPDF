@@ -125,8 +125,9 @@ cargo clippy --all-targets  # linter, rules are in Cargo.toml
 `vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries).
 
-[GitHub Actions](.github/workflows/build.yml) tests and builds all systems. For a new release, raise the version in
-`Cargo.toml` and `Cargo.lock`, and push a tag with the same number, such as `v0.2.0`. Then publish the draft that appears under Releases.
+[GitHub Actions](.github/workflows/build.yml) tests and builds all systems. For a new release, run
+`./bump-version.sh`: it raises the version and shows the commands that push it with its tag, such as `v0.2.0`. Then publish the
+draft that appears under Releases.
 
 ## How it works
 
