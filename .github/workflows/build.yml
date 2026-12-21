@@ -14,7 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  # Stops a release before the long builds if it cannot work out.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Drafts are only listed with this.
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag and Cargo.toml name the same version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: This version is not released yet
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF -- "$GITHUB_REF_NAME" <<< "$released"; then
+            echo "::error::$GITHUB_REF_NAME already has a release or a draft. Raise the version with ./bump-version.sh, or delete the draft."
+            exit 1
+          fi
+
   build:
+    needs: check
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -33,9 +55,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Tag and Cargo.toml name the same version
-        if: github.ref_type == 'tag'
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
