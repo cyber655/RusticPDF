@@ -1753,7 +1753,7 @@ fn justified_text_can_be_broken() {
 #[test]
 fn a_right_click_on_text_offers_to_paste_and_a_new_line() {
     for granularity in [Granularity::Paragraph, Granularity::Word] {
-        let mut h = open_texts("menu", 0, &PARAGRAPH);
+        let mut h = open_texts("text_menu", 0, &PARAGRAPH);
         app(&mut h).granularity = granularity;
         app(&mut h).clipboard_has_text = || true;
         let few = word(&mut h, "few") - vec2(3.0, 0.0);
