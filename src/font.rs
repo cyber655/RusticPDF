@@ -104,7 +104,7 @@ fn be(bytes: &[u8]) -> u32 {
 }
 
 fn utf16(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
     if units.is_empty() && !bytes.is_empty() {
         return (bytes[0] as char).to_string();
     }
@@ -126,21 +126,21 @@ impl CMap {
             };
             match &k[..] {
                 b"endcodespacerange" => {
-                    for c in args.chunks_exact(2) {
+                    for c in args.as_chunks::<2>().0 {
                         if let [Token::Str(lo), Token::Str(hi)] = c {
                             map.codespaces.push((lo.len().clamp(1, 4), be(lo), be(hi)));
                         }
                     }
                 }
                 b"endbfchar" => {
-                    for c in args.chunks_exact(2) {
+                    for c in args.as_chunks::<2>().0 {
                         if let [Token::Str(code), Token::Str(to)] = c {
                             map.text.insert(be(code), normalize(utf16(to)));
                         }
                     }
                 }
                 b"endbfrange" => {
-                    for c in args.chunks_exact(3) {
+                    for c in args.as_chunks::<3>().0 {
                         let [Token::Str(lo), Token::Str(hi), to] = c else { continue };
                         let (lo, hi) = (be(lo), be(hi));
                         for code in lo..=hi.min(lo.saturating_add(0xFFFF)) {
@@ -163,14 +163,14 @@ impl CMap {
                     }
                 }
                 b"endcidchar" => {
-                    for c in args.chunks_exact(2) {
+                    for c in args.as_chunks::<2>().0 {
                         if let [Token::Str(code), Token::Num(cid)] = c {
                             map.cids.insert(be(code), *cid as u32);
                         }
                     }
                 }
                 b"endcidrange" => {
-                    for c in args.chunks_exact(3) {
+                    for c in args.as_chunks::<3>().0 {
                         if let [Token::Str(lo), Token::Str(hi), Token::Num(cid)] = c {
                             let (lo, hi) = (be(lo), be(hi));
                             for code in lo..=hi.min(lo.saturating_add(0xFFFF)) {

@@ -1,20 +1,32 @@
 //! What the app remembers between starts.
 
+use crate::scene::Granularity;
 use std::path::PathBuf;
 
 pub struct Settings {
     /// Where to save; `None` keeps the settings in memory only.
     path: Option<PathBuf>,
     pub panel_open: bool,
+    /// How much text a click selects.
+    pub granularity: Granularity,
+    /// Text below makes way for text that gets longer.
+    pub make_room: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { path: None, panel_open: true }
+        Self { path: None, panel_open: true, granularity: Granularity::Paragraph, make_room: true }
     }
 }
 
 const PANEL_CLOSED: &str = "panel=closed";
+const NO_ROOM: &str = "text_below=stays";
+const GRANULARITY: [(Granularity, &str); 4] = [
+    (Granularity::Paragraph, "select=paragraph"),
+    (Granularity::Line, "select=line"),
+    (Granularity::Word, "select=word"),
+    (Granularity::Letter, "select=letter"),
+];
 
 impl Settings {
     /// The settings of the current user.
@@ -24,7 +36,14 @@ impl Settings {
 
     pub fn load_from(path: PathBuf) -> Self {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        Self { path: Some(path), panel_open: !text.lines().any(|l| l.trim() == PANEL_CLOSED) }
+        let has = |setting: &str| text.lines().any(|l| l.trim() == setting);
+        let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
+        Self {
+            path: Some(path),
+            panel_open: !has(PANEL_CLOSED),
+            granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
+            make_room: !has(NO_ROOM),
+        }
     }
 
     /// Not being able to save is no reason to interrupt the user: the choice
@@ -35,7 +54,9 @@ impl Settings {
             let _ = std::fs::create_dir_all(folder);
         }
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
-        let _ = std::fs::write(path, format!("{panel}\n"));
+        let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
+        let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
+        let _ = std::fs::write(path, format!("{panel}\n{select}\n{room}\n"));
     }
 }
 

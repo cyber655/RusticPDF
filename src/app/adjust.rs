@@ -1,10 +1,12 @@
 //! Moving, turning, scaling and recoloring with a live preview. A drag or a
 //! slider movement becomes a single undo step.
 
-use super::{App, Selected};
-use crate::edit;
-use crate::geom::{Affine, Quad, quad_center};
-use crate::scene::{Scene, Selection};
+use super::{App, Selected, history};
+use crate::edit::{self, Spaced};
+use crate::flow;
+use crate::geom::{Affine, Quad, quad_center, quad_of};
+use crate::room::Room;
+use crate::scene::{Bounds, Scene, Selection};
 use std::rc::Rc;
 
 pub struct Adjust {
@@ -14,6 +16,9 @@ pub struct Adjust {
     /// Total change so far, in page space.
     pub m: Affine,
     color: Option<[f32; 3]>,
+    /// New line spacing, and what makes way for it.
+    spacing: Option<(f64, Option<Room>)>,
+    spaced: Spaced,
     label: &'static str,
     /// Keep collecting key presses until this time (seconds).
     pub hold_until: Option<f64>,
@@ -31,10 +36,37 @@ pub struct Placement {
     pub height: f64,
 }
 
-fn normalize_angle(a: f64) -> f64 {
+pub fn normalize_angle(a: f64) -> f64 {
     let a = 180.0 - (180.0 - a).rem_euclid(360.0);
     // Hide float noise such as 11.999999.
     (a * 1e4).round() / 1e4 + 0.0
+}
+
+impl Adjust {
+    /// How much larger the gaps between the lines are than before.
+    fn factor(&self) -> f64 {
+        self.spacing.as_ref().map_or(1.0, |(factor, _)| *factor)
+    }
+}
+
+/// Where lines are after a change of the gaps between them.
+fn spread_quads(scene: &Scene, lines: &[usize], factor: f64) -> Vec<Quad> {
+    let frame = &scene.lines[lines[0]].frame;
+    let ups = flow::spread(scene, lines, factor);
+    let quad = |(line, up): (&usize, f64)| {
+        let (dx, dy) = frame.apply_vec((0.0, up));
+        let units = 0..scene.lines[*line].units.len();
+        scene.quad(&Selection::Text { line: *line, units }).map(|(x, y)| (x + dx, y + dy))
+    };
+    lines.iter().zip(ups).map(quad).collect()
+}
+
+/// The box around some quads, in the direction of a line.
+pub fn around(frame: &Affine, quads: &[Quad]) -> Quad {
+    let inverse = frame.invert().unwrap_or(Affine::IDENTITY);
+    let mut b = Bounds::EMPTY;
+    quads.iter().for_each(|q| b.add(&q.map(|p| inverse.apply(p))));
+    quad_of(frame, b.x0, b.y0, b.x1, b.y1)
 }
 
 impl App {
@@ -55,19 +87,25 @@ impl App {
     }
 
     pub fn placement(&mut self) -> Option<Placement> {
-        if self.editor.is_some() {
+        if let Some(e) = &self.editor {
             // The line on the page no longer matches the selection.
-            return None;
+            return Some(e.placement());
         }
         let selected = self.selected.clone()?;
         let scene = self.selection_scene()?;
         let m = self.adjust.as_ref().map_or(Affine::IDENTITY, |a| a.m);
-        let quad = scene.quad(&selected.sel).map(|p| m.apply(p));
+        let factor = self.adjust.as_ref().map_or(1.0, Adjust::factor);
+        let quad = match &selected.sel {
+            Selection::Paragraph(lines) if factor != 1.0 => {
+                around(&scene.lines[lines[0]].frame, &spread_quads(&scene, lines, factor))
+            }
+            sel => scene.quad(sel).map(|p| m.apply(p)),
+        };
         let len = |a: usize, b: usize| (quad[a].0 - quad[b].0).hypot(quad[a].1 - quad[b].1);
         let turn = normalize_angle(m.angle_deg());
         let size = match &selected.sel {
-            Selection::Text { line, .. } => scene.lines[*line].size * m.det().abs().sqrt(),
             Selection::Picture(_) => len(0, 1),
+            text => scene.lines[scene.parts(text)[0].0].size * m.det().abs().sqrt(),
         };
         Some(Placement {
             quad,
@@ -91,6 +129,8 @@ impl App {
                 sel: selected.sel,
                 m: Affine::IDENTITY,
                 color: None,
+                spacing: None,
+                spaced: Spaced::default(),
                 label,
                 hold_until: None,
             });
@@ -101,8 +141,12 @@ impl App {
         self.ctx.request_repaint();
         open.pdf.rollback();
         let result = match (&a.sel, a.color) {
-            (Selection::Text { line, units }, Some(c)) => {
-                edit::set_color(&mut open.pdf, &a.scene, *line, units, c)
+            (Selection::Paragraph(lines), _) if let Some((factor, room)) = &a.spacing => {
+                let room = room.as_ref().filter(|_| self.settings.make_room);
+                edit::set_spacing(&mut open.pdf, &a.scene, lines, *factor, room).map(|s| a.spaced = s)
+            }
+            (Selection::Text { .. } | Selection::Paragraph(_), Some(c)) => {
+                edit::set_color(&mut open.pdf, &a.scene, &a.sel, c)
             }
             (sel, _) if a.m != Affine::IDENTITY => edit::transform(&mut open.pdf, &a.scene, sel, &a.m),
             _ => Ok(()),
@@ -116,6 +160,10 @@ impl App {
 
     /// Add a page-space transform to the current change.
     pub fn apply(&mut self, label: &'static str, m: Affine) {
+        if let Some(e) = &mut self.editor {
+            e.format.transform = e.format.transform.then(&m);
+            return;
+        }
         self.adjust(label, |a| a.m = a.m.then(&m));
     }
 
@@ -132,21 +180,83 @@ impl App {
     }
 
     pub fn set_color(&mut self, color: [f32; 3]) {
+        if let Some(e) = &mut self.editor {
+            e.set_color(color);
+            return;
+        }
         self.adjust("Change color", |a| a.color = Some(color));
+    }
+
+    /// Line spacing of the selected lines, including an unfinished change.
+    pub fn line_spacing(&mut self) -> Option<f64> {
+        if let Some(e) = &self.editor {
+            return e.line_spacing();
+        }
+        let scene = self.selection_scene()?;
+        let Selection::Paragraph(lines) = &self.selected.as_ref()?.sel else { return None };
+        Some(flow::spacing(&scene, lines)? * self.adjust.as_ref().map_or(1.0, Adjust::factor))
+    }
+
+    pub fn set_line_spacing(&mut self, spacing: f64) {
+        let Some(now) = self.line_spacing() else { return };
+        if let Some(e) = &mut self.editor {
+            e.format.spacing *= spacing / now;
+            return;
+        }
+        let label = "Line spacing";
+        // Look for room only once, before anything has moved.
+        let mut room = None;
+        if self.adjust.as_ref().is_none_or(|a| a.label != label) {
+            self.finish_adjust();
+            let Some(Selected { page, sel: Selection::Paragraph(lines) }) = self.selected.clone() else { return };
+            let Some(scene) = self.scene(page) else { return };
+            room = self.room_below(&scene, &lines);
+        }
+        self.adjust(label, |a| {
+            let factor = a.factor() * spacing / now;
+            let room = a.spacing.take().map_or(room, |(_, room)| room);
+            a.spacing = Some((factor, room));
+        });
     }
 
     pub fn finish_adjust(&mut self) {
         let Some(a) = self.adjust.take() else { return };
         let Some(open) = &mut self.open else { return };
-        if !open.pdf.commit(a.label) {
+        let mut about = history::subject(&a.scene, &a.sel);
+        if a.label == "Rotate" {
+            let turned = (normalize_angle(-a.m.angle_deg()) * 100.0).round() / 100.0;
+            about = format!("{turned:+}° · {about}").replace('-', "−");
+        }
+        if let (Selection::Paragraph(lines), Some(_)) = (&a.sel, &a.spacing) {
+            let spacing = flow::spacing(&a.scene, lines).unwrap_or(1.0) * a.factor();
+            about = format!("{} · {about}", (spacing * 100.0).round() / 100.0);
+        }
+        if !open.pdf.commit_about(a.label, about) {
             return;
         }
-        let quad = a.scene.quad(&a.sel).map(|p| a.m.apply(p));
         let page = a.scene.page;
+        if a.spaced.new_pages > 0 {
+            self.notify("What no longer fits is on a new page");
+        } else if a.spaced.leaves_box {
+            self.notify("The box or table around this text does not grow with it");
+        }
         // Follow the element into the rebuilt page.
         self.selected = self
             .scene(page)
-            .and_then(|s| s.find_near(&a.sel, &quad))
+            .and_then(|s| match &a.sel {
+                Selection::Paragraph(lines) if a.spacing.is_some() => {
+                    // Some of the lines may be on the next page now.
+                    let quads = spread_quads(&a.scene, lines, a.factor());
+                    let find = |(line, quad): (&usize, Quad)| {
+                        s.find_near(&Selection::Text { line: *line, units: 0..1 }, &quad)
+                    };
+                    let found = lines.iter().zip(quads).filter_map(find);
+                    let mut lines: Vec<usize> = found.flat_map(|f| s.parts(&f)).map(|(line, _)| line).collect();
+                    lines.dedup();
+                    (!lines.is_empty()).then_some(Selection::Paragraph(lines))
+                }
+                _ => s.follow(&a.scene, &a.sel, &a.m),
+            })
             .map(|sel| Selected { page, sel });
     }
 

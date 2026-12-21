@@ -1,4 +1,4 @@
-//! Page list: select, reorder and delete pages, and drop other PDFs in.
+//! Page list: select, reorder, add and delete pages, and drop other PDFs in.
 
 use super::{ACCENT, App, platform};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, vec2};
@@ -36,6 +36,20 @@ const LABEL: f32 = 20.0;
 const GAP: f32 = 12.0;
 const HEADING: f32 = 40.0;
 
+/// "Page 3" or "Pages 2, 5–7".
+fn page_numbers(pages: &[ObjectId], ids: &HashSet<ObjectId>) -> String {
+    let mut runs: Vec<(usize, usize)> = vec![];
+    for (i, _) in pages.iter().enumerate().filter(|(_, p)| ids.contains(p)) {
+        match runs.last_mut() {
+            Some((_, end)) if *end == i => *end = i + 1,
+            _ => runs.push((i + 1, i + 1)),
+        }
+    }
+    let name = if matches!(runs[..], [(a, b)] if a == b) { "Page" } else { "Pages" };
+    let run = |(a, b): &(usize, usize)| if a == b { a.to_string() } else { format!("{a}–{b}") };
+    format!("{name} {}", runs.iter().map(run).collect::<Vec<_>>().join(", "))
+}
+
 impl App {
     pub(super) fn delete_pages(&mut self) {
         self.finish_edits();
@@ -45,15 +59,27 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        let numbers = page_numbers(open.pdf.pages(), &ids);
         match open.pdf.delete_pages(&ids) {
             Ok(()) => {
                 let n = ids.len();
-                open.pdf.commit("Delete pages");
+                open.pdf.commit_about("Delete pages", numbers);
                 self.selected = None;
                 self.notify(if n == 1 { "Deleted 1 page".into() } else { format!("Deleted {n} pages") });
             }
             Err(e) => self.error(e),
         }
+    }
+
+    fn add_page(&mut self, after: ObjectId) {
+        self.finish_edits();
+        let Some(open) = &mut self.open else { return };
+        let page = open.pdf.add_page(after);
+        let number = page_numbers(open.pdf.pages(), &HashSet::from([page]));
+        open.pdf.commit_about("Add page", number);
+        self.selected = None;
+        self.canvas.go_to = Some(page);
+        self.sidebar.select(vec![page]);
     }
 
     pub(super) fn show_sidebar(&mut self, ui: &mut Ui) {
@@ -134,7 +160,7 @@ impl App {
             .collect();
 
         let mut clicked = None;
-        let (mut menu_opened, mut delete) = (false, false);
+        let (mut menu_opened, mut delete, mut add_after) = (false, false, None);
         let mut drop_at = None;
         let mut near = HashSet::new();
         let pointer = self.ctx.input(|i| i.pointer.latest_pos());
@@ -213,6 +239,11 @@ impl App {
                         delete = true;
                         ui.close();
                     }
+                    let button = ui.button("Add empty page");
+                    if button.on_hover_text("Right after this page, in the same size").clicked() {
+                        add_after = Some(*page);
+                        ui.close();
+                    }
                 });
                 if r.drag_started() {
                     if !self.sidebar.selected.contains(page) {
@@ -252,8 +283,10 @@ impl App {
                 if let Some(at) = drop_at {
                     self.finish_edits();
                     if let Some(open) = &mut self.open {
+                        let from = page_numbers(&pages, &self.sidebar.selected);
                         open.pdf.move_pages(&self.sidebar.selected, at);
-                        open.pdf.commit("Move pages");
+                        let to = page_numbers(open.pdf.pages(), &self.sidebar.selected);
+                        open.pdf.commit_about("Move pages", format!("{from} → {to}"));
                     }
                 }
             }
@@ -271,6 +304,9 @@ impl App {
         }
         if delete {
             self.delete_pages();
+        }
+        if let Some(page) = add_after {
+            self.add_page(page);
         }
         if let Some(page) = clicked {
             self.finish_edits();

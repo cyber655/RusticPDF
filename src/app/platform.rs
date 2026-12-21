@@ -1,5 +1,5 @@
-//! Pointer position while a file is dragged over the window. The windowing
-//! library reports file drags without a position on macOS.
+//! What the windowing library does not know: the pointer position while a file
+//! is dragged over the window on macOS, and whether there is text to paste.
 
 use eframe::egui::{Context, Pos2};
 
@@ -23,4 +23,20 @@ fn native_position(ctx: &Context) -> Option<Pos2> {
 #[cfg(not(target_os = "macos"))]
 fn native_position(_: &Context) -> Option<Pos2> {
     None
+}
+
+/// Whether the clipboard has text. Only asks for the kind of content: macOS
+/// may warn the user about apps that read the clipboard without being told to.
+#[cfg(target_os = "macos")]
+pub fn clipboard_has_text() -> bool {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSArray;
+    // SAFETY: a constant of AppKit, which is linked and never changes it.
+    let text = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
+    NSPasteboard::generalPasteboard().availableTypeFromArray(&text).is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clipboard_has_text() -> bool {
+    true
 }

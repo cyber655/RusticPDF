@@ -1,8 +1,12 @@
 //! The page view: scrolling, selecting, dragging handles and typing.
 
+use super::clipboard::{COPY, paste_button};
+use super::adjust::{Placement, around, normalize_angle};
 use super::{ACCENT, App, Selected};
-use crate::edit::{self, Notes};
+use crate::edit::{self, Cut, Format, NewText, Notes};
+use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Quad, quad_center, quad_contains};
+use crate::room::Room;
 use crate::scene::{Granularity, Scene, Selection};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
@@ -25,6 +29,7 @@ pub struct CanvasState {
     pub go_to: Option<ObjectId>,
     pub near_thumbs: HashSet<ObjectId>,
     zoom_request: f32,
+    center_request: bool,
     offset: Vec2,
     scroll_id: Option<egui::Id>,
     /// How much wider the content is than the view. None until a new file has
@@ -35,8 +40,13 @@ pub struct CanvasState {
     drag_from: Pos2,
     /// Visible pages and where they are on screen.
     visible: Vec<(ObjectId, Rect)>,
+    /// The same for all pages.
+    places: Vec<(ObjectId, Rect)>,
     /// The part of the window the pages are shown in.
     area: Rect,
+    /// Where the menu of a right-click on an empty place was opened: on the
+    /// screen, and the page there.
+    pub paste_at: Option<(Pos2, (ObjectId, Rect))>,
 }
 
 impl Default for CanvasState {
@@ -49,13 +59,16 @@ impl Default for CanvasState {
             go_to: None,
             near_thumbs: HashSet::new(),
             zoom_request: 1.0,
+            center_request: false,
             offset: Vec2::ZERO,
             scroll_id: None,
             overhang: None,
             drag: None,
             drag_from: Pos2::ZERO,
             visible: vec![],
+            places: vec![],
             area: Rect::ZERO,
+            paste_at: None,
         }
     }
 }
@@ -63,6 +76,14 @@ impl Default for CanvasState {
 impl CanvasState {
     pub fn zoom_by(&mut self, factor: f32) {
         self.zoom_request *= factor;
+    }
+
+    /// Fit the page in view and bring it back to the middle, even if the zoom
+    /// is already right and it was only moved sideways.
+    pub fn fit_width(&mut self) {
+        self.fit = true;
+        self.fit_page = self.current;
+        self.center_request = true;
     }
 }
 
@@ -80,10 +101,33 @@ pub struct TextEditor {
     page: ObjectId,
     /// The page before typing began; every keystroke is applied to this.
     scene: Rc<Scene>,
+    /// The first (or only) line.
     line: usize,
+    /// The edited text, and which part of it belongs to which line of the PDF.
     text: String,
-    /// Position in front of each character, along the baseline.
-    carets: Vec<f64>,
+    segments: Vec<Segment>,
+    /// The edited lines, and where the text continues when they are full.
+    flow: Flow,
+    /// Text that is being added, and the page without it.
+    new: Option<(Rc<Scene>, NewText)>,
+    /// Something was typed.
+    touched: bool,
+    /// Color, size and so on, and what of that is on the page already.
+    pub(super) format: Format,
+    shown_format: Format,
+    /// Position in front of each character: along the baseline of the first
+    /// line, and how far above it. Text on the following pages goes on below
+    /// the end of this one, see `cuts`.
+    carets: Vec<(f64, f64)>,
+    cuts: Vec<Cut>,
+    /// What has to make way for new lines.
+    room: Option<Room>,
+    /// Whether that was wanted when the page was written last.
+    made_room: bool,
+    new_pages: usize,
+    /// Where the cursor would like to be while it goes up or down through
+    /// lines of different length.
+    goal: Option<f64>,
     notes: Notes,
     field: egui::Id,
     /// Cursor movement by mouse: fixed end and moving end.
@@ -92,23 +136,227 @@ pub struct TextEditor {
     /// Restarts the blinking whenever the cursor moves.
     last_cursor: (usize, usize),
     moved_at: f64,
+    /// The cursor has moved and should be brought into view.
+    follow: bool,
+    /// A new line was chosen in the menu.
+    add_line: bool,
+    /// What the menu offers, as of when it was opened.
+    menu: TextMenu,
+}
+
+#[derive(Default)]
+struct TextMenu {
+    /// Label and text of what can be copied.
+    copy: Option<(&'static str, String)>,
+    can_paste: bool,
 }
 
 impl TextEditor {
-    /// The edited line as it is now, slightly widened so it is easy to hit.
-    fn quad(&self) -> Quad {
-        let l = &self.scene.lines[self.line];
-        let (x0, x1) = (self.carets[0], self.carets[self.carets.len() - 1]);
-        let pad = 0.15 * l.size;
-        crate::geom::quad_of(&l.frame, x0 - pad, l.descent * l.size, x1.max(x0) + pad, l.ascent * l.size)
+    /// The coordinates of the carets on the page.
+    fn frame(&self) -> Affine {
+        self.scene.lines[self.line].frame.then(&self.format.transform)
     }
 
-    /// Character boundary closest to a point on the page.
-    fn index_at(&self, p: (f64, f64)) -> usize {
-        let Some(m) = self.scene.lines[self.line].frame.invert() else { return 0 };
-        let x = m.apply(p).0;
-        let near = |c: &(usize, &f64)| (c.1 - x).abs();
-        self.carets.iter().enumerate().min_by(|a, b| near(a).total_cmp(&near(b))).map_or(0, |(i, _)| i)
+    /// How far text moves that is lifted up on one of the following pages.
+    fn lifted(&self, lift: f64) -> Affine {
+        let (dx, dy) = self.scene.lines[self.line].frame.apply_vec((0.0, lift));
+        Affine::translate(dx, dy)
+    }
+
+    /// The marked characters, if any.
+    pub(super) fn marked(&self) -> Option<Range<usize>> {
+        let (a, b) = self.set_cursor.unwrap_or(self.last_cursor);
+        (a != b).then(|| a.min(b)..a.max(b))
+    }
+
+    /// Only the marked text, or everything if there is none.
+    pub(super) fn set_color(&mut self, color: [f32; 3]) {
+        match self.marked().filter(|m| m.len() < self.text.chars().count()) {
+            Some(marked) => self.format.set_color(marked, color),
+            None => (self.format.color, self.format.marked) = (Some(color), vec![]),
+        }
+    }
+
+    /// A point in the letter whose color and font the panel shows.
+    fn sample(&self) -> (usize, ObjectId, (f64, f64)) {
+        let i = self.marked().map_or(0, |m| m.start).min(self.carets.len() - 1);
+        let ((x, y), size) = (self.carets[i], self.scene.lines[self.line].size);
+        let next = self.carets.get(i + 1).filter(|c| (c.1 - y).abs() < 1e-3).map_or(x, |c| c.0);
+        let (page, lift) = self.sheet_of(y);
+        (i, page, self.lifted(lift).apply(self.frame().apply(((x + next) / 2.0, y + 0.3 * size))))
+    }
+
+    pub(super) fn line_spacing(&self) -> Option<f64> {
+        let size = self.scene.lines[self.line].size;
+        let starts: Vec<f64> = self.rows().iter().map(|r| self.carets[r.start].1).collect();
+        let gaps = starts.windows(2).map(|w| w[0] - w[1]).filter(|g| *g > 0.1 * size);
+        gaps.reduce(f64::min).map(|g| g / (SINGLE * size))
+    }
+
+    pub(super) fn placement(&self) -> Placement {
+        let (l, m) = (&self.scene.lines[self.line], &self.format.transform);
+        let quads = self.quads();
+        let quad = if quads.is_empty() {
+            let (x, y) = self.carets[0];
+            crate::geom::quad_of(&self.frame(), x, y + l.descent * l.size, x, y + l.ascent * l.size)
+        } else {
+            around(&self.frame(), &quads)
+        };
+        let k = m.det().abs().sqrt();
+        let turn = self.scene.angle(&Selection::Text { line: self.line, units: 0..1 }) + normalize_angle(m.angle_deg());
+        Placement {
+            quad,
+            center: quad_center(&quad),
+            angle: normalize_angle(-turn),
+            size: l.size * k,
+            height: (quad[1].0 - quad[2].0).hypot(quad[1].1 - quad[2].1),
+        }
+    }
+
+    /// Ranges of carets that are on the same line.
+    fn rows(&self) -> Vec<Range<usize>> {
+        let mut out: Vec<Range<usize>> = vec![];
+        for (i, c) in self.carets.iter().enumerate() {
+            match out.last_mut() {
+                Some(r) if (self.carets[r.start].1 - c.1).abs() < 1e-3 => r.end = i + 1,
+                _ => out.push(i..i + 1),
+            }
+        }
+        out
+    }
+
+    /// The page that text at this height is on, and how far it moves up there.
+    fn sheet_of(&self, y: f64) -> (ObjectId, f64) {
+        self.cuts.iter().rfind(|c| y <= c.height).map_or((self.page, 0.0), |c| (c.page, c.lift))
+    }
+
+    /// The edited text as it is now, one outline for each line that is still on
+    /// the first page.
+    fn quads(&self) -> Vec<Quad> {
+        let l = &self.scene.lines[self.line];
+        let quad = |r: Range<usize>| {
+            let ((x0, y), (x1, _)) = (self.carets[r.start], self.carets[r.end - 1]);
+            crate::geom::quad_of(&self.frame(), x0, y + l.descent * l.size, x1.max(x0), y + l.ascent * l.size)
+        };
+        // Empty lines have no letters that could be found on the page.
+        let here = |r: &Range<usize>| r.len() > 1 && self.sheet_of(self.carets[r.start].1).0 == self.page;
+        self.rows().into_iter().filter(here).map(quad).collect()
+    }
+
+    /// The text box: as wide as the column, as high as the text. One for each
+    /// page the text is on.
+    fn outlines(&self) -> Vec<(ObjectId, Quad)> {
+        let l = &self.scene.lines[self.line];
+        let (left, right) = self.flow.sides();
+        let (mut x0, mut x1) = (left, right);
+        let mut heights: Vec<(ObjectId, f64, f64, f64)> = vec![];
+        for (x, y) in &self.carets {
+            (x0, x1) = (x0.min(*x), x1.max(*x));
+            let (page, lift) = self.sheet_of(*y);
+            match heights.iter_mut().find(|(p, ..)| *p == page) {
+                Some((_, _, y0, y1)) => (*y0, *y1) = (y0.min(*y), y1.max(*y)),
+                None => heights.push((page, lift, *y, *y)),
+            }
+        }
+        let pad = 0.15 * l.size;
+        let outline = |(page, lift, y0, y1)| {
+            let (low, high) = (y0 + l.descent * l.size - pad, y1 + l.ascent * l.size + pad);
+            let frame = self.frame().then(&self.lifted(lift));
+            (page, crate::geom::quad_of(&frame, x0 - 2.0 * pad, low, x1 + 2.0 * pad, high))
+        };
+        heights.into_iter().map(outline).collect()
+    }
+
+    /// The text as it was before typing.
+    fn old_text(&self) -> String {
+        self.text_of(&self.flow.segments(&self.scene))
+    }
+
+    fn text_of(&self, segments: &[Segment]) -> String {
+        if self.flow.whole { flow::joined(segments) } else { segments[0].text.clone() }
+    }
+
+    /// Where the cursor goes with the keys that depend on how the lines are
+    /// broken. The text field knows nothing about that.
+    fn cursor_after(&mut self, key: Key) -> usize {
+        let (rows, head) = (self.rows(), self.last_cursor.1);
+        let at = rows.iter().position(|r| r.contains(&head)).unwrap_or(0);
+        let x = self.goal.unwrap_or(self.carets[head.min(self.carets.len() - 1)].0);
+        let row = match key {
+            Key::Home => return rows[at].start,
+            Key::End => return rows[at].end - 1,
+            Key::ArrowUp if at == 0 => return 0,
+            Key::ArrowUp => &rows[at - 1],
+            _ => match rows.get(at + 1) {
+                Some(r) => r,
+                None => return self.carets.len() - 1,
+            },
+        };
+        self.goal = Some(x);
+        let near = |i: &usize| (self.carets[*i].0 - x).abs();
+        row.clone().min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(head)
+    }
+
+    /// Character boundary closest to a point on one of the pages.
+    fn index_at(&self, page: ObjectId, p: (f64, f64)) -> usize {
+        let l = &self.scene.lines[self.line];
+        // All rows on a page are lifted by the same distance.
+        let lift = self.cuts.iter().find(|c| c.page == page && page != self.page).map_or(0.0, |c| c.lift);
+        let Some(m) = self.frame().then(&self.lifted(lift)).invert() else { return 0 };
+        let (x, y) = m.apply(p);
+        let middle = (l.ascent + l.descent) / 2.0 * l.size;
+        let away = |r: &Range<usize>| {
+            let y0 = self.carets[r.start].1;
+            if self.sheet_of(y0).0 == page { (y0 + middle - y).abs() } else { f64::MAX }
+        };
+        let row = self.rows().into_iter().min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or(0..1);
+        let near = |i: &usize| (self.carets[*i].0 - x).abs();
+        row.min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(0)
+    }
+
+    /// Put the cursor at a screen position on the first page, which is at `rect`.
+    fn put_cursor(&mut self, rect: Rect, zoom: f32, pos: Pos2) {
+        if let Some(p) = to_page(&self.scene, rect, zoom, pos) {
+            let i = self.index_at(self.page, p);
+            self.set_cursor = Some((i, i));
+        }
+    }
+
+    /// A part of the text for the clipboard.
+    fn plain(&self, part: Range<usize>) -> String {
+        let edited = if self.flow.whole { &self.segments[..] } else { &self.segments[..1] };
+        self.flow.plain(edited, part)
+    }
+
+    /// What a right-click offers to copy: the marked text or else what a click
+    /// would select.
+    fn to_copy(&self, granularity: Granularity) -> Option<(&'static str, String)> {
+        let (a, b) = self.set_cursor.unwrap_or(self.last_cursor);
+        let (label, part) = match granularity {
+            _ if a != b => ("Copy", a.min(b)..a.max(b)),
+            Granularity::Paragraph | Granularity::Line => {
+                (if self.flow.whole { "Copy paragraph" } else { "Copy line" }, 0..usize::MAX)
+            }
+            Granularity::Word | Granularity::Letter => {
+                let is_space = self.text.chars().nth(b).is_none_or(char::is_whitespace);
+                let (start, end) = self.word_at(if is_space { b.saturating_sub(1) } else { b });
+                ("Copy word", start..end)
+            }
+        };
+        let text = self.plain(part);
+        (!text.trim().is_empty()).then_some((label, text))
+    }
+
+    /// The word at a point on one of the pages. Between two words it is the
+    /// closer one.
+    fn word_under(&self, page: ObjectId, p: (f64, f64)) -> (usize, usize) {
+        let i = self.index_at(page, p);
+        let x = self.frame().invert().map_or(0.0, |m| m.apply(p).0);
+        // The closest boundary may be the one behind the letter.
+        let is_behind = i > 0 && self.carets[i].0 > x && (self.carets[i - 1].1 - self.carets[i].1).abs() < 1e-3;
+        let hit = if is_behind { i - 1 } else { i };
+        let is_letter = |i: &usize| self.text.chars().nth(*i).is_some_and(|c| !c.is_whitespace());
+        self.word_at([hit, i, i.saturating_sub(1)].into_iter().find(is_letter).unwrap_or(hit))
     }
 
     /// The word (or gap) around a character boundary.
@@ -177,6 +425,11 @@ impl App {
         self.canvas.visible.iter().find(|(q, _)| *q == page).map(|(_, r)| *r)
     }
 
+    /// The visible page at a screen position, and where it is.
+    pub(super) fn page_at(&self, pos: Pos2) -> Option<(ObjectId, Rect)> {
+        self.canvas.visible.iter().find(|(_, r)| r.contains(pos)).copied()
+    }
+
     /// The part of the window the pages are shown in.
     pub fn page_area(&self) -> Rect {
         self.canvas.area
@@ -236,6 +489,9 @@ impl App {
             }
             Some(_) => {}
         }
+        if std::mem::take(&mut self.canvas.center_request) {
+            jump = Some(vec2(overhang / 2.0, jump.unwrap_or(self.canvas.offset).y));
+        }
         if let Some(i) = self.canvas.go_to.take().and_then(|p| pages.iter().position(|q| *q == p)) {
             let x = jump.map_or(self.canvas.offset.x, |j| j.x);
             jump = Some(vec2(x, layout.rects[i].top() - PAGE_GAP));
@@ -256,6 +512,8 @@ impl App {
             let background = ui.interact(ui.clip_rect(), ui.scope_id().with("background"), Sense::click_and_drag());
             let mut near = HashSet::new();
             let mut visible = vec![];
+            let place = |(page, rect): (&ObjectId, &Rect)| (*page, rect.translate(origin.to_vec2()));
+            self.canvas.places = pages.iter().zip(&layout.rects).map(place).collect();
             for (i, page) in pages.iter().enumerate() {
                 let rect = layout.rects[i].translate(origin.to_vec2());
                 if ui.is_rect_visible(rect.expand(1000.0)) {
@@ -293,11 +551,16 @@ impl App {
             self.sidebar.leave();
         }
         if self.editor.is_some() && self.type_text(ui, bg, visible) {
+            self.text_menu(bg);
             return;
         }
         let zoom = self.canvas.zoom as f64;
         let pointer = bg.hover_pos().or(bg.interact_pointer_pos());
         let on_page = |pos: Pos2| visible.iter().find(|(_, r)| r.contains(pos)).copied();
+        if self.placing_text {
+            self.place_text(ui, bg, pointer.and_then(on_page));
+            return;
+        }
 
         // Page space → screen for the page of the selection.
         let selected_page = self.selected.as_ref().map(|s| s.page);
@@ -359,17 +622,36 @@ impl App {
 
         if bg.clicked() || bg.double_clicked() {
             let hit = pointer.and_then(|p| self.pick(p, on_page(p)));
-            let is_text = matches!(hit, Some(Selected { sel: Selection::Text { .. }, .. }));
+            let is_text = hit.as_ref().is_some_and(|h| !matches!(h.sel, Selection::Picture(_)));
             if is_text && hit == self.selected {
-                // Second click on the same text: start typing right there.
+                // Second click on the same text: start typing right there. A
+                // double-click marks the word.
                 let at = pointer.and_then(|p| Some((p, on_page(p)?.1)));
                 self.edit_text_at(at);
+                if bg.double_clicked()
+                    && let (Some(e), Some((pos, rect))) = (&mut self.editor, at)
+                    && let Some(p) = to_page(&e.scene, rect, self.canvas.zoom, pos)
+                {
+                    e.set_cursor = Some(e.word_under(e.page, p));
+                }
             } else {
                 self.finish_edits();
                 // The click may have ended an edit that moved things around.
                 self.selected = pointer.and_then(|p| self.pick(p, on_page(p)));
             }
         }
+
+        if bg.secondary_clicked()
+            && let Some((pos, (page, rect))) = pointer.and_then(|p| Some((p, on_page(p)?)))
+        {
+            self.canvas.paste_at = None;
+            if self.type_at(pos, (page, rect)) {
+                self.text_menu(bg);
+                return;
+            }
+            self.canvas.paste_at = (self.clipboard_has_text)().then_some((pos, (page, rect)));
+        }
+        self.page_menu(bg);
 
         // Outline what a click would select.
         let idle = self.canvas.drag.is_none();
@@ -394,7 +676,7 @@ impl App {
             }
         }
 
-        if let Some((_, m)) = handles
+        if let Some((_, m)) = handles.filter(|_| self.editor.is_none())
             && let Some(p) = self.placement()
         {
             let h = Handles::new(&p.quad, &m);
@@ -469,51 +751,114 @@ impl App {
     /// rectangle of its page) or, without one, at its end.
     fn edit_text_at(&mut self, at: Option<(Pos2, Rect)>) {
         self.finish_adjust();
-        let Some(Selected { page, sel: Selection::Text { line, units } }) = self.selected.clone() else {
-            return;
-        };
+        self.start_typing(at, None);
+    }
+
+    pub(super) fn start_typing(&mut self, at: Option<(Pos2, Rect)>, new: Option<(Rc<Scene>, NewText)>) {
+        let Some(Selected { page, sel }) = self.selected.clone() else { return };
         let Some(scene) = self.scene(page) else { return };
-        if !scene.is_readable(line) {
+        // Always whole lines, so the cursor can go anywhere in them.
+        let (line, units, flow) = match sel {
+            Selection::Text { line, units } => (line, units, Flow::of(&scene, line)),
+            Selection::Paragraph(lines) => {
+                (lines[0], 0..scene.lines[lines[0]].units.len(), Flow::whole(&scene, &lines))
+            }
+            Selection::Picture(_) => return,
+        };
+        let edited = if flow.whole { &flow.lines[..] } else { &[line] };
+        if !edited.iter().all(|l| scene.is_readable(*l)) {
             self.error(anyhow::anyhow!(
                 "This PDF does not say which letters this text contains, so it cannot be retyped. \
                  You can still move, turn, resize, recolor or delete it."
             ));
             return;
         }
-        // Always the whole line, so the cursor can go anywhere in it.
-        let all = &scene.lines[line].units;
-        let text = scene.text(line, 0..all.len());
-        let mut carets = vec![];
-        for u in all {
-            let n = u.text.chars().count();
-            carets.extend((0..n).map(|i| u.x0 + (u.x1 - u.x0) * i as f64 / n as f64));
-        }
-        carets.push(all[all.len() - 1].x1);
+        let segments = flow.segments(&scene);
+        let room = self.room_below(&scene, &flow.lines);
+        let Some(open) = &mut self.open else { return };
+        // Without a change this only finds out where the letters are.
+        let carets = match edit::retype(&mut open.pdf, &scene, &flow, &segments, &Format::default(), None) {
+            Ok(typed) => typed.carets,
+            Err(e) => return self.error(e),
+        };
         let count = |r: Range<usize>| scene.text(line, r).chars().count();
-        let chosen = (count(0..units.start), count(0..units.end));
+        let visible = segments[0].text.chars().count();
+        let chosen = (count(0..units.start).min(visible), count(0..units.end).min(visible));
         let now = self.ctx.input(|i| i.time);
+        // A selected word or letter is replaced by typing.
+        let is_part = !matches!(self.granularity, Granularity::Paragraph | Granularity::Line) || new.is_some();
+        let end = carets.len() - 1;
         let mut editor = TextEditor {
             page,
             line,
-            text,
+            text: String::new(),
+            segments,
+            flow,
+            goal: None,
+            touched: false,
+            format: Format::default(),
+            shown_format: Format::default(),
             carets,
+            cuts: vec![],
+            room,
+            made_room: self.settings.make_room,
+            new_pages: 0,
             notes: Notes::default(),
             field: egui::Id::unique(("page_text", now.to_bits())),
-            // A selected word or letter is replaced by typing.
-            set_cursor: Some(if self.granularity == Granularity::Line { (chosen.1, chosen.1) } else { chosen }),
+            set_cursor: Some(if is_part { chosen } else { (end, end) }),
             mouse_anchor: None,
             last_cursor: (0, 0),
             moved_at: now,
+            follow: false,
+            add_line: false,
+            menu: TextMenu::default(),
+            new,
             scene,
         };
-        if let Some((pos, rect)) = at.filter(|_| self.granularity == Granularity::Line)
-            && let Some(p) = to_page(&editor.scene, rect, self.canvas.zoom, pos)
-        {
-            let i = editor.index_at(p);
-            editor.set_cursor = Some((i, i));
+        editor.text = editor.old_text();
+        if let Some((pos, rect)) = at.filter(|_| !is_part) {
+            editor.put_cursor(rect, self.canvas.zoom, pos);
         }
-        self.selected = Some(Selected { page, sel: Selection::Text { line, units: 0..editor.scene.lines[line].units.len() } });
+        if !editor.flow.whole {
+            let units = 0..editor.scene.lines[line].units.len();
+            self.selected = Some(Selected { page, sel: Selection::Text { line, units } });
+        }
         self.editor = Some(editor);
+    }
+
+    /// Start typing in the text at a screen position on a page. Returns false if
+    /// there is none.
+    pub(super) fn type_at(&mut self, pos: Pos2, (page, rect): (ObjectId, Rect)) -> bool {
+        self.finish_edits();
+        self.selected = self.pick(pos, Some((page, rect)));
+        if self.selected.as_ref().is_none_or(|s| matches!(s.sel, Selection::Picture(_))) {
+            return false;
+        }
+        self.edit_text_at(Some((pos, rect)));
+        if let Some(e) = &mut self.editor {
+            // Not the whole word, which a new line would replace.
+            e.put_cursor(rect, self.canvas.zoom, pos);
+        }
+        true
+    }
+
+    /// What is below these lines, on this page and those that continue it.
+    pub(super) fn room_below(&mut self, scene: &Scene, lines: &[usize]) -> Option<Room> {
+        let pdf = &self.open.as_ref()?.pdf;
+        let pages = pdf.pages();
+        let at = pages.iter().position(|p| *p == scene.page)?;
+        // Footers are recognized by being on other pages as well.
+        let near: Vec<ObjectId> = pages[at.saturating_sub(2)..pages.len().min(at + 3)].to_vec();
+        let mut after = vec![];
+        let mut last = scene.page;
+        while let Some((page, gap)) = pdf.continuation(last) {
+            after.push((page, gap));
+            last = page;
+        }
+        let near = near.into_iter().filter(|p| *p != scene.page);
+        let near: Vec<Rc<Scene>> = near.filter_map(|p| self.scene(p)).collect();
+        let after: Vec<_> = after.into_iter().map_while(|(p, gap)| Some((self.scene(p)?, gap))).collect();
+        Room::new(&self.open.as_ref()?.pdf, scene, lines, &near, &after)
     }
 
     /// Mouse, keyboard and cursor of the text being typed. Returns false if a
@@ -521,33 +866,43 @@ impl App {
     fn type_text(&mut self, ui: &mut Ui, bg: &egui::Response, visible: &[(ObjectId, Rect)]) -> bool {
         use egui::text::{CCursor, CCursorRange};
         let Some(e) = &mut self.editor else { return false };
-        let rect = visible.iter().find(|(p, _)| *p == e.page).map(|(_, r)| *r);
         let zoom = self.canvas.zoom;
+        let places = self.canvas.places.clone();
+        let rect_of = |page: ObjectId| places.iter().find(|(p, _)| *p == page).map(|(_, r)| *r);
         let (pointer, pressed, down, shift) = ui.input(|i| {
             (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift)
         });
         let on_text = |e: &TextEditor, pos: Pos2| {
-            let p = to_page(&e.scene, rect?, zoom, pos)?;
-            quad_contains(&e.quad(), p, 3.0 / zoom as f64).then_some(p)
+            e.outlines().into_iter().find_map(|(page, outline)| {
+                let (_, rect) = visible.iter().find(|(p, _)| *p == page)?;
+                let p = to_page(&e.scene, *rect, zoom, pos)?;
+                quad_contains(&outline, p, 3.0 / zoom as f64).then_some((page, p))
+            })
         };
         if bg.contains_pointer() && pointer.is_some_and(|p| on_text(e, p).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
         if pressed && bg.is_pointer_button_down_on() {
-            let Some(p) = pointer.and_then(|p| on_text(e, p)) else {
+            let Some((page, p)) = pointer.and_then(|p| on_text(e, p)) else {
                 self.finish_text_editor(true);
                 self.selected = None;
                 return false;
             };
-            let i = e.index_at(p);
+            let i = e.index_at(page, p);
             let anchor = if shift { e.last_cursor.0 } else { i };
             e.mouse_anchor = Some(anchor);
             e.set_cursor = Some((anchor, i));
         } else if let (true, Some(anchor), Some(pos)) = (down, e.mouse_anchor, pointer) {
-            if let Some(p) = rect.and_then(|r| to_page(&e.scene, r, zoom, pos))
+            // The page under the pointer, or the first one if it is on none.
+            let outlines = e.outlines();
+            let on = |(page, _): &(ObjectId, Quad)| {
+                rect_of(*page).is_some_and(|r| r.y_range().contains(pos.y)).then_some(*page)
+            };
+            let page = outlines.iter().find_map(on).unwrap_or(e.page);
+            if let Some(p) = rect_of(page).and_then(|r| to_page(&e.scene, r, zoom, pos))
                 && ui.input(|i| i.pointer.is_decidedly_dragging())
             {
-                e.set_cursor = Some((anchor, e.index_at(p)));
+                e.set_cursor = Some((anchor, e.index_at(page, p)));
             }
         } else {
             e.mouse_anchor = None;
@@ -555,39 +910,95 @@ impl App {
         if bg.triple_clicked() {
             e.set_cursor = Some((0, e.text.chars().count()));
         } else if bg.double_clicked()
-            && let Some(p) = pointer.and_then(|p| on_text(e, p))
+            && let Some((page, p)) = pointer.and_then(|p| on_text(e, p))
         {
-            e.set_cursor = Some(e.word_at(e.index_at(p)));
+            e.set_cursor = Some(e.word_under(page, p));
         }
 
-        // Enter and Escape end typing, so the field must not see them.
+        if bg.secondary_clicked() {
+            let Some((page, p)) = pointer.and_then(|p| on_text(e, p)) else {
+                self.finish_text_editor(true);
+                self.selected = None;
+                return false;
+            };
+            // What is chosen from the menu is for the selection if this is on it.
+            let (i, (a, b)) = (e.index_at(page, p), e.last_cursor);
+            if a == b || !(a.min(b)..=a.max(b)).contains(&i) {
+                e.set_cursor = Some((i, i));
+            }
+        }
+
+        // Keys may be meant for a number in the panel or in an open menu.
+        let in_menu = egui::Popup::is_any_open(ui.ctx());
+        let elsewhere = ui.memory(|m| m.focused()).is_some_and(|id| id != e.field);
+        let has_keys = !self.number_has_keys && self.typing.is_none() && !(in_menu && elsewhere);
+
+        let add_line = std::mem::take(&mut e.add_line);
+        let new_line = (has_keys || add_line)
+            && ui.input_mut(|i| {
+                if add_line {
+                    i.events.push(egui::Event::Text(BREAK.into()));
+                }
+                type_breaks(&mut i.events) || add_line
+            });
+        // Enter and Escape end typing, so the field must not see them. But an
+        // open menu is closed by Escape first.
         let (enter, escape) = ui.input_mut(|i| {
-            (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape))
+            let mut pressed = |key| has_keys && i.consume_key(Modifiers::NONE, key);
+            (pressed(Key::Enter), !in_menu && pressed(Key::Escape))
         });
         if enter || escape {
             self.finish_text_editor(enter);
             return true;
         }
 
-        let screen = |e: &TextEditor, x: f64, y: f64| {
+        let lines = [Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End];
+        let moved = ui.input_mut(|i| {
+            if !has_keys {
+                return None;
+            }
+            let pressed = |i: &mut egui::InputState, m, key| {
+                i.consume_key(m, key).then_some((key, false))
+                    .or_else(|| i.consume_key(m | Modifiers::SHIFT, key).then_some((key, true)))
+            };
+            // On a Mac, ⌘ with an arrow does the same as Home and End.
+            let start = pressed(i, Modifiers::COMMAND, Key::ArrowLeft).map(|(_, shift)| (Key::Home, shift));
+            let end = pressed(i, Modifiers::COMMAND, Key::ArrowRight).map(|(_, shift)| (Key::End, shift));
+            start.or(end).or_else(|| lines.into_iter().find_map(|key| pressed(i, Modifiers::NONE, key)))
+        });
+        if let Some((key, shift)) = moved {
+            let head = e.cursor_after(key);
+            let anchor = if shift { e.last_cursor.0 } else { head };
+            e.set_cursor = Some((anchor, head));
+        }
+
+        // `up` is above the baseline, in parts of the font size.
+        let screen = |e: &TextEditor, i: usize, up: f64| {
             let l = &e.scene.lines[e.line];
-            let (x, y) = e.scene.page_box.to_view().apply(l.frame.apply((x, y * l.size)));
-            rect.map(|r| r.min + vec2(x as f32, y as f32) * zoom)
+            let (x, y) = e.carets[i];
+            let (page, lift) = e.sheet_of(y);
+            let on_page = e.lifted(lift).apply(e.frame().apply((x, y + up * l.size)));
+            let (x, y) = e.scene.page_box.to_view().apply(on_page);
+            rect_of(page).map(|r| r.min + vec2(x as f32, y as f32) * zoom)
         };
 
         // The field is a single invisible point at the cursor.
         // Without focus it would forget the selection, so repeat that then.
         let focused = ui.memory(|m| m.has_focus(e.field));
-        if self.confirm.is_none() {
+        if self.confirm.is_none() && has_keys {
             ui.memory_mut(|m| m.request_focus(e.field));
         }
-        if let Some((anchor, head)) = if focused { e.set_cursor.take() } else { e.set_cursor } {
+        if !focused && e.set_cursor.is_none() {
+            e.set_cursor = Some(e.last_cursor);
+        }
+        let wanted = if focused { e.set_cursor.take() } else { e.set_cursor };
+        if let Some((anchor, head)) = wanted {
             let mut state = egui::text_edit::TextEditState::load(ui.ctx(), e.field).unwrap_or_default();
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(anchor), CCursor::new(head))));
             state.store(ui.ctx(), e.field);
         }
         let head = e.last_cursor.1.min(e.carets.len() - 1);
-        let home = screen(e, e.carets[head], 0.0).unwrap_or(ui.clip_rect().center());
+        let home = screen(e, head, 0.0).unwrap_or(ui.clip_rect().center());
         let place = egui::UiBuilder::new().max_rect(Rect::from_min_size(home, Vec2::splat(1.0)));
         let before = e.text.clone();
         let out = ui
@@ -609,70 +1020,94 @@ impl App {
         if !focused {
             ui.ctx().request_repaint();
         }
-
-        let mut failed = None;
-        if e.text != before
-            && let Some(open) = &mut self.open
-        {
-            // The page was already drawn in this frame.
-            ui.ctx().request_repaint();
-            open.pdf.rollback();
-            let units = 0..e.scene.lines[e.line].units.len();
-            match edit::replace_text(&mut open.pdf, &e.scene, e.line, &units, &e.text) {
-                Ok(new) => {
-                    e.carets = new.carets;
-                    let own = &e.scene.fonts[e.scene.run_of(e.line, &units).font].name;
-                    let hint = if new.notes == e.notes {
-                        None
-                    } else if !new.notes.missing.is_empty() {
-                        let list: String = new.notes.missing.iter().collect();
-                        Some(format!("No font on this computer has: {list}"))
-                    } else {
-                        // The very same font from this computer is no news.
-                        let other = new.notes.substitute.as_ref().filter(|f| *f != own);
-                        other.map(|f| format!("The PDF's font lacks some of these letters, using {f} for them"))
-                    };
-                    e.notes = new.notes;
-                    if let Some(h) = hint {
-                        self.notify(h);
-                    }
+        // The field does not know which hyphens and line breaks are its own.
+        let marked = e.last_cursor.0.min(e.last_cursor.1)..e.last_cursor.0.max(e.last_cursor.1);
+        ui.output_mut(|o| {
+            for c in &mut o.commands {
+                if let egui::OutputCommand::CopyText(text) = c {
+                    let is_marked = before.chars().skip(marked.start).take(marked.len()).eq(text.chars());
+                    *text = if is_marked { e.plain(marked.clone()) } else { text.replace(BREAK, "\n") };
                 }
-                Err(err) => failed = Some(err),
+            }
+        });
+        if new_line && let Some(r) = out.state.cursor.char_range() {
+            // The space between two words is not needed at the start of a line.
+            let at = r.primary.index.0;
+            let mut chars: Vec<char> = e.text.chars().collect();
+            if at > 0 && chars.get(at - 1) == Some(&BREAK) && chars.get(at) == Some(&' ') {
+                chars.remove(at);
+                e.text = chars.into_iter().collect();
             }
         }
-        if let Some(err) = failed {
-            self.finish_text_editor(false);
-            self.error(err);
-            return true;
+
+        if e.text != before {
+            let (gone, added) = flow::difference(&before, &e.text);
+            e.format.follow(&gone, added.len());
+            e.touched = true;
+        }
+        let is_changed = e.touched || e.format != Format::default();
+        if e.text != before || e.format != e.shown_format || is_changed && e.made_room != self.settings.make_room {
+            // The page was already drawn in this frame.
+            ui.ctx().request_repaint();
+            if !self.write_typed() {
+                return true;
+            }
         }
 
         // Selection and cursor, drawn where the letters are.
         let Some(e) = &mut self.editor else { return true };
         let last = e.carets.len() - 1;
-        let cursor = match out.state.cursor.char_range() {
+        let has_focus = ui.memory(|m| m.has_focus(e.field));
+        let cursor = match out.state.cursor.char_range().filter(|_| has_focus) {
             Some(r) => (r.secondary.index.0.min(last), r.primary.index.0.min(last)),
-            None => (last, last),
+            // Releasing the mouse takes the focus away for a moment. A
+            // double-click must not lose its word by that.
+            None => {
+                let (anchor, head) = wanted.unwrap_or(e.last_cursor);
+                (anchor.min(last), head.min(last))
+            }
         };
         let now = ui.input(|i| i.time);
         if cursor != e.last_cursor || e.text != before {
-            (e.last_cursor, e.moved_at) = (cursor, now);
+            (e.last_cursor, e.moved_at, e.follow) = (cursor, now, true);
+            if !matches!(moved, Some((Key::ArrowUp | Key::ArrowDown, _))) {
+                e.goal = None;
+            }
         }
         let l = &e.scene.lines[e.line];
         let (low, high) = (l.descent, l.ascent);
-        let corner = |i: usize, y: f64| screen(e, e.carets[i], y);
-        if cursor.0 != cursor.1 {
-            let points = [(cursor.0, low), (cursor.1, low), (cursor.1, high), (cursor.0, high)];
-            let points: Vec<Pos2> = points.into_iter().filter_map(|(i, y)| corner(i, y)).collect();
-            ui.painter().add(Shape::convex_polygon(points, ACCENT.gamma_multiply(0.3), Stroke::NONE));
+        for row in e.rows() {
+            let (from, to) = (row.start.max(cursor.0.min(cursor.1)), (row.end - 1).min(cursor.0.max(cursor.1)));
+            if from < to {
+                let points = [(from, low), (to, low), (to, high), (from, high)];
+                let points: Vec<Pos2> = points.into_iter().filter_map(|(i, up)| screen(e, i, up)).collect();
+                ui.painter().add(Shape::convex_polygon(points, ACCENT.gamma_multiply(0.3), Stroke::NONE));
+            }
         }
-        let from = [e.carets[0], e.carets[last]].map(|x| screen(e, x, low - 0.06));
-        if let [Some(a), Some(b)] = from {
-            ui.painter().line_segment([a, b], Stroke::new(1.0, ACCENT.gamma_multiply(0.6)));
+        let view = e.scene.page_box.to_view();
+        for (page, outline) in e.outlines() {
+            let Some(rect) = rect_of(page) else { continue };
+            let corner = |p| {
+                let (x, y) = view.apply(p);
+                rect.min + vec2(x as f32, y as f32) * zoom
+            };
+            let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+            ui.painter().add(Shape::closed_line(outline.map(corner).to_vec(), stroke));
+        }
+        // A page that was just added has no place on the screen yet.
+        if e.follow
+            && let (Some(a), Some(b)) = (screen(e, cursor.1, low), screen(e, cursor.1, high))
+        {
+            e.follow = false;
+            let place = Rect::from_two_pos(a, b);
+            if e.mouse_anchor.is_none() && !ui.clip_rect().contains_rect(place) {
+                ui.scroll_to_rect(place.expand(40.0), None);
+            }
         }
         const BLINK: f64 = 0.53;
         let phase = (now - e.moved_at) / BLINK;
-        if phase as u64 % 2 == 0
-            && let (Some(a), Some(b)) = (corner(cursor.1, low), corner(cursor.1, high))
+        if (phase as u64).is_multiple_of(2)
+            && let (Some(a), Some(b)) = (screen(e, cursor.1, low), screen(e, cursor.1, high))
         {
             ui.painter().line_segment([a, b], Stroke::new(2.0, ACCENT));
         }
@@ -680,29 +1115,164 @@ impl App {
         true
     }
 
+    /// Bring the page in line with the text editor. If that is not possible,
+    /// typing ends and this returns false.
+    fn write_typed(&mut self) -> bool {
+        let (Some(e), Some(open)) = (&mut self.editor, &mut self.open) else { return true };
+        open.pdf.rollback();
+        e.shown_format = e.format.clone();
+        let units = 0..e.scene.lines[e.line].units.len();
+        let added = e.new.as_ref().map_or(Ok(()), |(page, new)| edit::add_text(&mut open.pdf, page, new));
+        if e.flow.whole {
+            flow::change(&mut e.segments, &e.text);
+        } else {
+            e.segments[0].text = e.text.clone();
+        }
+        e.made_room = self.settings.make_room;
+        let room = e.room.as_ref().filter(|_| e.made_room);
+        match added.and_then(|_| edit::retype(&mut open.pdf, &e.scene, &e.flow, &e.segments, &e.format, room)) {
+            Ok(new) => {
+                (e.carets, e.cuts) = (new.carets, new.cuts);
+                let more_pages = new.new_pages > std::mem::replace(&mut e.new_pages, new.new_pages);
+                let own = &e.scene.fonts[e.scene.run_of(e.line, &units).font].name;
+                let hint = if new.notes == e.notes {
+                    more_pages.then(|| "What no longer fits is on a new page".into())
+                } else if !new.notes.missing.is_empty() {
+                    let list: String = new.notes.missing.iter().collect();
+                    Some(format!("No font on this computer has: {list}"))
+                } else {
+                    // The very same font from this computer is no news.
+                    let other = new.notes.substitute.as_ref().filter(|f| *f != own);
+                    let other = other.map(|f| format!("The PDF's font lacks some of these letters, using {f} for them"));
+                    let leaves_box = new.notes.leaves_box && !e.notes.leaves_box;
+                    other.filter(|_| new.notes.substitute != e.notes.substitute).or_else(|| {
+                        leaves_box.then(|| "The box or table around this text does not grow with it".into())
+                    })
+                };
+                e.notes = new.notes;
+                if let Some(h) = hint {
+                    self.notify(h);
+                }
+                true
+            }
+            Err(err) => {
+                self.finish_text_editor(false);
+                self.error(err);
+                false
+            }
+        }
+    }
+
+    /// Color and font of the marked text, or else of where the text begins.
+    pub(super) fn typed_look(&mut self) -> Option<([f32; 3], String)> {
+        let e = self.editor.as_ref()?;
+        if e.text.trim().is_empty() {
+            return None;
+        }
+        let (i, page, at) = e.sample();
+        let (chosen, first, line) = (e.format.color_at(i), e.scene.clone(), e.line);
+        let scene = self.scene(page)?;
+        // Where a space is, there may be nothing on the page.
+        let (scene, line, units) = match scene.hit(at, Granularity::Letter, 0.0) {
+            Some(Selection::Text { line, units }) => (scene, line, units),
+            _ => (first, line, 0..1),
+        };
+        let run = scene.run_of(line, &units);
+        Some((chosen.or(run.color).unwrap_or([0.0; 3]), scene.fonts[run.font].name.clone()))
+    }
+
+    /// The menu of a right-click on the text that is edited.
+    fn text_menu(&mut self, bg: &egui::Response) {
+        let Some(e) = &mut self.editor else { return };
+        if bg.secondary_clicked() {
+            e.menu = TextMenu { copy: e.to_copy(self.granularity), can_paste: (self.clipboard_has_text)() };
+        }
+        bg.context_menu(|ui| {
+            if let Some((label, text)) = &e.menu.copy
+                && ui.add(egui::Button::new(*label).shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                ui.close();
+            }
+            if e.menu.can_paste {
+                paste_button(ui);
+            }
+            if ui.add(egui::Button::new("Add new line").shortcut_text("Shift+Enter")).clicked() {
+                e.add_line = true;
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+        });
+    }
+
+    pub(super) fn is_new_text(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.new.is_some())
+    }
+
     /// Close the text editor, keeping or discarding what was typed.
     pub(super) fn finish_text_editor(&mut self, keep: bool) {
-        let Some(e) = self.editor.take() else { return };
-        let Some(open) = &mut self.open else { return };
-        if !keep {
-            open.pdf.rollback();
+        // A number in the panel may have been completed by the click that ends this.
+        if keep && self.editor.as_ref().is_some_and(|e| e.format != e.shown_format) && !self.write_typed() {
             return;
         }
-        if !open.pdf.commit("Edit text") {
+        let Some(e) = self.editor.take() else { return };
+        let Some(open) = &mut self.open else { return };
+        let is_blank = e.text.trim().is_empty();
+        if !keep || e.new.is_some() && (is_blank || !e.touched) {
+            open.pdf.rollback();
+            if e.new.is_some() {
+                self.selected = None;
+            }
+            return;
+        }
+        let old = e.old_text();
+        let (label, about) = match &e.new {
+            Some(_) => ("Add text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            None if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            None => ("Edit text", super::history::changed_words(&old, &e.text)),
+        };
+        if !open.pdf.commit_about(label, about) {
             return;
         }
         // Select the line again. It may have been taken apart or deleted.
         self.selected = None;
-        if e.text.trim().is_empty() {
+        if is_blank {
             return;
         }
         let old = Selection::Text { line: e.line, units: 0..1 };
-        let l = &e.scene.lines[e.line];
-        let (x0, x1) = (e.carets[0], e.carets[e.carets.len() - 1]);
-        let quad = crate::geom::quad_of(&l.frame, x0, l.descent * l.size, x1, l.ascent * l.size);
         let page = e.page;
-        self.selected = self.scene(page).and_then(|s| s.find_near(&old, &quad)).map(|sel| Selected { page, sel });
+        let Some(scene) = self.scene(page) else { return };
+        let mut found = e.quads().into_iter().filter_map(|q| scene.find_near(&old, &q));
+        // What was typed is one element, however many lines it has.
+        let sel = if e.flow.whole || e.rows().len() > 1 {
+            let mut lines: Vec<usize> = found.flat_map(|s| scene.parts(&s)).map(|(line, _)| line).collect();
+            lines.dedup();
+            (!lines.is_empty()).then_some(Selection::Paragraph(lines))
+        } else {
+            found.next()
+        };
+        self.selected = sel.map(|sel| Selected { page, sel });
     }
+}
+
+/// Turn Shift+Enter and the line ends of pasted text into line breaks that a
+/// text field with a single line accepts. Returns whether Shift+Enter was pressed.
+fn type_breaks(events: &mut [egui::Event]) -> bool {
+    let mut pressed_enter = false;
+    for event in events {
+        match event {
+            egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if *modifiers == Modifiers::SHIFT => {
+                *event = egui::Event::Text(BREAK.into());
+                pressed_enter = true;
+            }
+            egui::Event::Paste(text) => {
+                let lines = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+                *text = lines.replace(['\r', '\n'], BREAK.encode_utf8(&mut [0; 4]));
+            }
+            _ => {}
+        }
+    }
+    pressed_enter
 }
 
 /// Screen position → page space, for a page drawn at `rect`.

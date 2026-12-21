@@ -36,6 +36,7 @@ fn pair_width(ui: &Ui) -> f32 {
 
 impl App {
     pub(super) fn show_panel(&mut self, ui: &mut Ui) {
+        self.number_has_keys = self.typing.is_some();
         self.finish_typing();
         if !self.settings.panel_open {
             egui::Panel::right("properties_closed").resizable(false).exact_size(40.0).show(ui, |ui| {
@@ -46,15 +47,23 @@ impl App {
         }
         egui::Panel::right("properties").resizable(false).exact_size(264.0).show(ui, |ui| {
             ui.add_space(8.0);
-            if self.editor.is_some() {
-                self.header(ui, "Editing text");
-                ui.label("Type directly on the page.");
-                ui.label("Enter or a click elsewhere finishes. Esc discards the changes.");
-                return;
-            }
             let selected = self.selected.clone();
             match (selected, self.placement()) {
-                (Some(s), Some(p)) => self.properties(ui, &s.sel, p),
+                (Some(s), Some(p)) => {
+                    let title = match &s.sel {
+                        _ if self.editor.is_some() => "Editing text",
+                        Selection::Text { .. } => "Text",
+                        Selection::Paragraph(_) => "Paragraph",
+                        Selection::Picture(_) => "Picture",
+                    };
+                    self.header(ui, title);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.properties(ui, &s.sel, p);
+                        if self.editor.is_some() {
+                            self.typing_options(ui);
+                        }
+                    });
+                }
                 _ => {
                     self.header(ui, "Nothing selected");
                     ui.label("Click text or a picture on the page. Click text twice to type in it.");
@@ -147,13 +156,63 @@ impl App {
         }
     }
 
-    fn properties(&mut self, ui: &mut Ui, sel: &Selection, p: Placement) {
-        let Some(scene) = self.selection_scene() else { return };
-        let view = scene.page_box.to_view();
-        let Some(back) = view.invert() else { return };
-        let is_text = matches!(sel, Selection::Text { .. });
+    fn spacing_field(&mut self, ui: &mut Ui, spacing: f64) {
+        ui.add_space(6.0);
+        ui.strong("Line spacing");
+        let mut new = spacing;
+        // A paragraph with larger gaps would no longer be recognized as one.
+        let field = DragValue::new(&mut new)
+            .range(0.7..=2.5)
+            .clamp_existing_to_range(false)
+            .speed(0.01)
+            .max_decimals(2)
+            .update_while_editing(false);
+        let r = self.number(ui, ui.available_width(), field);
+        let r = r.on_hover_text("1.0 is normal, 2.0 is double. Drag sideways, or click to type a number");
+        if r.changed() {
+            self.set_line_spacing(new);
+        }
+        self.finish_typed(&r);
+        ui.columns(4, |c| {
+            for (ui, preset) in c.iter_mut().zip([1.0, 1.15, 1.5, 2.0]) {
+                let text = if preset == 1.15 { "1.15".into() } else { format!("{preset:.1}") };
+                let b = egui::Button::selectable((spacing - preset).abs() < 0.005, text);
+                if ui.add_sized([ui.available_width(), 22.0], b).clicked() {
+                    self.set_line_spacing(preset);
+                }
+            }
+        });
+    }
 
-        self.header(ui, if is_text { "Text" } else { "Picture" });
+    fn typing_options(&mut self, ui: &mut Ui) {
+        ui.add_space(10.0);
+        let tip = "Text and pictures below make way for new lines. What no longer fits goes to a new page.";
+        if ui.checkbox(&mut self.settings.make_room, "Move what is below down").on_hover_text(tip).changed() {
+            self.settings.save();
+        }
+        ui.add_space(6.0);
+        ui.weak("Mark letters to color only them. Shift+Enter starts a new line. Enter or a click elsewhere finishes, Esc discards the changes.");
+    }
+
+    /// Color and font of the selected or edited text.
+    fn look(&mut self, sel: &Selection) -> Option<([f32; 3], String)> {
+        if self.editor.is_some() {
+            return self.typed_look();
+        }
+        let scene = self.selection_scene()?;
+        let (line, units) = scene.parts(sel).first()?.clone();
+        let run = scene.run_of(line, &units);
+        let color = self.pending_color().or(run.color).unwrap_or([0.0; 3]);
+        Some((color, scene.fonts[run.font].name.clone()))
+    }
+
+    fn properties(&mut self, ui: &mut Ui, sel: &Selection, p: Placement) {
+        let Some(open) = &self.open else { return };
+        let Some(page) = self.selected.as_ref().map(|s| s.page) else { return };
+        let view = open.pdf.page_box(page).to_view();
+        let Some(back) = view.invert() else { return };
+        let is_text = !matches!(sel, Selection::Picture(_));
+
         ui.scope(|ui| {
             ui.add_space(6.0);
             ui.strong("Rotation");
@@ -231,19 +290,21 @@ impl App {
                 }
             });
 
-            if let Selection::Text { line, units } = sel {
+            if let Some(spacing) = self.line_spacing() {
+                self.spacing_field(ui, spacing);
+            }
+
+            if let Some((mut color, font)) = self.look(sel) {
                 ui.add_space(6.0);
                 ui.strong("Color");
-                let run = scene.run_of(*line, units);
                 ui.horizontal(|ui| {
-                    let mut c = self.pending_color().or(run.color).unwrap_or([0.0; 3]);
-                    if ui.color_edit_button_rgb(&mut c).changed() {
-                        self.set_color(c);
+                    if ui.color_edit_button_rgb(&mut color).changed() {
+                        self.set_color(color);
                     }
                 });
                 ui.add_space(6.0);
                 ui.strong("Font");
-                ui.label(&scene.fonts[run.font].name);
+                ui.label(font);
             }
 
             ui.add_space(10.0);

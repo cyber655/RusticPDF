@@ -1,0 +1,5 @@
+# Only for finding candidates, see SKILL.md. Not the limits of the project.
+too-many-lines-threshold = 60
+cognitive-complexity-threshold = 20
+too-many-arguments-threshold = 5
+max-fn-params-bools = 0

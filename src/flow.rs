@@ -1,0 +1,851 @@
+//! Line breaks while typing. A PDF only knows letters at fixed places, so the
+//! width of a column and the lines of a paragraph have to be guessed from how
+//! the text is laid out.
+
+use crate::geom::Affine;
+use crate::scene::{Line, Place, Scene};
+use std::ops::Range;
+
+/// Where a line that gets too long continues. All positions are in the
+/// coordinates of the edited line: x along its baseline, y upwards.
+#[derive(Clone, Debug)]
+pub struct Flow {
+    /// The edited line and the lines of its paragraph below it.
+    pub lines: Vec<usize>,
+    /// All of these lines are edited, not just the first one.
+    pub whole: bool,
+    /// The line the paragraph begins with, which may be above the edited one.
+    first: usize,
+    /// How each of the lines goes on in the next one.
+    joins: Vec<Join>,
+    /// Baselines of these lines, and where they start.
+    rows: Vec<f64>,
+    starts: Vec<f64>,
+    /// Text may go this far to the right.
+    limit: f64,
+    /// Where lines that have to be added start.
+    left: f64,
+    /// From one line that has to be added to the next.
+    leading: f64,
+    /// Both edges are straight, except in the last line.
+    justified: bool,
+    space: f64,
+    size: f64,
+}
+
+/// A line break that was typed. The PDF gets the letters behind it in another
+/// place, and a mark, see [`crate::scene::BREAK_MARK`].
+pub const BREAK: char = '\u{2028}';
+
+/// Line spacing 1.0, in parts of the font size.
+pub const SINGLE: f64 = 1.2;
+/// Lines this far apart belong together if nothing speaks against it, in parts
+/// of the font size.
+const CLOSE: f64 = 1.9;
+/// Up to here they do if the text clearly goes on.
+const FAR: f64 = 3.2;
+
+/// How far a word moves (x, y).
+pub type Shift = (f64, f64);
+/// Which word: (line, position in the line).
+pub type WordAt = (usize, usize);
+
+/// Extent of a word along the baseline of the edited line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Word {
+    pub x0: f64,
+    pub x1: f64,
+    pub joint: Joint,
+}
+
+/// What is between a word and the one before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Joint {
+    Space,
+    /// Nothing: both are parts of one word and stay together.
+    Glued,
+    /// The word was divided here. The hyphen has this width and disappears if
+    /// both parts get into one line; it is 0.0 for one that always stays.
+    Hyphen(f64),
+    /// A typed line break. Such a word begins right behind it, with the spaces
+    /// there, and is empty if the line is.
+    Break,
+}
+
+/// How a line of a paragraph goes on in the next one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Join {
+    Space,
+    /// "para-" and "graph"
+    Divided,
+    /// "well-" and "known"
+    Compound,
+    /// So many line breaks were typed here.
+    Broken(usize),
+}
+
+/// The text of one line of a paragraph while it is edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub text: String,
+    /// A space follows that cannot be seen: the line just ends there.
+    pub space: bool,
+    /// Line breaks that follow, typed at an earlier time.
+    pub breaks: usize,
+}
+
+impl Segment {
+    pub fn chars(&self) -> usize {
+        self.text.chars().count() + self.space as usize + self.breaks
+    }
+
+    /// What follows without being in the PDF.
+    fn unseen(&self) -> impl Iterator<Item = char> {
+        self.space.then_some(' ').into_iter().chain(std::iter::repeat_n(BREAK, self.breaks))
+    }
+
+    fn ends_word(&self) -> bool {
+        self.space || self.breaks > 0 || self.text.ends_with(char::is_whitespace)
+    }
+
+    /// The text ends with an empty line that was typed.
+    fn ends_empty(&self) -> bool {
+        self.text.chars().rev().take_while(|c| c.is_whitespace()).any(|c| c == BREAK)
+    }
+}
+
+/// The text of a paragraph as one piece.
+pub fn joined(segments: &[Segment]) -> String {
+    segments.iter().flat_map(|s| s.text.chars().chain(s.unseen())).collect()
+}
+
+/// What was replaced in a text (characters), and what is there now.
+pub fn difference(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    // From the end first: a space typed at the end of a line stays there.
+    let most = old.len().min(new.len());
+    let tail = (0..most).take_while(|i| old[old.len() - 1 - i] == new[new.len() - 1 - i]).count();
+    let head = (0..most - tail).take_while(|i| old[*i] == new[*i]).count();
+    (head..old.len() - tail, head..new.len() - tail)
+}
+
+/// Put a change of the joined text into the lines it belongs to, so that all
+/// others stay as they are.
+pub fn change(segments: &mut [Segment], new: &str) {
+    let (gone, added) = difference(&joined(segments), new);
+    let (head, added) = (gone.start, new.chars().skip(added.start).take(added.len()).collect::<Vec<char>>());
+
+    let mut start = 0;
+    for s in segments.iter_mut() {
+        let (count, len) = (s.chars(), s.text.chars().count());
+        let keep = |i: usize| !gone.contains(&(start + i));
+        s.breaks = (count - s.breaks..count).filter(|i| keep(*i)).count();
+        s.space = s.space && keep(len);
+        s.text = s.text.chars().enumerate().filter(|(i, _)| keep(*i)).map(|(_, c)| c).collect();
+        start += count;
+    }
+    if added.is_empty() {
+        return;
+    }
+    let (mut start, last) = (0, segments.len() - 1);
+    for (i, s) in segments.iter_mut().enumerate() {
+        let end = start + s.chars();
+        if head < end || head == end && !s.ends_word() || i == last {
+            let mut text: Vec<char> = s.text.chars().collect();
+            // On an empty line between two breaks.
+            let above = (head - start).saturating_sub(text.len() + s.space as usize);
+            if above > 0 {
+                text.extend(s.unseen().take(s.space as usize + above));
+                (s.space, s.breaks) = (false, s.breaks - above);
+            }
+            let at = (head - start).min(text.len());
+            text.splice(at..at, added.iter().copied());
+            s.text = text.into_iter().collect();
+            return;
+        }
+        start = end;
+    }
+}
+
+/// How a line lies relative to the edited one.
+struct Seen {
+    line: usize,
+    left: f64,
+    right: f64,
+    y: f64,
+    size: f64,
+    first_word: f64,
+    /// Number of typed line breaks in front.
+    breaks: usize,
+    /// Could belong to the same paragraph, going by font size and stream.
+    alike: bool,
+}
+
+/// A line without the spaces at its end.
+pub fn visible_units(line: &Line) -> Range<usize> {
+    0..line.units.iter().rposition(|u| !u.is_space()).map_or(0, |last| last + 1)
+}
+
+/// Ranges of units that are words.
+pub fn word_ranges(line: &Line) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    for (i, _) in line.units.iter().enumerate().filter(|(_, u)| !u.is_space()) {
+        match out.last_mut() {
+            Some(r) if r.end == i => r.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
+/// Width of a normal space in the font a line begins with, if it has one.
+fn space_width(scene: &Scene, line: &Line) -> Option<f64> {
+    let run = &scene.runs[line.runs[0]];
+    let font = &scene.fonts[run.font];
+    let width = font.width(font.encode(' ')?);
+    let m = run.matrix_at(0.0);
+    let space = (width / 1000.0 * run.size + run.char_space) * run.h_scale * m.a.hypot(m.b);
+    (space > 0.1 * line.size).then_some(space)
+}
+
+/// "•", "–", "3.", "a)" and the like.
+fn is_bullet(word: &str) -> bool {
+    let body = word.trim_start_matches('(').trim_end_matches(['.', ')']);
+    match word.chars().count() {
+        1 => "•◦▪■●○‣–—-*·".contains(word),
+        n => n <= 4 && body.len() < word.len() && (body.chars().all(|c| c.is_ascii_digit()) || body.len() == 1),
+    }
+}
+
+const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
+
+fn join(scene: &Scene, upper: usize, lower: usize) -> Join {
+    let text = |i: usize| scene.text(i, 0..scene.lines[i].units.len());
+    let (upper, lower) = (text(upper), text(lower));
+    let Some(start) = upper.strip_suffix(HYPHENS) else { return Join::Space };
+    let left = start.rsplit(char::is_whitespace).next().unwrap_or("");
+    let right = lower.split_whitespace().next().unwrap_or("");
+    // "Vor- und Nachteile", or a dash.
+    if !left.ends_with(char::is_alphanumeric) || ["und", "oder", "bzw.", "and", "or"].contains(&right) {
+        return Join::Space;
+    }
+    let is_letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+    let divided = is_letter(left.chars().last()) && right.starts_with(char::is_lowercase);
+    // The same word somewhere else on the page shows what the hyphen is for.
+    let word = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let compound = word(&format!("{left}-{right}"));
+    let known = || (0..scene.lines.len()).any(|i| text(i).split_whitespace().any(|w| word(w) == compound));
+    if divided && !known() { Join::Divided } else { Join::Compound }
+}
+
+/// The lines of the paragraph a line belongs to, from top to bottom.
+pub fn paragraph(scene: &Scene, line: usize) -> Vec<usize> {
+    let lines = Flow::of(scene, Flow::of(scene, line).first).lines;
+    if lines.contains(&line) { lines } else { vec![line] }
+}
+
+/// The text of whole lines for the clipboard. What does not belong to the same
+/// paragraph gets a line of its own.
+pub fn text_of(scene: &Scene, mut lines: &[usize]) -> String {
+    let mut out: Vec<String> = vec![];
+    while !lines.is_empty() {
+        let flow = Flow::whole(scene, lines);
+        out.push(flow.plain(&flow.segments(scene), 0..usize::MAX).trim().into());
+        lines = &lines[flow.lines.len()..];
+    }
+    out.join("\n")
+}
+
+/// Baselines of some lines, seen from the first one.
+fn baselines(scene: &Scene, lines: &[usize]) -> Vec<f64> {
+    let inverse = scene.lines[lines[0]].frame.invert().unwrap_or(Affine::IDENTITY);
+    lines.iter().map(|l| &scene.lines[*l].frame).map(|f| inverse.apply((f.e, f.f)).1).collect()
+}
+
+/// Line spacing of some lines from top to bottom, in units of [`SINGLE`]. Larger
+/// gaps between them, like empty lines, do not count.
+pub fn spacing(scene: &Scene, lines: &[usize]) -> Option<f64> {
+    let size = scene.lines[*lines.first()?].size;
+    let rows = baselines(scene, lines);
+    let gaps = rows.windows(2).zip(&lines[1..]).map(|(w, l)| (w[0] - w[1]) / scene.breaks(*l).max(1) as f64);
+    gaps.filter(|g| *g > 0.1 * size).reduce(f64::min).map(|g| g / (SINGLE * size))
+}
+
+/// How far up each line moves when all gaps between them get larger by a factor.
+pub fn spread(scene: &Scene, lines: &[usize], factor: f64) -> Vec<f64> {
+    baselines(scene, lines).into_iter().map(|y| y * (factor - 1.0)).collect()
+}
+
+/// Part of the baseline that is on the page.
+fn page_extent(scene: &Scene, frame: &Affine) -> (f64, f64) {
+    let b = &scene.page_box;
+    let (mut from, mut to) = (f64::MIN, f64::MAX);
+    for (at, dir, lo, hi) in [(frame.e, frame.a, b.x0, b.x1), (frame.f, frame.b, b.y0, b.y1)] {
+        if dir.abs() > 1e-6 {
+            let (p, q) = ((lo - at) / dir, (hi - at) / dir);
+            (from, to) = (from.max(p.min(q)), to.min(p.max(q)));
+        }
+    }
+    (from, to)
+}
+
+impl Flow {
+    /// For editing all of these lines, which are a paragraph.
+    pub fn whole(scene: &Scene, lines: &[usize]) -> Flow {
+        let mut flow = Flow { whole: true, ..Flow::of(scene, lines[0]) };
+        let count = flow.lines.iter().zip(lines).take_while(|(a, b)| a == b).count();
+        flow.lines.truncate(count);
+        flow.rows.truncate(count);
+        flow.starts.truncate(count);
+        flow.joins.truncate(count - 1);
+        flow
+    }
+
+    /// For editing one line.
+    pub fn of(scene: &Scene, line: usize) -> Flow {
+        let own = &scene.lines[line];
+        let size = own.size;
+        let stream = scene.runs[own.runs[0]].stream;
+        let inverse = own.frame.invert().unwrap_or(Affine::IDENTITY);
+        let seen: Vec<Seen> = scene
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let (f, g) = (&l.frame, &own.frame);
+                if f.a * g.a + f.b * g.b < 0.9999 || f.det() * g.det() < 0.0 {
+                    return None;
+                }
+                let words = word_ranges(l);
+                let (first, last) = (words.first()?.clone(), words.last()?.clone());
+                let (x, y) = inverse.apply((f.e, f.f));
+                let (a, b) = l.extent(&first);
+                Some(Seen {
+                    line: i,
+                    left: x + a,
+                    right: x + l.extent(&last).1,
+                    y,
+                    size: l.size,
+                    first_word: b - a,
+                    breaks: scene.breaks(i),
+                    alike: (l.size / size - 1.0).abs() < 0.08 && scene.runs[l.runs[0]].stream == stream,
+                })
+            })
+            .collect();
+        let space = space_width(scene, own);
+        let me = seen.iter().position(|s| s.line == line);
+        let mut flow = Flow {
+            lines: vec![line],
+            whole: false,
+            first: line,
+            joins: vec![],
+            rows: vec![0.0],
+            starts: vec![0.0],
+            limit: f64::MAX,
+            left: 0.0,
+            leading: SINGLE * size,
+            justified: false,
+            space: space.unwrap_or(0.26 * size),
+            size,
+        };
+        let Some(me) = me else { return flow };
+        let own = &seen[me];
+        flow.left = own.left;
+        flow.starts = vec![own.left];
+
+        let (block, leading) = block(&seen, me, size);
+        let is_far = leading.is_some_and(|l| l > CLOSE * size);
+        // The next word did not fit any more: that is where text was wrapped.
+        let widest = block.iter().map(|i| seen[*i].right).fold(f64::MIN, f64::max);
+        let left = block.iter().map(|i| seen[*i].left).fold(f64::MAX, f64::min);
+        let wraps = |a: &Seen, b: &Seen| {
+            let is_full = a.right + flow.space + b.first_word > widest - 0.05 * size;
+            is_full && b.breaks == 0 && !starts_item(scene, b.line)
+        };
+        // In a list of short entries that would be true for the widest one, too.
+        let is_paragraph = block.windows(2).any(|w| {
+            let (a, b) = (&seen[w[0]], &seen[w[1]]);
+            let em = (widest - left) / size;
+            let lower = scene.lines[b.line].units.iter().find(|u| !u.is_space());
+            let lower = lower.is_some_and(|u| u.text.starts_with(char::is_lowercase));
+            let goes_on = !scene.text(a.line, 0..scene.lines[a.line].units.len()).trim_end().ends_with(['.', ':', '!', '?']);
+            if is_far {
+                return wraps(a, b) && (lower || em > 22.0 && goes_on);
+            }
+            wraps(a, b) && (lower || em > 22.0 || em > 12.0 && a.right < widest - 0.05 * size)
+        });
+        // Lines that were typed below each other also belong together.
+        let goes_on = |w: &&[usize]| {
+            let (a, b) = (&seen[w[0]], &seen[w[1]]);
+            b.breaks > 0 || is_paragraph && wraps(a, b)
+        };
+        let at = block.iter().position(|i| *i == me).unwrap();
+        for w in block[at..].windows(2).take_while(goes_on) {
+            let below = &seen[w[1]];
+            flow.lines.push(below.line);
+            flow.rows.push(below.y);
+            flow.starts.push(below.left);
+            flow.joins.push(match below.breaks {
+                0 => join(scene, seen[w[0]].line, below.line),
+                n => Join::Broken(n),
+            });
+            flow.left = below.left;
+        }
+        let above = block[..=at].windows(2).rev().take_while(goes_on);
+        flow.first = above.last().map_or(line, |w| seen[w[0]].line);
+        if let Some(l) = leading.filter(|_| is_paragraph || !is_far || flow.lines.len() > 1) {
+            flow.leading = l;
+        }
+        if is_paragraph {
+            flow.limit = widest;
+            let full: Vec<_> = block.iter().filter(|i| (seen[**i].right - widest).abs() < 0.12 * size).collect();
+            let stretched = |i: usize| {
+                let l = &scene.lines[seen[i].line];
+                let words = word_ranges(l);
+                let gaps: f64 = words.windows(2).map(|w| l.units[w[1].start].x0 - l.units[w[0].end - 1].x1).sum();
+                space.is_some_and(|s| words.len() > 2 && gaps / (words.len() - 1) as f64 > 1.08 * s)
+            };
+            flow.justified = full.len() > 2 || full.iter().any(|i| stretched(**i));
+        } else {
+            // Like the other text of the page, or with the same margin as on the left.
+            let (from, to) = page_extent(scene, &scene.lines[line].frame);
+            let others = seen.iter().map(|s| s.right).filter(|r| *r <= to).fold(f64::MIN, f64::max);
+            let mirrored = to - (own.left - from).clamp(18.0, 72.0);
+            flow.limit = if others - own.left > 0.5 * (to - from) { others } else { mirrored };
+            flow.limit = flow.limit.max((own.left + 8.0 * size).min(to));
+        }
+        // Not into the next column or table cell.
+        for s in &seen {
+            if s.left > own.right - 0.1 * size && (-1.3 * size..0.8 * size).contains(&s.y) && s.line != line {
+                flow.limit = flow.limit.min(s.left - 0.6 * size);
+            }
+        }
+        flow.limit = flow.limit.max(own.right);
+        if flow.lines.len() == 1
+            && let [_, text, ..] = &word_ranges(&scene.lines[line])[..]
+            && starts_item(scene, line)
+        {
+            flow.left = scene.lines[line].units[text.start].x0;
+        }
+        flow
+    }
+
+    /// Words of a line of the flow, in the coordinates of the edited line.
+    pub fn words(&self, scene: &Scene, nth: usize) -> Vec<Word> {
+        let l = &scene.lines[self.lines[nth]];
+        let Some(inverse) = scene.lines[self.lines[0]].frame.invert() else { return vec![] };
+        let x = inverse.apply((l.frame.e, l.frame.f)).0;
+        let word = |r: &Range<usize>| {
+            let (x0, x1) = (x + l.units[r.start].x0, x + l.units[r.end - 1].x1);
+            Word { x0, x1, joint: Joint::Space }
+        };
+        word_ranges(l).iter().map(word).collect()
+    }
+
+    /// The lines as they are before anything is typed. Many programs write a
+    /// space at the end of every line. Nobody can see it, so it is left out.
+    pub fn segments(&self, scene: &Scene) -> Vec<Segment> {
+        let segment = |(i, l): (usize, &usize)| {
+            let text = scene.text(*l, visible_units(&scene.lines[*l]));
+            let breaks = if let Some(Join::Broken(n)) = self.joins.get(i) { *n } else { 0 };
+            Segment { text, space: self.joins.get(i) == Some(&Join::Space), breaks }
+        };
+        self.lines.iter().enumerate().map(segment).collect()
+    }
+
+    /// A part of the joined text for the clipboard: with normal line ends, and
+    /// without the hyphens of words that were divided at the end of a line.
+    pub fn plain(&self, segments: &[Segment], part: Range<usize>) -> String {
+        let mut out = String::new();
+        let mut at = 0;
+        for (i, s) in segments.iter().enumerate() {
+            let end = at + s.chars();
+            let is_divided = !s.space && self.joins.get(i) == Some(&Join::Divided);
+            for c in s.text.chars().chain(s.unseen()) {
+                let is_hyphen = is_divided && at + 1 == end && HYPHENS.contains(&c) && part.contains(&end);
+                if part.contains(&at) && !is_hyphen {
+                    out.push(if c == BREAK { '\n' } else { c });
+                }
+                at += 1;
+            }
+        }
+        out
+    }
+
+    /// Width of a normal space.
+    pub fn space(&self) -> f64 {
+        self.space
+    }
+
+    /// Left and right edge of the column.
+    pub fn sides(&self) -> (f64, f64) {
+        (self.starts.iter().copied().fold(self.left, f64::min), self.limit)
+    }
+
+    /// What is in front of the first word of a line. `hyphens` are the widths of
+    /// the last characters of the lines above.
+    pub fn joint(&self, segments: &[Segment], line: usize, hyphens: &[f64]) -> Joint {
+        // Lines may have lost all their text.
+        let Some(above) = segments[..line].iter().rposition(|s| s.chars() > 0) else { return Joint::Space };
+        let s = &segments[above];
+        if s.ends_empty() {
+            return Joint::Glued;
+        }
+        if s.ends_word() || segments[line].text.starts_with(char::is_whitespace) {
+            return Joint::Space;
+        }
+        match self.joins.get(above) {
+            Some(Join::Divided) if s.text.ends_with(HYPHENS) => Joint::Hyphen(hyphens[above]),
+            Some(Join::Compound) if s.text.ends_with(HYPHENS) => Joint::Hyphen(0.0),
+            _ if self.whole => Joint::Glued,
+            _ => Joint::Space,
+        }
+    }
+
+    /// Break the lines again. Takes the words of every line of the flow, and
+    /// which lines have to be filled again because of a change. Returns how far
+    /// each word moves, and the words (line, word) that lose their hyphen.
+    pub fn arrange(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
+        let mut moves: Vec<Vec<Shift>> = words.iter().map(|w| vec![(0.0, 0.0); w.len()]).collect();
+        let mut hidden = vec![];
+        let slack = 0.05 * self.size;
+        let all: Vec<WordAt> =
+            words.iter().enumerate().flat_map(|(s, w)| (0..w.len()).map(move |i| (s, i))).collect();
+        // The lines, and the empty ones above them: height, start, whether they
+        // have to be filled again.
+        let mut rows: Vec<(f64, f64, bool)> = vec![];
+        let mut row_of: Vec<usize> = vec![];
+        for (s, (y, start)) in self.rows.iter().zip(&self.starts).enumerate() {
+            let breaks = if let Some(Join::Broken(n)) = s.checked_sub(1).and_then(|i| self.joins.get(i)) { *n } else { 1 };
+            for k in 1..breaks {
+                let above = self.rows[s - 1];
+                let y = above + (y - above) * k as f64 / breaks as f64;
+                rows.push((y, *start, changed[s - 1] || changed[s]));
+            }
+            // Empty words in front belong to the empty lines.
+            let is_empty = |w: &Word| w.joint == Joint::Break && w.x1 <= w.x0;
+            let empty = words[s].iter().position(|w| !is_empty(w)).unwrap_or(words[s].len());
+            row_of.extend((0..words[s].len()).map(|w| rows.len() - empty.saturating_sub(w).min(breaks - 1)));
+            rows.push((*y, *start, changed[s]));
+            // They have no letters, so nothing else says where they are.
+            let first = row_of.len() - words[s].len();
+            for (m, row) in moves[s].iter_mut().zip(&row_of[first..]).take(empty) {
+                m.1 = rows[*row].0 - y;
+            }
+        }
+        let count = rows.len();
+        let mut next = 0;
+        for r in 0.. {
+            if next == all.len() {
+                break;
+            }
+            let is_break = |i: usize| all.get(i).is_some_and(|&(s, w)| words[s][w].joint == Joint::Break);
+            // The text begins with an empty line.
+            if r == 0 && is_break(0) {
+                continue;
+            }
+            let own = row_of.partition_point(|at| *at < r)..row_of.partition_point(|at| *at <= r);
+            // Nothing from the lines above got into this one, or out of it.
+            let in_place = r < count && next == own.start;
+            if in_place && !rows[r].2 {
+                next = own.end;
+                continue;
+            }
+            // Only in a paragraph that is edited as a whole, words also move up.
+            let stop = if self.whole || r >= count { all.len() } else { own.end };
+            if next == stop {
+                continue;
+            }
+            let start = rows.get(r).map_or(self.left, |row| row.1);
+            let start = if r == 0 { words[0].first().map_or(start, |w| w.x0) } else { start };
+            // (position, whether the gap in front may be stretched)
+            let mut row: Vec<(f64, bool)> = vec![];
+            let mut end = start;
+            // Where the line could be broken last: number of words and their end.
+            let mut fits = (0, start);
+            for &(s, w) in &all[next..stop] {
+                let word = words[s][w];
+                let joint = if row.is_empty() { Joint::Glued } else { word.joint };
+                if joint == Joint::Break {
+                    break;
+                }
+                let gap = match joint {
+                    Joint::Glued | Joint::Break => 0.0,
+                    Joint::Hyphen(width) => -width,
+                    Joint::Space if w == 0 => self.space,
+                    Joint::Space => word.x0 - words[s][w - 1].x1,
+                };
+                // Wider gaps are tabs or columns.
+                let normal = joint == Joint::Space && gap < 3.0 * self.space.max(0.2 * self.size);
+                let gap = if self.justified && normal { self.space } else { gap };
+                if joint != Joint::Glued {
+                    fits = (row.len(), end);
+                }
+                let x = end + gap;
+                if fits.0 > 0 && x + word.x1 - word.x0 > self.limit + slack {
+                    row.truncate(fits.0);
+                    end = fits.1;
+                    break;
+                }
+                row.push((x, normal));
+                end = x + word.x1 - word.x0;
+            }
+            let from = next;
+            next += row.len();
+            let is_last = next == all.len();
+            let starts_right = (words[all[from].0][all[from].1].x0 - start).abs() < 1e-6;
+            if in_place && next == own.end && starts_right && (is_last || !self.justified) {
+                continue;
+            }
+            let gaps = row.iter().filter(|(_, g)| *g).count();
+            let extra = (self.limit - end) / gaps.max(1) as f64;
+            let is_full = !is_last && !is_break(next);
+            let stretch = if self.justified && is_full && (0.0..0.6 * self.size).contains(&extra) { extra } else { 0.0 };
+            let y = match rows.get(r) {
+                Some(row) => row.0,
+                None => rows[count - 1].0 - (r + 1 - count) as f64 * self.leading,
+            };
+            let mut along = 0.0;
+            for (i, (x, gap)) in row.into_iter().enumerate() {
+                along += if gap { stretch } else { 0.0 };
+                let (s, w) = all[from + i];
+                // Rounded, so that words with the same way to go stay together.
+                let round = |v: f64| (v * 1e6).round() / 1e6;
+                moves[s][w] = (round(x + along - words[s][w].x0), round(y - self.rows[s]));
+                if i > 0 && matches!(words[s][w].joint, Joint::Hyphen(width) if width > 0.0) {
+                    hidden.push(all[from + i - 1]);
+                }
+            }
+        }
+        (moves, hidden)
+    }
+}
+
+fn starts_item(scene: &Scene, line: usize) -> bool {
+    let l = &scene.lines[line];
+    let words = word_ranges(l);
+    words.len() > 1 && is_bullet(&scene.text(line, words[0].clone()))
+}
+
+/// Lines with the same left edge and spacing around `me`, from top to bottom,
+/// and the distance between them.
+fn block(seen: &[Seen], me: usize, size: f64) -> (Vec<usize>, Option<f64>) {
+    let closest = |i: usize, up: f64, aside: f64, fits: &dyn Fn(usize) -> bool| {
+        let a = &seen[i];
+        let shares_column = |b: &Seen| b.left < a.right + aside && b.right > a.left - aside;
+        let near = seen.iter().enumerate().filter(|(k, b)| shares_column(b) && fits(*k));
+        let near = near.map(|(k, b)| (k, (b.y - a.y) * up)).filter(|(_, d)| *d > 0.4 * size);
+        near.min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    // A typed line knows that it belongs to one above, even if something else
+    // got in between. A single letter may be left of an indented line.
+    let aside = 3.0 * size;
+    let origin = |i: usize| closest(i, 1.0, aside, &|k| seen[k].alike);
+    let continues = |k: usize, i: usize| seen[k].breaks > 0 && origin(k).is_some_and(|(above, _)| above == i);
+    // The closest line above (1.0) or below (-1.0) that shares the column.
+    let neighbor = |i: usize, up: f64| -> Option<(usize, f64)> {
+        let a = &seen[i];
+        let (k, d) = if up > 0.0 && a.breaks > 0 {
+            origin(i)
+        } else if up > 0.0 {
+            closest(i, up, 0.0, &|_| true)
+        } else {
+            let typed = closest(i, up, aside, &|k| seen[k].alike && continues(k, i));
+            typed.or_else(|| closest(i, up, 0.0, &|_| true).filter(|(k, _)| seen[*k].breaks == 0))
+        }?;
+        let b = &seen[k];
+        let (upper, lower) = if up > 0.0 { (b, a) } else { (a, b) };
+        // Empty lines that were typed do not make the distance larger.
+        let d = d / lower.breaks.max(1) as f64;
+        // The first line of a paragraph may be indented, or stick out in a list.
+        let indent = (upper.left - lower.left) / size;
+        (b.alike && d < FAR * size.max(b.size) && (-3.0..4.0).contains(&indent)).then_some((k, d))
+    };
+    let (above, below) = (neighbor(me, 1.0), neighbor(me, -1.0));
+    let Some(leading) = [above, below].iter().flatten().map(|(_, d)| *d).reduce(f64::min) else {
+        return (vec![me], None);
+    };
+    let mut out = vec![me];
+    for up in [1.0, -1.0] {
+        let mut at = me;
+        while let Some((k, d)) = neighbor(at, up).filter(|(_, d)| *d < 1.15 * leading) {
+            let (upper, lower) = if up > 0.0 { (k, at) } else { (at, k) };
+            let aligned = seen[lower].breaks > 0 || (seen[upper].left - seen[lower].left).abs() < 0.6 * size;
+            debug_assert!(d > 0.0 && !out.contains(&k));
+            if up > 0.0 {
+                out.insert(0, k);
+                // An indented line is the first one.
+                if !aligned && seen[upper].breaks == 0 {
+                    break;
+                }
+            } else {
+                // Below the first line, everything starts at the same place.
+                if !aligned && out.len() > 1 && seen[upper].breaks == 0 {
+                    break;
+                }
+                out.push(k);
+            }
+            at = k;
+        }
+    }
+    (out, Some(leading))
+}
+
+/// The word each piece of a run belongs to; spaces go with the word before.
+pub fn word_of(words: &[Word], x: f64) -> usize {
+    // A little in front of the word, so that rounding cannot tear it apart.
+    let start = |i: usize| match words[i].joint {
+        Joint::Break => words[i].x0 - 0.01,
+        _ => words[i].x0 - ((words[i].x0 - words[i - 1].x1) / 2.0).min(0.01),
+    };
+    (1..words.len()).rev().find(|i| x >= start(*i)).unwrap_or(0)
+}
+
+/// The size, font and color most of the page's text has.
+pub fn usual_text(scene: &Scene) -> Option<(usize, f64, [f32; 3])> {
+    let mut found: Vec<((usize, i64), usize, [f32; 3])> = vec![];
+    for l in &scene.lines {
+        for u in &l.units {
+            let Place::InRun { run, .. } = u.place else { continue };
+            let run = &scene.runs[l.runs[run]];
+            let key = (run.font, (l.size * 10.0).round() as i64);
+            match found.iter_mut().find(|(k, ..)| *k == key) {
+                Some((_, n, _)) => *n += 1,
+                None => found.push((key, 1, run.color.unwrap_or([0.0; 3]))),
+            }
+        }
+    }
+    let ((font, size), _, color) = found.into_iter().max_by_key(|(_, n, _)| *n)?;
+    Some((font, size as f64 / 10.0, color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flow(rows: &[f64], limit: f64, justified: bool) -> Flow {
+        let lines = (0..rows.len()).collect();
+        let (joins, starts) = (vec![Join::Space; rows.len() - 1], vec![0.0; rows.len()]);
+        let rows = rows.into();
+        let (whole, first) = (false, 0);
+        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0 }
+    }
+
+    /// Change the first line only.
+    fn arrange(flow: Flow, words: &[Vec<Word>]) -> Vec<Vec<(f64, f64)>> {
+        let changed: Vec<bool> = (0..words.len()).map(|i| i == 0).collect();
+        flow.arrange(words, &changed).0
+    }
+
+    /// Words of the given widths with normal gaps.
+    fn words(widths: &[f64]) -> Vec<Word> {
+        let mut x = -3.0;
+        widths.iter().map(|w| (x += 3.0, x, x += w, x)).map(|(_, x0, _, x1)| Word { x0, x1, joint: Joint::Space }).collect()
+    }
+
+    #[test]
+    fn short_lines_stay_as_they_are() {
+        let w = vec![words(&[20.0, 30.0]), words(&[10.0])];
+        assert_eq!(arrange(flow(&[0.0, -12.0], 60.0, false), &w), [vec![(0.0, 0.0); 2], vec![(0.0, 0.0)]]);
+        assert_eq!(arrange(flow(&[0.0], 5.0, false), &[words(&[90.0])]), [vec![(0.0, 0.0)]], "one long word");
+        assert_eq!(arrange(flow(&[0.0], 5.0, false), &[vec![]]), [vec![]]);
+    }
+
+    #[test]
+    fn long_lines_push_words_down_until_they_fit() {
+        let w = vec![words(&[20.0, 30.0, 10.0]), words(&[40.0, 10.0])];
+        let moves = arrange(flow(&[0.0, -12.0], 55.0, false), &w);
+        assert_eq!(moves[0], [(0.0, 0.0), (0.0, 0.0), (-56.0, -12.0)]);
+        // 10 + 3 + 40 fits, the last word starts a line of its own.
+        assert_eq!(moves[1], [(13.0, 0.0), (-43.0, -12.0)]);
+        // Several new lines from one long line.
+        let moves = arrange(flow(&[0.0], 25.0, false), &[words(&[20.0, 20.0, 20.0])]);
+        assert_eq!(moves[0], [(0.0, 0.0), (-23.0, -12.0), (-46.0, -24.0)]);
+    }
+
+    #[test]
+    fn justified_lines_reach_the_edge_except_the_last() {
+        let w = vec![words(&[20.0, 20.0, 20.0]), words(&[10.0])];
+        let moves = arrange(flow(&[0.0, -12.0], 46.0, true), &w);
+        assert_eq!(moves[0], [(0.0, 0.0), (3.0, 0.0), (-46.0, -12.0)]);
+        assert_eq!(moves[1], [(23.0, 0.0)]);
+    }
+
+    #[test]
+    fn list_marks_are_recognized() {
+        assert!(["•", "–", "3.", "12)", "a)", "(b)"].iter().all(|w| is_bullet(w)));
+        assert!(!["A", "I", "Hello.", "2026.", "the", "42"].iter().any(|w| is_bullet(w)));
+    }
+
+    #[test]
+    fn a_whole_paragraph_also_moves_words_up() {
+        let whole = |limit| Flow { whole: true, ..flow(&[0.0, -12.0, -24.0], limit, false) };
+        let w = vec![words(&[20.0]), words(&[20.0, 30.0]), words(&[10.0])];
+        let (moves, _) = whole(55.0).arrange(&w, &[true, false, false]);
+        assert_eq!(moves, [vec![(0.0, 0.0)], vec![(23.0, 12.0), (-23.0, 0.0)], vec![(33.0, 12.0)]]);
+        // Lines above a change stay, even if there is room.
+        let (moves, _) = whole(55.0).arrange(&w, &[false, false, true]);
+        assert_eq!(moves.concat(), [(0.0, 0.0); 4]);
+        // An empty line is filled from below.
+        let w = vec![vec![], words(&[20.0]), vec![]];
+        assert_eq!(whole(55.0).arrange(&w, &[true, false, false]).0[1], [(0.0, 12.0)]);
+    }
+
+    #[test]
+    fn typed_breaks_start_a_new_line() {
+        let broken = |widths: &[f64], at: &[usize]| {
+            let mut w = words(widths);
+            at.iter().for_each(|i| w[*i].joint = Joint::Break);
+            w
+        };
+        // In the middle; the next line is pushed along.
+        let w = vec![broken(&[20.0, 20.0], &[1]), words(&[10.0])];
+        let moves = arrange(flow(&[0.0, -12.0], 60.0, false), &w);
+        assert_eq!(moves, [vec![(0.0, 0.0), (-23.0, -12.0)], vec![(23.0, 0.0)]]);
+        // An empty line in between, and one at the end.
+        let w = [broken(&[20.0, 0.0, 20.0, 0.0], &[1, 2, 3])];
+        let y = |moves: Vec<Vec<Shift>>| moves[0].iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(y(arrange(flow(&[0.0], 90.0, false), &w)), [0.0, -12.0, -24.0, -36.0]);
+        // An empty line before everything.
+        assert_eq!(y(arrange(flow(&[0.0], 90.0, false), &[broken(&[20.0, 20.0], &[0])])), [-12.0, -12.0]);
+        // The line before a break is not stretched.
+        let moves = arrange(flow(&[0.0], 46.0, true), &[broken(&[20.0, 20.0, 20.0], &[2])]);
+        assert_eq!(moves[0], [(0.0, 0.0), (0.0, 0.0), (-46.0, -12.0)]);
+    }
+
+    #[test]
+    fn hyphens_disappear_inside_a_line() {
+        let whole = |limit| Flow { whole: true, ..flow(&[0.0, -12.0], limit, false) };
+        let mut w = vec![words(&[20.0, 14.0]), words(&[20.0, 10.0])];
+        w[1][0].joint = Joint::Hyphen(4.0);
+        // 20 + 3 + 14 - 4 + 20 = 53
+        let (moves, hidden) = whole(54.0).arrange(&w, &[true, false]);
+        assert_eq!((&moves[1][..], &hidden[..]), (&[(33.0, 12.0), (-23.0, 0.0)][..], &[(0, 1)][..]));
+        let (moves, hidden) = whole(50.0).arrange(&w, &[true, false]);
+        assert_eq!((moves.concat(), hidden), (vec![(0.0, 0.0); 4], vec![]));
+        // Without a hyphen the parts are one word and go down together.
+        w[1][0].joint = Joint::Glued;
+        let (moves, _) = whole(50.0).arrange(&w, &[true, false]);
+        assert_eq!((moves[0][1], moves[1][0]), ((-23.0, -12.0), (14.0, 0.0)));
+    }
+
+    #[test]
+    fn typing_changes_only_the_line_it_belongs_to() {
+        let after = |new: &str| {
+            let line = |text: &str, space| Segment { text: text.into(), space, breaks: 0 };
+            let mut s = vec![line("one two", true), line("three di-", false), line("vided", false)];
+            change(&mut s, new);
+            assert_eq!(joined(&s), new);
+            s.into_iter().map(|s| s.text + if s.space { "_" } else { "" }).collect::<Vec<_>>()
+        };
+        assert_eq!(after("one two three di-vided"), ["one two_", "three di-", "vided"]);
+        assert_eq!(after("one two  three di-vided"), ["one two _", "three di-", "vided"]);
+        assert_eq!(after("one two x three di-vided"), ["one two x_", "three di-", "vided"]);
+        assert_eq!(after("one two xthree di-vided"), ["one two_", "xthree di-", "vided"]);
+        assert_eq!(after("one twothree di-vided"), ["one two", "three di-", "vided"]);
+        assert_eq!(after("one two three divided"), ["one two_", "three di", "vided"]);
+        assert_eq!(after("one ed"), ["one ", "", "ed"]);
+        assert_eq!(after("x"), ["x", "", ""]);
+        assert_eq!(after(""), ["", "", ""]);
+    }
+}

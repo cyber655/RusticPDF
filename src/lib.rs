@@ -1,22 +1,33 @@
 //! Core of the PDF editor.
 //!
+//! By the makers of detailed-charts.com: <https://www.detailed-charts.com/>
+//!
 //! * `document`  – the open file: pages, undo history, import, save
 //! * `lexer`     – splits a content stream into operators *with byte ranges*
 //! * `scene`     – interprets a page into editable text lines and pictures
 //! * `edit`      – rewrites only the bytes that belong to an edited element
+//! * `flow`      – line breaks while typing, and the paragraphs they need
+//! * `room`      – moves what is below a growing text down, or to a new page
+//! * `picture`   – reads picture files to put them on a page
 //! * `font`      – decodes and encodes text for the fonts found in a PDF
 //! * `sysfont`   – embeds a matching system font when a PDF font lacks a letter
 //! * `pdfium`    – rendering only; it never edits the user's file
 //! * `print`     – the print dialog of the operating system
+//! * `snap`      – filling the screen by dragging the window to its top (macOS)
 //! * `app`       – the user interface
 
 pub mod app;
 pub mod document;
 pub mod edit;
+pub mod flow;
 pub mod font;
 pub mod geom;
 pub mod lexer;
 pub mod pdfium;
+pub mod picture;
 pub mod print;
+pub mod room;
 pub mod scene;
+#[cfg(target_os = "macos")]
+pub mod snap;
 pub mod sysfont;

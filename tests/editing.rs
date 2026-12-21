@@ -37,7 +37,7 @@ fn diff(pdf: &Pdf, page: usize, a: &Image, b: &Image, ignore: &[Quad]) -> usize 
     assert_eq!(a.size, b.size);
     let to_page = pdf.page_box(pdf.pages()[page]).to_view().invert().unwrap();
     let w = a.size[0] as usize;
-    let pairs = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).enumerate();
+    let pairs = a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0).enumerate();
     pairs
         .filter(|(_, (p, q))| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 24))
         .filter(|(i, _)| {
@@ -226,7 +226,7 @@ fn single_letters_can_be_turned_and_colored() {
     let one = units.start + 2..units.start + 3;
     let sel = Selection::Text { line, units: one.clone() };
     let quad = s.quad(&sel);
-    edit::set_color(&mut pdf, &s, line, &one, [1.0, 0.0, 0.0]).unwrap();
+    edit::set_color(&mut pdf, &s, &sel, [1.0, 0.0, 0.0]).unwrap();
     pdf.commit("color");
     let red = shot(&pdf, 0);
     assert!(diff(&pdf, 0, &before, &red, &[]) > 5);
@@ -312,6 +312,27 @@ fn pages_are_inserted_moved_and_deleted() {
         assert!(pdf.undo().is_some());
     }
     assert!(!pdf.is_dirty() && pdf.pages().len() == 2);
+}
+
+#[test]
+fn an_empty_page_can_be_written_on_and_saved() {
+    let mut pdf = open(FORMS);
+    let first = pdf.pages()[0];
+    let mut dict = pdf.page_dict(first).clone();
+    dict.set("Rotate", 90);
+    pdf.set(first, dict);
+    pdf.commit("turn");
+    let new = pdf.add_page(first);
+    assert_eq!((pdf.pages().len(), pdf.pages()[1]), (3, new));
+    assert_eq!(pdf.page_box(new), pdf.page_box(first));
+    assert!(pdf.commit("add"));
+    let s = scene(&pdf, 1);
+    assert!(s.lines.is_empty() && s.pictures.is_empty());
+    edit::add_text(&mut pdf, &s, &edit::NewText::like(&s, (50.0, 60.0))).unwrap();
+    pdf.commit("write");
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!((saved.pages().len(), lines(&scene(&saved, 1))), (3, vec![edit::PLACEHOLDER.to_string()]));
+    assert_ne!(lines(&scene(&saved, 0)), lines(&scene(&saved, 1)), "the first page is not affected");
 }
 
 #[test]
@@ -415,6 +436,66 @@ fn shared_form_changes_only_on_the_edited_page() {
     assert_eq!(diff(&saved, 1, &second, &shot(&saved, 1), &[]), 0);
 }
 
+/// Retype the first paragraph of a page so that it gets longer.
+fn lengthen(pdf: &mut Pdf, page: usize, added: &str) -> edit::Typed {
+    use pdf_editor::{flow::{Flow, paragraph}, room::Room};
+    let s = scene(pdf, page);
+    let flow = Flow::whole(&s, &paragraph(&s, 0));
+    let mut segments = flow.segments(&s);
+    segments.last_mut().unwrap().text.push_str(added);
+    let after = pdf.continuation(s.page).map(|(p, gap)| (std::rc::Rc::new(Scene::build(pdf, p, &ENGINE.std_widths)), gap));
+    let room = Room::new(pdf, &s, &flow.lines, &[], after.as_slice()).unwrap();
+    edit::retype(pdf, &s, &flow, &segments, &edit::Format::default(), Some(&room)).unwrap()
+}
+
+const PARAGRAPH: &str = "BT /F 10 Tf 12 TL 20 260 Td (Some text that was wrapped at the edge of a column) Tj T* \
+    (that is not very wide, so it has two lines) Tj ET\n";
+const MORE: &str = " and now it gets longer, so that it needs more lines than before";
+
+#[test]
+fn forms_move_as_a_whole_and_text_leaves_its_form() {
+    // A logo below the text moves with everything in it.
+    let logo = "0 0 1 rg 20 20 60 40 re f BT /F 10 Tf 25 35 Td (Logo) Tj ET";
+    let page = format!("{PARAGRAPH}q 1 0 0 1 0 160 cm /Logo Do Q");
+    let mut pdf = open(&build(helvetica(), Some(logo), &[&page]));
+    let before = shot(&pdf, 0);
+    let typed = lengthen(&mut pdf, 0, MORE);
+    let s = scene(&pdf, 0);
+    let down = 180.0 - s.drawings[0].area.y0 - 0.25;
+    assert!(typed.cuts.is_empty() && down > 5.0, "{down}");
+    assert_eq!(s.center(&find(&s, "Logo")).1.round(), (198.0 - down).round());
+    // Blue where the logo is now, and not where it was.
+    let after = shot(&pdf, 0);
+    let blue = |i: &Image, y: f64| {
+        let at = (((300.0 - y) * SCALE) as usize * i.size[0] as usize + (70.0 * SCALE) as usize) * 4;
+        i.rgba[at..at + 3] == [0, 0, 255]
+    };
+    assert!(blue(&before, 218.0) && !blue(&before, 180.0 - down + 2.0));
+    assert!(!blue(&after, 218.0) && blue(&after, 180.0 - down + 2.0));
+
+    // The whole page in one form: its text goes to the next page, twice.
+    let below: String = (0..9).map(|i| format!("BT /F 10 Tf 20 {} Td (Line {i}) Tj ET\n", 225 - 24 * i)).collect();
+    let mut pdf = open(&build(helvetica(), Some(&(PARAGRAPH.to_string() + &below)), &["/Logo Do", ""]));
+    let count = |pdf: &Pdf, page: usize| lines(&scene(pdf, page)).len();
+    // The text of the first two pages, without spaces.
+    let all = |pdf: &Pdf| [0, 1].map(|p| lines(&scene(pdf, p)).concat()).concat().replace(' ', "");
+    let with = |added: &str| all(&pdf).replace("twolines", &("twolines".to_string() + &added.replace(' ', "")));
+    let (once, twice) = (with(MORE), with(&MORE.repeat(3)));
+    let typed = lengthen(&mut pdf, 0, MORE);
+    pdf.commit("type");
+    assert_eq!((typed.cuts.len(), typed.new_pages, pdf.pages().len()), (1, 1, 3));
+    let moved = count(&pdf, 1);
+    assert!(moved > 0);
+    assert_eq!(all(&pdf), once);
+    let typed = lengthen(&mut pdf, 0, &MORE.repeat(2));
+    pdf.commit("type");
+    assert_eq!((typed.new_pages, pdf.pages().len()), (0, 3));
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!(all(&saved), twice);
+    assert!(count(&saved, 1) > moved);
+    assert!(diff(&saved, 1, &shot(&saved, 1), &blank(&shot(&saved, 1)), &[]) > 100, "visible on the new page");
+}
+
 #[test]
 fn clipped_content_is_not_selectable_but_edited_text_leaves_its_clip() {
     let cell = "q 20 90 60 30 re W n BT /F 20 Tf 22 100 Td (Cell) Tj ET Q \
@@ -456,7 +537,7 @@ fn word_gaps_without_space_characters_are_spaces() {
     replace(&mut pdf, 0, "Two words!", "Two good words!");
     assert_eq!(lines(&scene(&pdf, 0)), ["Two good words!"]);
     // Kerning of untouched letters is still there.
-    let content = String::from_utf8(pdf.page_content(pdf.pages()[0])).unwrap();
+    let content = String::from_utf8(pdf.page_content(pdf.pages()[0]).0).unwrap();
     assert!(content.contains("<54>80 <776F>") && content.contains(">10 <6F726473>"), "{content}");
 }
 
@@ -508,4 +589,209 @@ fn carets_match_the_new_layout() {
             c += u.text.chars().count();
         }
     }
+}
+
+#[test]
+fn a_shortened_history_still_knows_about_unsaved_changes() {
+    let mut pdf = open(FORMS);
+    let first = pdf.pages()[0];
+    for i in 0..203 {
+        pdf.move_pages(&HashSet::from([first]), if i % 2 == 0 { 2 } else { 0 });
+        assert!(pdf.commit("move"));
+    }
+    assert_eq!((pdf.history().count(), pdf.history_position(), pdf.saved_position()), (200, 200, None));
+    while pdf.undo().is_some() {}
+    // Three changes are still in the document.
+    assert_eq!(pdf.pages()[1], first);
+    assert!(pdf.is_dirty() && pdf.history_is_cut());
+    pdf.mark_saved();
+    assert_eq!((pdf.saved_position(), pdf.is_dirty()), (Some(0), false));
+    assert!(pdf.redo().is_some() && pdf.is_dirty());
+}
+
+/// Compression from the time before Flate, which came with PDF 1.2.
+mod old {
+    pub fn lzw(data: &[u8]) -> Vec<u8> {
+        let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
+        let mut put = |code: usize, width: u32| {
+            acc = acc << width | code as u32;
+            bits += width;
+            while bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+                acc &= (1 << bits) - 1;
+            }
+        };
+        let mut table = std::collections::HashMap::<Vec<u8>, usize>::new();
+        let code = |t: &std::collections::HashMap<Vec<u8>, usize>, s: &[u8]| match s {
+            [b] => *b as usize,
+            _ => t[s],
+        };
+        // The reader is one entry behind, and PDF wants the width to grow one
+        // code early.
+        let width = |next: usize| if next < 512 { 9 } else if next < 1024 { 10 } else if next < 2048 { 11 } else { 12 };
+        let (mut next, mut s) = (258, vec![]);
+        put(256, 9);
+        for &b in data {
+            let mut longer = s.clone();
+            longer.push(b);
+            if longer.len() == 1 || table.contains_key(&longer) {
+                s = longer;
+                continue;
+            }
+            put(code(&table, &s), width(next));
+            table.insert(longer, next);
+            next += 1;
+            if next == 4094 {
+                put(256, 12);
+                table.clear();
+                next = 258;
+            }
+            s = vec![b];
+        }
+        put(code(&table, &s), width(next));
+        put(257, width(next + 1));
+        put(0, 7);
+        out
+    }
+
+    pub fn ascii85(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![];
+        for c in data.chunks(4) {
+            let mut four = [0; 4];
+            four[..c.len()].copy_from_slice(c);
+            let mut n = u32::from_be_bytes(four);
+            let mut five = [0; 5];
+            for d in five.iter_mut().rev() {
+                *d = (n % 85) as u8 + b'!';
+                n /= 85;
+            }
+            if c == [0; 4] { out.push(b'z') } else { out.extend(&five[..c.len() + 1]) }
+            if out.len() % 70 < 5 {
+                out.push(b'\r');
+            }
+        }
+        out.extend(b"~>");
+        out
+    }
+
+    pub fn hex(data: &[u8]) -> Vec<u8> {
+        data.iter().flat_map(|b| format!("{b:02x}").into_bytes()).chain(*b">").collect()
+    }
+
+    pub fn run_length(data: &[u8]) -> Vec<u8> {
+        let mut out: Vec<u8> = data.chunks(128).flat_map(|c| [&[c.len() as u8 - 1], c].concat()).collect();
+        out.push(128);
+        out
+    }
+
+    /// A file as programs wrote it in the nineties: lines ending in CR, fonts
+    /// without widths, things inherited from the page tree, inline pictures.
+    pub fn file(version: &str, filter: &str, pack: fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let filler: String = (0..400).map(|i| format!("0.{} g 40 {} 3 1 re f\r", i % 10, 20 + i % 97)).collect();
+        let first = format!(
+            "{filler}0 g BT /F1 18 Tf 72 700 Td 20 TL (Old report from 1994) Tj (Second line here) ' 1 0 (Third line here) \" ET\r\
+             BT /F2 14 Tf 72 600 Td [(Ti) 20 (mes text)] TJ ET\r\
+             q 60 0 0 60 300 500 cm BI /W 2 /H 2 /BPC 8 /CS /RGB /F /AHx ID ff000000ff000000ffffff00> EI Q\r"
+        );
+        let picture: Vec<u8> = (0..32 * 32).map(|i| (i % 32 * 8) as u8).collect();
+        let stream = |dict: &str, data: &[u8]| {
+            let d = pack(data);
+            [format!("<<{dict} /Filter {filter} /Length {}>>\rstream\r\n", d.len()).as_bytes(), &d, b"\rendstream"].concat()
+        };
+        let objects: Vec<Vec<u8>> = vec![
+            b"<</Type /Catalog /Pages 2 0 R>>".into(),
+            b"<</Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources 4 0 R>>".into(),
+            b"<</Type /Page /Parent 2 0 R /Contents [5 0 R 6 0 R]>>".into(),
+            b"<</ProcSet [/PDF /Text /ImageC] /Font <</F1 7 0 R /F2 8 0 R>> /XObject <</Im1 9 0 R>>>>".into(),
+            stream("", first.as_bytes()),
+            stream("", b"q 100 0 0 100 100 300 cm /Im1 Do Q\r"),
+            b"<</Type /Font /Subtype /Type1 /Name /F1 /BaseFont /Helvetica>>".into(),
+            b"<</Type /Font /Subtype /Type1 /Name /F2 /BaseFont /Times-Roman /Encoding /MacRomanEncoding>>".into(),
+            stream("/Type /XObject /Subtype /Image /Name /Im1 /Width 32 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceGray", &picture),
+        ];
+        let mut out = format!("%PDF-{version}\r").into_bytes();
+        let mut table = format!("xref\r0 {}\r0000000000 65535 f\r\n", objects.len() + 1);
+        for (i, o) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n\r\n", out.len());
+            out.extend(format!("{} 0 obj\r", i + 1).bytes());
+            out.extend(o);
+            out.extend(b"\rendobj\r");
+        }
+        let at = out.len();
+        out.extend(table.bytes());
+        out.extend(format!("trailer\r<</Size {} /Root 1 0 R>>\rstartxref\r{at}\r%%EOF\r", objects.len() + 1).bytes());
+        out
+    }
+}
+
+#[test]
+fn old_versions_can_be_edited() {
+    type Pack = fn(&[u8]) -> Vec<u8>;
+    let packs: [(&str, Pack); 6] = [
+        ("[]", |d| d.to_vec()),
+        ("/LZWDecode", old::lzw),
+        ("/ASCII85Decode", old::ascii85),
+        ("/ASCIIHexDecode", old::hex),
+        ("/RunLengthDecode", old::run_length),
+        ("[/ASCII85Decode /LZWDecode]", |d| old::ascii85(&old::lzw(d))),
+    ];
+    for version in ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "2.0"] {
+        for (filter, pack) in packs {
+            let what = format!("PDF {version} with {filter}");
+            let bytes = old::file(version, filter, pack);
+            let mut pdf = open(&bytes);
+            let s = scene(&pdf, 0);
+            let texts = ["Old report from 1994", "Second line here", "Third line here", "Times text"];
+            assert_eq!(lines(&s), texts, "{what}");
+            assert_eq!(s.pictures.len(), 2, "{what}");
+            // Opening and saving alone changes nothing.
+            let before = render(bytes, 0, (612.0, 792.0));
+            assert_eq!(diff(&pdf, 0, &before, &shot(&pdf, 0), &[]), 0, "{what}");
+            for (old, new) in [("1994", "2026"), ("Second", "Another"), ("Third", "Last"), ("Times", "Newer")] {
+                replace(&mut pdf, 0, old, new);
+            }
+            let saved = open(&pdf.to_bytes().unwrap());
+            let after = scene(&saved, 0);
+            let texts = ["Old report from 2026", "Another line here", "Last line here", "Newer text"];
+            assert_eq!(lines(&after), texts, "{what}");
+            let quads = |s: &Scene| -> Vec<Quad> {
+                (0..s.lines.len()).map(|line| s.quad(&Selection::Text { line, units: 0..s.lines[line].units.len() })).collect()
+            };
+            let changed = [quads(&s), quads(&after)].concat();
+            assert_eq!(diff(&pdf, 0, &before, &shot(&saved, 0), &changed), 0, "{what}");
+        }
+    }
+}
+
+#[test]
+fn filters_behind_references_are_read() {
+    let mut pdf = open(&old::file("1.2", "/ASCII85Decode", old::ascii85));
+    for id in [(5, 0), (6, 0)] {
+        let mut s = pdf.doc.get_object(id).unwrap().as_stream().unwrap().clone();
+        let name = pdf.add(lopdf::Object::Name(b"ASCII85Decode".to_vec()));
+        s.dict.set("Filter", vec![name.into()]);
+        pdf.set(id, s);
+    }
+    assert_eq!(lines(&scene(&pdf, 0)).len(), 4);
+}
+
+/// Editing writes the page anew. A part that cannot be read must not vanish.
+#[test]
+fn damaged_parts_of_a_page_do_not_get_lost() {
+    let mut pdf = open(&old::file("1.2", "/LZWDecode", old::lzw));
+    let mut s = pdf.doc.get_object((5, 0)).unwrap().as_stream().unwrap().clone();
+    let middle = s.content.len() - 30;
+    s.content[middle] ^= 0xff;
+    s.content[middle + 1] ^= 0xff;
+    pdf.set((5, 0), s);
+    pdf.commit("damage");
+    let s = scene(&pdf, 0);
+    assert!(!s.complete && s.lines.is_empty() && s.pictures.len() == 1);
+    let before = pdf.to_bytes().unwrap();
+    let turn = Affine::rotate_deg(30.0);
+    assert!(edit::transform(&mut pdf, &s, &Selection::Picture(0), &turn).is_err());
+    assert!(edit::delete(&mut pdf, &s, &Selection::Picture(0)).is_err());
+    pdf.rollback();
+    assert_eq!(pdf.to_bytes().unwrap(), before);
 }

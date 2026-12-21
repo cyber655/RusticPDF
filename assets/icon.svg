@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<!-- The app icon. icon.png, icon.icns and icon.ico are made from this file; their smallest sizes leave out the two lines. -->
+<rect x="100" y="100" width="824" height="824" rx="185" fill="#0E0E10"/>
+<path d="M344 206H530V338A64 64 0 0 0 594 402H738V452A190 190 0 0 1 548 642H476V774A44 44 0 0 1 432 818H344A44 44 0 0 1 300 774V250A44 44 0 0 1 344 206Z" fill="#fff"/>
+<path d="M570 206L738 362H614A44 44 0 0 1 570 318Z" fill="#fff"/>
+<rect x="364" y="452" width="290" height="40" rx="20" fill="#0E0E10"/>
+<rect x="364" y="536" width="202" height="40" rx="20" fill="#0E0E10"/>
+</svg>

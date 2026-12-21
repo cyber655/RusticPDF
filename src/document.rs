@@ -17,6 +17,9 @@ pub trait Resolve {
     fn look<'a>(&'a self, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object>;
     fn dict<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary>;
     fn stream_data(&self, o: &Object) -> Option<Vec<u8>>;
+    /// A filter or its parameters with everything in place.
+    fn without_references(&self, o: &Object) -> Object;
+    fn flat(&self, o: &Object) -> Object;
 }
 
 impl Resolve for Document {
@@ -36,12 +39,40 @@ impl Resolve for Document {
         }
     }
 
+    /// `None` if it is no stream or cannot be unpacked.
     fn stream_data(&self, o: &Object) -> Option<Vec<u8>> {
         let Object::Stream(s) = self.deref(o) else { return None };
-        if s.dict.has(b"Filter") {
-            s.decompressed_content_with_limit(MAX_STREAM).ok()
-        } else {
-            Some(s.content.clone())
+        match self.look(&s.dict, b"Filter") {
+            None => return Some(s.content.clone()),
+            Some(Object::Array(a)) if a.is_empty() => return Some(s.content.clone()),
+            _ => {}
+        }
+        // The unpacker does not follow references.
+        let mut dict = Dictionary::new();
+        for key in [&b"Filter"[..], b"DecodeParms"] {
+            if let Some(o) = self.look(&s.dict, key) {
+                dict.set(key, self.without_references(o));
+            }
+        }
+        let data = Stream::new(dict, s.content.clone()).decompressed_content_with_limit(MAX_STREAM).ok()?;
+        // Damaged data comes back as nothing at all, without an error.
+        let lost = data.is_empty() && s.content.len() > 32;
+        (!lost).then_some(data)
+    }
+
+    fn without_references(&self, o: &Object) -> Object {
+        match self.deref(o) {
+            Object::Array(a) => a.iter().map(|o| self.deref(o)).map(|o| self.flat(o)).collect::<Vec<_>>().into(),
+            o => self.flat(o),
+        }
+    }
+
+    fn flat(&self, o: &Object) -> Object {
+        match o {
+            Object::Dictionary(d) => {
+                Object::Dictionary(d.iter().map(|(k, v)| (k.clone(), self.deref(v).clone())).collect())
+            }
+            o => o.clone(),
         }
     }
 }
@@ -94,11 +125,24 @@ impl PageBox {
 }
 
 #[derive(Default)]
-struct Change {
-    label: String,
+pub struct Change {
+    pub label: String,
+    /// What was changed, in a few words.
+    pub about: String,
+    /// Index of the page at that time, if it was a change to a single page.
+    pub page: Option<usize>,
+    /// When it was finished.
+    pub time: Option<std::time::SystemTime>,
     objects: HashMap<ObjectId, Option<Object>>,
     pages: Option<Vec<ObjectId>>,
     touched: HashSet<ObjectId>,
+}
+
+impl Change {
+    /// The page whose content was changed, if it was just one.
+    pub fn touched_page(&self) -> Option<ObjectId> {
+        self.touched.iter().next().copied().filter(|_| self.touched.len() == 1 && self.pages.is_none())
+    }
 }
 
 pub struct Pdf {
@@ -112,6 +156,8 @@ pub struct Pdf {
     undo: Vec<(u64, Change)>,
     redo: Vec<(u64, Change)>,
     next_revision: u64,
+    /// The state before the oldest change that can still be undone.
+    base_revision: u64,
     saved_revision: u64,
     pub fonts: SystemFonts,
     embedded: HashMap<fontdb::ID, [ObjectId; 6]>,
@@ -120,6 +166,8 @@ pub struct Pdf {
 }
 
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+/// Our own entry in pages that were made for text from the page before.
+const CONTINUES: &[u8] = b"PdfEditor_Continues";
 const MAX_UNDO: usize = 200;
 
 impl Pdf {
@@ -177,6 +225,7 @@ impl Pdf {
             undo: vec![],
             redo: vec![],
             next_revision: 1,
+            base_revision: 0,
             saved_revision: 0,
             fonts: SystemFonts::default(),
             embedded: HashMap::new(),
@@ -210,7 +259,7 @@ impl Pdf {
             } else {
                 let mut page = node;
                 page.set("Type", "Page");
-                for (k, v) in inherited.iter() {
+                for (k, v) in &inherited {
                     page.set(k.clone(), v.clone());
                 }
                 // A page listed twice must become two pages.
@@ -265,13 +314,16 @@ impl Pdf {
         }
     }
 
-    /// Content streams of a page, joined the way viewers read them.
-    pub fn page_content(&self, id: ObjectId) -> Vec<u8> {
-        let mut out = vec![];
+    /// Content streams of a page, joined the way viewers read them, and
+    /// whether that is all: damaged parts are left out.
+    pub fn page_content(&self, id: ObjectId) -> (Vec<u8>, bool) {
+        let (mut out, mut complete) = (vec![], true);
         let mut add = |o: &Object| {
             if let Some(d) = self.doc.stream_data(o) {
                 out.extend_from_slice(&d);
                 out.push(b'\n');
+            } else if matches!(self.doc.deref(o), Object::Stream(_)) {
+                complete = false;
             }
         };
         match self.doc.look(self.page_dict(id), b"Contents") {
@@ -279,7 +331,7 @@ impl Pdf {
             Some(o) => add(o),
             None => {}
         }
-        out
+        (out, complete)
     }
 
     // ---- journal ---------------------------------------------------------
@@ -307,7 +359,7 @@ impl Pdf {
 
     /// Swap the document state with the one stored in `change`.
     fn swap(&mut self, change: &mut Change) {
-        for (id, slot) in change.objects.iter_mut() {
+        for (id, slot) in &mut change.objects {
             let now = match slot.take() {
                 Some(o) => self.doc.objects.insert(*id, o),
                 None => self.doc.objects.remove(id),
@@ -331,18 +383,26 @@ impl Pdf {
 
     /// Finish an edit as one undo step. Returns false if nothing changed.
     pub fn commit(&mut self, label: &str) -> bool {
+        self.commit_about(label, String::new())
+    }
+
+    /// Like `commit`, with a description for the list of changes.
+    pub fn commit_about(&mut self, label: &str, about: String) -> bool {
         if self.pending.objects.is_empty() && self.pending.pages.is_none() {
             self.pending = Change::default();
             return false;
         }
         let mut change = std::mem::take(&mut self.pending);
         change.label = label.into();
+        change.about = about;
+        change.time = Some(std::time::SystemTime::now());
+        change.page = change.touched_page().and_then(|p| self.pages.iter().position(|q| *q == p));
         self.undo.push((self.next_revision, change));
         self.next_revision += 1;
         self.pending_max_id = self.doc.max_id;
         self.redo.clear();
         if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
+            self.base_revision = self.undo.remove(0).0;
         }
         true
     }
@@ -374,7 +434,28 @@ impl Pdf {
     }
 
     fn revision(&self) -> u64 {
-        self.undo.last().map_or(0, |(r, _)| *r)
+        self.undo.last().map_or(self.base_revision, |(r, _)| *r)
+    }
+
+    /// All changes, oldest first, including those that are undone at the moment.
+    pub fn history(&self) -> impl Iterator<Item = &Change> {
+        self.undo.iter().chain(self.redo.iter().rev()).map(|(_, c)| c)
+    }
+
+    /// How many changes of the history are in effect.
+    pub fn history_position(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// The position of the history that is on disk, if it is still reachable.
+    pub fn saved_position(&self) -> Option<usize> {
+        let changes = self.undo.iter().chain(self.redo.iter().rev()).map(|(r, _)| *r);
+        std::iter::once(self.base_revision).chain(changes).position(|r| r == self.saved_revision)
+    }
+
+    /// Whether the oldest changes have been dropped.
+    pub fn history_is_cut(&self) -> bool {
+        self.base_revision != 0
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -407,6 +488,41 @@ impl Pdf {
         if new != self.pages {
             self.set_pages(new);
         }
+    }
+
+    /// Insert an empty page after another one, with the same size and rotation.
+    pub fn add_page(&mut self, after: ObjectId) -> ObjectId {
+        let mut page = dictionary! { "Type" => "Page", "Resources" => Dictionary::new() };
+        for key in [&b"MediaBox"[..], b"CropBox", b"Rotate", b"UserUnit"] {
+            if let Ok(v) = self.page_dict(after).get(key) {
+                page.set(key, v.clone());
+            }
+        }
+        let id = self.add(page);
+        self.page_nodes.insert(id);
+        self.touch(id);
+        let mut pages = self.pages.clone();
+        let at = pages.iter().position(|p| *p == after).map_or(pages.len(), |i| i + 1);
+        pages.insert(at, id);
+        self.set_pages(pages);
+        id
+    }
+
+    /// The next page, if it was made for text that did not fit on this one, and
+    /// the space there was between the two parts of the text.
+    pub fn continuation(&self, page: ObjectId) -> Option<(ObjectId, f64)> {
+        let at = self.pages.iter().position(|p| *p == page)?;
+        let next = *self.pages.get(at + 1)?;
+        let Object::Array(a) = self.doc.look(self.page_dict(next), CONTINUES)? else { return None };
+        let [from, gap] = &a[..] else { return None };
+        (from.as_reference().ok()? == page).then_some((next, num_of(Some(gap))?))
+    }
+
+    /// Remember that `page` takes the text that does not fit on `from`.
+    pub fn set_continuation(&mut self, from: ObjectId, page: ObjectId, gap: f64) {
+        let mut dict = self.page_dict(page).clone();
+        dict.set(CONTINUES, vec![from.into(), Object::Real(gap)]);
+        self.set(page, dict);
     }
 
     /// Insert all pages of another document. Returns the new page ids.
@@ -455,7 +571,7 @@ impl Pdf {
         if all.is_empty() {
             return;
         }
-        for (k, v) in theirs.iter() {
+        for (k, v) in &theirs {
             // Signature flags and XFA describe the other file as a whole.
             if !form.has(k) && k != b"SigFlags" && k != b"XFA" {
                 form.set(k.clone(), v.clone());
@@ -706,7 +822,7 @@ impl<'a> Copier<'a> {
             &[]
         };
         let mut out = Dictionary::new();
-        for (k, v) in d.iter() {
+        for (k, v) in d {
             if !skip.contains(&&k[..]) {
                 out.set(k.clone(), self.map_object(v));
             }

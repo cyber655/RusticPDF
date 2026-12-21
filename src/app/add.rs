@@ -1,0 +1,138 @@
+//! The "Add" menu: new text and pictures.
+
+use super::{ACCENT, App, Selected};
+use crate::edit::{self, NewText};
+use crate::picture::{ENDINGS, NewPicture};
+use crate::scene::{Scene, Selection};
+use anyhow::Context as _;
+use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, Ui, vec2};
+use lopdf::ObjectId;
+use std::path::Path;
+
+/// PDF points per pixel, the usual size of pictures on screen.
+const POINTS_PER_PIXEL: f64 = 0.75;
+/// The largest part of a page that a new picture covers.
+const MAX_PART: f64 = 0.6;
+
+impl App {
+    pub(super) fn add_button(&mut self, ui: &mut Ui) {
+        let button = ui.button("Add").on_hover_text("Add text or a picture to the page");
+        egui::Popup::menu(&button).show(|ui| {
+            if ui.button("Text").clicked() {
+                self.finish_edits();
+                self.selected = None;
+                self.placing_text = true;
+                self.notify("Click where the text should start. Esc cancels.");
+            }
+            if ui.button("Picture…").clicked() {
+                let dialog = rfd::FileDialog::new().add_filter("Pictures", &ENDINGS);
+                if let Some(path) = dialog.pick_file() {
+                    self.add_picture(&path);
+                }
+            }
+        });
+    }
+
+    /// Put a picture file into the middle of what is visible of the page.
+    pub fn add_picture(&mut self, path: &Path) {
+        self.finish_edits();
+        self.placing_text = false;
+        if let Err(e) = self.try_add_picture(path) {
+            if let Some(open) = &mut self.open {
+                open.pdf.rollback();
+            }
+            self.error(e);
+        }
+    }
+
+    fn try_add_picture(&mut self, path: &Path) -> anyhow::Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(NewPicture::read);
+        let picture = read.with_context(|| format!("Could not add “{name}”"))?;
+        let pages = self.open.as_ref().map_or(&[][..], |o| o.pdf.pages());
+        let Some(page) = pages.get(self.current_index()).copied() else { return Ok(()) };
+        let Some(scene) = self.scene(page) else { return Ok(()) };
+
+        let (width, height) = scene.page_box.size();
+        let natural = [picture.width, picture.height].map(|v| v.max(1) as f64 * POINTS_PER_PIXEL);
+        let k = (width * MAX_PART / natural[0]).min(height * MAX_PART / natural[1]).min(1.0);
+        let size = (natural[0] * k, natural[1] * k);
+        let middle = self.page_rect(page).map(|r| {
+            let seen = r.intersect(self.page_area()).center() - r.min;
+            ((seen.x / self.canvas.zoom) as f64, (seen.y / self.canvas.zoom) as f64)
+        });
+        let middle = middle.unwrap_or((width / 2.0, height / 2.0));
+        let at = (
+            (middle.0 - size.0 / 2.0).clamp(0.0, width - size.0),
+            (middle.1 - size.1 / 2.0).clamp(0.0, height - size.1),
+        );
+        let Some(open) = &mut self.open else { return Ok(()) };
+        edit::add_picture(&mut open.pdf, &scene, picture, at, size)?;
+        open.pdf.commit_about("Add picture", name);
+        let count = self.scene(page).map_or(0, |s| s.pictures.len());
+        self.selected = count.checked_sub(1).map(|i| Selected { page, sel: Selection::Picture(i) });
+        Ok(())
+    }
+
+    /// The next click on a page decides where new text goes.
+    pub(super) fn place_text(&mut self, ui: &Ui, bg: &egui::Response, on_page: Option<(ObjectId, Rect)>) {
+        let pointer = bg.hover_pos().or(bg.interact_pointer_pos());
+        let (Some(pos), Some((page, rect))) = (pointer, on_page) else { return };
+        let Some(scene) = self.scene(page) else { return };
+        let zoom = self.canvas.zoom;
+        let text = new_text(&scene, rect, zoom, pos);
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        let half = vec2(0.0, text.size as f32 * zoom * 0.55);
+        ui.painter().line_segment([pos - half, pos + half], Stroke::new(2.0, ACCENT));
+        if ui.input(|i| i.pointer.primary_pressed()) && bg.is_pointer_button_down_on() {
+            self.placing_text = false;
+            self.message = None;
+            self.type_new_text(page, text);
+        }
+    }
+
+    /// Start new text at a screen position on a page.
+    pub(super) fn type_new_text_at(&mut self, pos: Pos2, (page, rect): (ObjectId, Rect)) {
+        if let Some(scene) = self.scene(page) {
+            self.type_new_text(page, new_text(&scene, rect, self.canvas.zoom, pos));
+        }
+    }
+
+    /// Put the text on the page and start typing in it. It only stays if
+    /// something is typed.
+    fn type_new_text(&mut self, page: ObjectId, mut text: NewText) {
+        let Some(before) = self.scene(page) else { return };
+        let start = text.at.1;
+        // Right next to other text it would become a part of that line.
+        for nudge in [0.0, 0.35, -0.35, 0.7, -0.7] {
+            text.at.1 = start + nudge * text.size;
+            let Some(open) = &mut self.open else { return };
+            open.pdf.rollback();
+            if let Err(e) = edit::add_text(&mut open.pdf, &before, &text) {
+                open.pdf.rollback();
+                self.error(e);
+                return;
+            }
+            let Some(scene) = self.scene(page) else { return };
+            let run = scene.runs.len() - 1;
+            let Some(line) = scene.lines.iter().position(|l| l.runs == [run]) else { continue };
+            let units = 0..scene.lines[line].units.len();
+            self.selected = Some(Selected { page, sel: Selection::Text { line, units } });
+            self.start_typing(None, Some((before, text)));
+            return;
+        }
+        if let Some(open) = &mut self.open {
+            open.pdf.rollback();
+        }
+        self.notify("There is no room for new text here");
+    }
+}
+
+/// Text for a screen position on a page that is drawn at `rect`.
+fn new_text(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> NewText {
+    let at = (pos - rect.min) / zoom;
+    let mut text = NewText::like(scene, (at.x as f64, at.y as f64));
+    // The position is at the middle of the letters.
+    text.at.1 += 0.35 * text.size;
+    text
+}

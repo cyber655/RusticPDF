@@ -1,12 +1,16 @@
 //! User interface.
 
+mod add;
 mod adjust;
 mod canvas;
+mod clipboard;
+mod history;
 mod panel;
 mod platform;
 mod settings;
 mod sidebar;
 mod textures;
+mod website;
 
 use crate::document::Pdf;
 use crate::edit;
@@ -28,6 +32,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(37, 120, 235);
 pub struct OpenFile {
     pub pdf: Pdf,
     pub path: PathBuf,
+    opened: std::time::SystemTime,
 }
 
 impl OpenFile {
@@ -65,6 +70,8 @@ pub struct App {
     pub selected: Option<Selected>,
     adjust: Option<Adjust>,
     editor: Option<TextEditor>,
+    /// The next click on a page puts new text there.
+    placing_text: bool,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -75,10 +82,14 @@ pub struct App {
     settings: Settings,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
+    /// It got the keys pressed in this frame, even if that has just ended it.
+    number_has_keys: bool,
     /// The number field that shows its Enter button.
     enter_shown: Option<egui::Id>,
     /// Shows the print dialog for a finished PDF with a title. Tests replace it.
     pub print_dialog: fn(&[u8], &str) -> anyhow::Result<()>,
+    /// Whether there is text to paste. Tests replace it.
+    pub clipboard_has_text: fn() -> bool,
 }
 
 const fn cmd(key: Key) -> KeyboardShortcut {
@@ -115,7 +126,8 @@ impl App {
             selected: None,
             adjust: None,
             editor: None,
-            granularity: Granularity::Line,
+            placing_text: false,
+            granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),
             message: None,
@@ -124,8 +136,10 @@ impl App {
             title: String::new(),
             settings,
             typing: None,
+            number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,
+            clipboard_has_text: platform::clipboard_has_text,
         }
     }
 
@@ -170,10 +184,11 @@ impl App {
                 self.textures.clear();
                 self.scenes.clear();
                 (self.selected, self.adjust, self.editor) = (None, None, None);
+                self.placing_text = false;
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
-                self.open = Some(OpenFile { pdf, path: path.to_path_buf() });
+                self.open = Some(OpenFile { pdf, path: path.to_path_buf(), opened: std::time::SystemTime::now() });
             }
             Err(e) => self.error(e),
         }
@@ -285,6 +300,10 @@ impl App {
     }
 
     pub fn delete_selected(&mut self) {
+        if self.editor.is_some() {
+            // Undo brings back what was typed. New text just never existed.
+            self.finish_text_editor(!self.is_new_text());
+        }
         self.finish_adjust();
         let Some(s) = self.selected.take() else { return };
         let Some(scene) = self.scene(s.page) else { return };
@@ -292,7 +311,7 @@ impl App {
         match edit::delete(&mut open.pdf, &scene, &s.sel) {
             Ok(()) => {
                 let what = if matches!(s.sel, Selection::Picture(_)) { "Delete picture" } else { "Delete text" };
-                open.pdf.commit(what);
+                open.pdf.commit_about(what, history::subject(&scene, &s.sel));
             }
             Err(e) => {
                 open.pdf.rollback();
@@ -323,14 +342,14 @@ impl App {
         if added.is_empty() {
             return;
         }
-        open.pdf.commit("Insert pages");
+        let n = added.len();
+        let pages = if n == 1 { "1 page".into() } else { format!("{n} pages") };
+        open.pdf.commit_about("Insert pages", format!("{pages} from {}", names.join(", ")));
         self.selected = None;
         self.canvas.go_to = Some(added[0]);
-        let n = added.len();
         self.sidebar.select(added);
         // Do not hide the error of a file that failed next to one that worked.
         if self.message.as_ref().is_none_or(|m| !m.is_error) || names.len() == paths.len() {
-            let pages = if n == 1 { "1 page".into() } else { format!("{n} pages") };
             self.notify(format!("Added {pages} from {}", names.join(", ")));
         }
     }
@@ -371,6 +390,7 @@ impl App {
             return;
         }
         let ctx = self.ctx.clone();
+        clipboard::accept_ctrl(&ctx);
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Longer shortcuts first: ⌘S would also match ⇧⌘S.
         // While typing, undo belongs to the text field.
@@ -406,7 +426,7 @@ impl App {
             self.canvas.zoom_by(0.8);
         }
         if zoom_reset {
-            self.canvas.fit = true;
+            self.canvas.fit_width();
         }
 
         // Esc has already taken the focus from a number field at this point, but
@@ -414,9 +434,13 @@ impl App {
         if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || self.typing.is_some() {
             return;
         }
+        self.copy_or_paste();
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let mods = self.ctx.input(|i| i.modifiers);
         if key(Key::Escape) {
+            if std::mem::take(&mut self.placing_text) {
+                self.message = None;
+            }
             self.selected = None;
         }
         if key(Key::Delete) || key(Key::Backspace) {
@@ -446,6 +470,32 @@ impl App {
         }
     }
 
+    /// How much text a click selects.
+    fn granularity_choice(&mut self, ui: &mut Ui) {
+        let choices = [
+            (Granularity::Paragraph, "Paragraph"),
+            (Granularity::Line, "Line"),
+            (Granularity::Word, "Word"),
+            (Granularity::Letter, "Letter"),
+        ];
+        let name = choices.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
+        let mut chosen = self.granularity;
+        let list = egui::ComboBox::from_id_salt("granularity").selected_text(name).width(84.0);
+        let r = list.show_ui(ui, |ui| {
+            for (g, name) in choices {
+                ui.selectable_value(&mut chosen, g, name);
+            }
+        });
+        r.response.on_hover_text("How much text a click selects");
+        if chosen != self.granularity {
+            self.finish_edits();
+            self.granularity = chosen;
+            self.settings.granularity = chosen;
+            self.settings.save();
+            self.selected = None;
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
         let tip = |s: &KeyboardShortcut| self.ctx.format_shortcut(s);
         let (open_tip, save_tip, save_as_tip) = (tip(&OPEN), tip(&SAVE), tip(&SAVE_AS));
@@ -455,7 +505,7 @@ impl App {
         let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some();
         // In a small window only the buttons remain.
         let width = ui.available_width();
-        let (show_label, show_page) = (width > 950.0, width > 860.0);
+        let (show_label, show_page) = (width > 998.0, width > 903.0);
         ui.horizontal(|ui| {
             if ui.button("Open…").on_hover_text(open_tip).clicked() {
                 self.start(Next::OpenDialog);
@@ -471,6 +521,7 @@ impl App {
                     self.print();
                 }
                 ui.separator();
+                self.add_button(ui);
                 let history = self.open.as_ref().map(|o| &o.pdf);
                 let undo = history.and_then(|p| p.undo_label()).map(|l| format!("Undo: {l}  {undo_tip}"));
                 let redo = history.and_then(|p| p.redo_label()).map(|l| format!("Redo: {l}  {redo_tip}"));
@@ -484,24 +535,15 @@ impl App {
                 if button(ui, "Redo", &redo) {
                     self.redo();
                 }
+                self.history_button(ui);
                 ui.separator();
                 if show_label {
                     ui.label("Select text by");
                 }
-                for (g, name) in [
-                    (Granularity::Line, "Line"),
-                    (Granularity::Word, "Word"),
-                    (Granularity::Letter, "Letter"),
-                ] {
-                    if ui.selectable_label(self.granularity == g, name).clicked() {
-                        self.finish_edits();
-                        self.granularity = g;
-                        self.selected = None;
-                    }
-                }
+                self.granularity_choice(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Fit").on_hover_text("Fit the page width").clicked() {
-                        self.canvas.fit = true;
+                    if ui.button("Fit").on_hover_text("Fit the page width and center the page").clicked() {
+                        self.canvas.fit_width();
                     }
                     if ui.button("+").on_hover_text("Zoom in").clicked() {
                         self.canvas.zoom_by(1.25);
@@ -622,7 +664,7 @@ impl App {
 
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(5.0);
-            self.toolbar(ui);
+            website::beside(ui, |ui| self.toolbar(ui));
             ui.add_space(3.0);
         });
         if self.open.is_some() {

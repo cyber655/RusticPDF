@@ -2,6 +2,7 @@
 //! (made of runs and glyphs) and pictures, including those nested in forms.
 
 use crate::document::{PageBox, Pdf, Resolve, name_of, num_of};
+use crate::flow::paragraph;
 use crate::font::{Code, Font, UNKNOWN};
 use crate::geom::{Affine, Quad, quad_center, quad_contains, quad_of};
 use crate::lexer::{Op, Token, parse};
@@ -20,6 +21,8 @@ pub struct StreamCtx {
     pub form: Option<ObjectId>,
     /// This stream's coordinates → page coordinates.
     pub base: Affine,
+    /// Rough visible area in page space.
+    pub area: Bounds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,11 +32,19 @@ pub enum Item {
     Adjust(f64),
 }
 
+/// Marks text that begins behind typed line breaks; their number follows. The
+/// page looks the same without it, but nobody could tell any more that the lines
+/// belong together.
+pub const BREAK_MARK: &[u8] = b"EdBreak";
+
 /// The text shown by one operator.
 #[derive(Clone)]
 pub struct Run {
     pub stream: usize,
     pub op: usize,
+    /// Number of typed line breaks in front, and the operator that says so.
+    pub breaks: usize,
+    pub mark: Option<usize>,
     pub font: usize,
     /// Resource name of the font.
     pub font_name: Vec<u8>,
@@ -115,15 +126,30 @@ pub struct Picture {
     pub matrix: Affine,
 }
 
+/// Lines, boxes and other shapes. They cannot be selected, but have to move
+/// along with the text around them.
+pub struct Drawing {
+    pub stream: usize,
+    /// The operators from the start of the path to the one that paints it.
+    pub ops: Range<usize>,
+    /// Extent in page space.
+    pub area: Bounds,
+    /// A white area, which usually nobody can see.
+    pub is_white: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Selection {
     Text { line: usize, units: Range<usize> },
+    /// Whole lines that belong together, from top to bottom.
+    Paragraph(Vec<usize>),
     Picture(usize),
 }
 
 /// How much text one click selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Granularity {
+    Paragraph,
     Line,
     Word,
     Letter,
@@ -132,11 +158,14 @@ pub enum Granularity {
 pub struct Scene {
     pub page: ObjectId,
     pub page_box: PageBox,
+    /// False if a part of the page is damaged and missing here.
+    pub complete: bool,
     pub streams: Vec<StreamCtx>,
     pub fonts: Vec<Font>,
     pub runs: Vec<Run>,
     pub lines: Vec<Line>,
     pub pictures: Vec<Picture>,
+    pub drawings: Vec<Drawing>,
 }
 
 #[derive(Clone)]
@@ -160,18 +189,22 @@ struct Gfx {
     clip: Bounds,
 }
 
-#[derive(Clone, Copy)]
-struct Bounds {
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
 }
 
 impl Bounds {
-    const EMPTY: Bounds = Bounds { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+    pub const EMPTY: Bounds = Bounds { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
 
-    fn add(&mut self, points: &[(f64, f64)]) {
+    pub fn corners(&self) -> Quad {
+        quad_of(&Affine::IDENTITY, self.x0, self.y0, self.x1, self.y1)
+    }
+
+    pub fn add(&mut self, points: &[(f64, f64)]) {
         for (x, y) in points {
             (self.x0, self.x1) = (self.x0.min(*x), self.x1.max(*x));
             (self.y0, self.y1) = (self.y0.min(*y), self.y1.max(*y));
@@ -214,6 +247,7 @@ impl Scene {
             .and_then(|o| o.as_dict().ok())
             .cloned()
             .unwrap_or_default();
+        let (data, complete) = pdf.page_content(page);
         let mut b = Builder {
             doc,
             std,
@@ -221,14 +255,15 @@ impl Scene {
             scene: Scene {
                 page,
                 page_box: pdf.page_box(page),
+                complete,
                 streams: vec![],
                 fonts: vec![],
                 runs: vec![],
                 lines: vec![],
                 pictures: vec![],
+                drawings: vec![],
             },
         };
-        let data = pdf.page_content(page);
         let gfx = Gfx {
             ctm: Affine::IDENTITY,
             text: TextState {
@@ -259,6 +294,12 @@ impl Scene {
         self.lines[line].units[units].iter().map(|u| &u.text[..]).collect()
     }
 
+    /// Number of typed line breaks between a line and the one above, if that is
+    /// known.
+    pub fn breaks(&self, line: usize) -> usize {
+        self.lines[line].runs.iter().map(|r| self.runs[*r].breaks).max().unwrap_or(0)
+    }
+
     /// Whether every letter in the range has a known meaning.
     pub fn is_readable(&self, line: usize) -> bool {
         self.lines[line].units.iter().all(|u| u.text != UNKNOWN)
@@ -273,8 +314,26 @@ impl Scene {
         &self.runs[l.runs[run]]
     }
 
+    /// The selected text: ranges of units in lines.
+    pub fn parts(&self, sel: &Selection) -> Vec<(usize, Range<usize>)> {
+        match sel {
+            Selection::Text { line, units } => vec![(*line, units.clone())],
+            Selection::Paragraph(lines) => lines.iter().map(|l| (*l, 0..self.lines[*l].units.len())).collect(),
+            Selection::Picture(_) => vec![],
+        }
+    }
+
     pub fn quad(&self, sel: &Selection) -> Quad {
         match sel {
+            Selection::Paragraph(lines) => {
+                let frame = &self.lines[lines[0]].frame;
+                let inverse = frame.invert().unwrap_or(Affine::IDENTITY);
+                let mut b = Bounds::EMPTY;
+                for (line, units) in self.parts(sel) {
+                    b.add(&self.quad(&Selection::Text { line, units }).map(|p| inverse.apply(p)));
+                }
+                quad_of(frame, b.x0, b.y0, b.x1, b.y1)
+            }
             Selection::Picture(i) => quad_of(&self.pictures[*i].matrix, 0.0, 0.0, 1.0, 1.0),
             Selection::Text { line, units } => {
                 let l = &self.lines[*line];
@@ -287,6 +346,7 @@ impl Scene {
     pub fn is_valid(&self, sel: &Selection) -> bool {
         match sel {
             Selection::Picture(i) => *i < self.pictures.len(),
+            Selection::Paragraph(lines) => !lines.is_empty() && lines.iter().all(|l| *l < self.lines.len()),
             Selection::Text { line, units } => {
                 units.start < units.end && self.lines.get(*line).is_some_and(|l| units.end <= l.units.len())
             }
@@ -304,6 +364,7 @@ impl Scene {
             let x = l.frame.invert()?.apply(p).0;
             let at = l.units.iter().position(|u| x < u.x1).unwrap_or(l.units.len() - 1);
             let units = match g {
+                Granularity::Paragraph => return Some(Selection::Paragraph(paragraph(self, i))),
                 Granularity::Line => 0..l.units.len(),
                 Granularity::Letter => at..at + 1,
                 Granularity::Word => l.word_at(at),
@@ -316,13 +377,28 @@ impl Scene {
             .find(|s| quad_contains(&self.quad(s), p, slack))
     }
 
+    /// Find an element again after it was transformed and the page rebuilt.
+    pub fn follow(&self, before: &Scene, old: &Selection, m: &Affine) -> Option<Selection> {
+        let find = |s: &Selection| self.find_near(s, &before.quad(s).map(|p| m.apply(p)));
+        let Selection::Paragraph(_) = old else { return find(old) };
+        let mut lines = vec![];
+        for (line, units) in before.parts(old) {
+            match find(&Selection::Text { line, units })? {
+                Selection::Text { line, units } if units.len() == self.lines[line].units.len() => lines.push(line),
+                // It became a part of other text.
+                _ => return None,
+            }
+        }
+        Some(Selection::Paragraph(lines))
+    }
+
     /// Find an edited element again after the page was rebuilt.
     pub fn find_near(&self, old: &Selection, quad: &Quad) -> Option<Selection> {
         let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
         match old {
             // Editing never changes the order of pictures.
             Selection::Picture(_) => self.is_valid(old).then(|| old.clone()),
-            Selection::Text { .. } => {
+            _ => {
                 let mut best: Option<(f64, Selection)> = None;
                 for (i, l) in self.lines.iter().enumerate() {
                     let size = l.size.max(1.0);
@@ -357,6 +433,7 @@ impl Scene {
         let m = match sel {
             Selection::Picture(i) => &self.pictures[*i].matrix,
             Selection::Text { line, .. } => &self.lines[*line].frame,
+            Selection::Paragraph(lines) => &self.lines[lines[0]].frame,
         };
         let a = m.angle_deg() - self.page_box.rotate as f64;
         // Keep the value in (-180, 180] and hide float noise.
@@ -378,7 +455,7 @@ impl Scene {
         for (i, run) in self.runs.iter().enumerate() {
             let m = run.matrix_at(0.0);
             let len = m.a.hypot(m.b);
-            if !(len > 1e-9) || m.det().abs() < 1e-12 {
+            if len.is_nan() || len <= 1e-9 || m.det().abs() < 1e-12 {
                 continue;
             }
             let (ux, uy) = (m.a / len, m.b / len);
@@ -531,13 +608,15 @@ impl Builder<'_> {
     ) {
         let me = self.scene.streams.len();
         let ops = parse(&data);
-        self.scene.streams.push(StreamCtx { data, ops: vec![], resources, parent, form, base: g.ctm });
+        self.scene.streams.push(StreamCtx { data, ops: vec![], resources, parent, form, base: g.ctm, area: g.clip });
         let mut stack: Vec<Gfx> = vec![];
         let mut tlm = Affine::IDENTITY;
         // Distance moved since `tlm`; `None` once an undecodable font was used.
         let mut x: Option<f64> = Some(0.0);
         // Extent of the path being built, and whether it will become a clip.
         let (mut path, mut is_clip) = (Bounds::EMPTY, false);
+        let mut path_start = None;
+        let mut mark = None;
 
         for (oi, op) in ops.iter().enumerate() {
             let mut next_line = |tx: f64, ty: f64, x: &mut Option<f64>| {
@@ -547,7 +626,7 @@ impl Builder<'_> {
             match &op.name[..] {
                 b"q" => {
                     if stack.len() < 10_000 {
-                        stack.push(g.clone())
+                        stack.push(g.clone());
                     }
                 }
                 b"Q" => {
@@ -561,20 +640,26 @@ impl Builder<'_> {
                     }
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" => {
+                    path_start.get_or_insert(oi);
                     let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
-                    for p in n.chunks_exact(2) {
+                    for p in n.as_chunks::<2>().0 {
                         path.add(&[g.ctm.apply((p[0], p[1]))]);
                     }
                 }
                 b"re" => {
+                    path_start.get_or_insert(oi);
                     if let Some([x, y, w, h]) = op.nums() {
                         path.add(&quad_of(&g.ctm, x, y, x + w, y + h));
                     }
                 }
                 b"W" | b"W*" => is_clip = true,
                 b"n" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                    let start = path_start.take();
                     if std::mem::take(&mut is_clip) {
                         g.clip = g.clip.intersect(&path);
+                    } else if let Some(start) = start.filter(|_| op.name != b"n") {
+                        let fills = matches!(&op.name[..], b"f" | b"F" | b"f*");
+                        self.drawing(me, start..oi + 1, &path, &g, fills && g.color == Some([1.0; 3]));
                     }
                     path = Bounds::EMPTY;
                 }
@@ -634,7 +719,16 @@ impl Builder<'_> {
                         g.text.word_space = *w;
                         g.text.char_space = *c;
                     }
+                    let runs = self.scene.runs.len();
                     x = x.and_then(|x| self.show(me, oi, op, &g, tlm, x));
+                    if let (Some((at, breaks)), Some(run)) = (mark.take(), self.scene.runs.get_mut(runs)) {
+                        (run.mark, run.breaks) = (Some(at), breaks);
+                    }
+                }
+                b"MP" => {
+                    let count = op.name_arg().and_then(|n| n.strip_prefix(BREAK_MARK));
+                    let count = count.and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
+                    mark = count.filter(|n| (1..100).contains(n)).map(|n: usize| (oi, n));
                 }
                 b"g" => g.color = op.nums::<1>().map(|n| [n[0] as f32; 3]),
                 b"rg" => g.color = op.nums::<3>().map(|n| n.map(|v| v as f32)),
@@ -652,6 +746,7 @@ impl Builder<'_> {
                         _ => None,
                     };
                 }
+                b"sh" => self.drawing(me, oi..oi + 1, &g.clip, &g, false),
                 b"BI" => self.picture(me, oi, &g),
                 b"Do" => self.x_object(me, oi, op, &g, depth),
                 _ => {}
@@ -690,6 +785,8 @@ impl Builder<'_> {
         let mut run = Run {
             stream: me,
             op: oi,
+            breaks: 0,
+            mark: None,
             font,
             font_name,
             size: t.size,
@@ -720,6 +817,16 @@ impl Builder<'_> {
     fn picture(&mut self, stream: usize, op: usize, g: &Gfx) {
         if g.clip.shows(&quad_of(&g.ctm, 0.0, 0.0, 1.0, 1.0)) {
             self.scene.pictures.push(Picture { stream, op, matrix: g.ctm });
+        }
+    }
+
+    fn drawing(&mut self, stream: usize, ops: Range<usize>, extent: &Bounds, g: &Gfx, is_white: bool) {
+        // Lines have a width, even if their path has none.
+        const HALF: f64 = 0.25;
+        let e = Bounds { x0: extent.x0 - HALF, y0: extent.y0 - HALF, x1: extent.x1 + HALF, y1: extent.y1 + HALF };
+        let area = e.intersect(&g.clip);
+        if area.x1 > area.x0 && area.y1 > area.y0 {
+            self.scene.drawings.push(Drawing { stream, ops, area, is_white });
         }
     }
 

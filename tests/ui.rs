@@ -22,12 +22,20 @@ fn start<'a>(file: Option<&str>) -> Ui<'a> {
     start_with(file, Settings::default)
 }
 
+/// Letters missing in the font of the interface come from the system, as in the real app.
+fn system_fonts(ctx: &egui::Context) {
+    ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::default()));
+}
+
 fn start_with<'a>(file: Option<&str>, settings: impl Fn() -> Settings + 'a) -> Ui<'a> {
     let file = file.map(fixture);
-    let mut h = Harness::builder().with_size([1240.0, 860.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).wgpu().build_ui_state(
+    let mut h = Harness::builder().with_size([1240.0, 860.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).with_context_setup(system_fonts).wgpu().build_ui_state(
         move |ui, app: &mut Option<App>| {
             let app = app.get_or_insert_with(|| {
                 let mut a = App::new(ui.ctx(), ENGINE.clone(), settings());
+                // Most tests were written for whole lines.
+                a.granularity = Granularity::Line;
+                a.clipboard_has_text = || false;
                 if let Some(f) = &file {
                     a.open_path(f);
                 }
@@ -101,6 +109,14 @@ fn click(h: &mut Ui, pos: Pos2) {
 
 fn double_click(h: &mut Ui, pos: Pos2) {
     click(h, pos);
+    click(h, pos);
+    h.run_steps(2);
+}
+
+/// Two separate clicks: the second one puts the cursor there.
+fn click_twice(h: &mut Ui, pos: Pos2) {
+    click(h, pos);
+    h.run_steps(20);
     click(h, pos);
     h.run_steps(2);
 }
@@ -243,7 +259,7 @@ fn cursor_goes_where_the_mouse_clicks() {
     let first = |h: &mut Ui| lines(h, 0)[0].clone();
     // The left half of the "r" is closest to the position in front of it.
     let p = word(&mut h, "report") - vec2(3.0, 0.0);
-    double_click(&mut h, p);
+    click_twice(&mut h, p);
     h.event(Event::Text("big ".into()));
     h.run_steps(3);
     shot(&mut h, "2b_cursor");
@@ -625,11 +641,15 @@ fn blank(name: &str, sizes: &[(i32, i32)]) -> PathBuf {
 }
 
 fn wheel(h: &mut Ui, y: f32) {
+    scroll(h, vec2(0.0, y));
+}
+
+fn scroll(h: &mut Ui, delta: Vec2) {
     let at = app(h).page_area().center();
     h.event(Event::PointerMoved(at));
     h.event(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, y),
+        delta,
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::NONE,
         source: egui::MouseWheelSource::Wheel,
@@ -731,16 +751,58 @@ fn printing_shows_the_dialog_with_the_edited_document() {
     assert_eq!(app(&mut h).message_text(), Some("No printer"));
 }
 
+fn granularity_list<'b>(h: &'b Ui) -> egui_kittest::Node<'b> {
+    h.get_by_role(egui::accesskit::Role::ComboBox)
+}
+
+#[test]
+fn granularity_is_chosen_from_a_list() {
+    let mut h = start(Some("chrome.pdf"));
+    assert_eq!(granularity_list(&h).value().as_deref(), Some("Line"));
+    // Letters selected by a click on "brown".
+    let selected = |h: &mut Ui| {
+        let p = word(h, "brown");
+        click(h, p);
+        h.run_steps(3);
+        match app(h).selected.as_ref().map(|s| s.sel.clone()) {
+            Some(Selection::Text { units, .. }) => units.len(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(selected(&mut h) > 20);
+    for (name, letters) in [("Letter", 1), ("Word", 5)] {
+        granularity_list(&h).click();
+        h.run_steps(4);
+        shot(&mut h, &format!("19_granularity_{name}"));
+        h.get_by_label(name).click();
+        h.run_steps(4);
+        assert_eq!(granularity_list(&h).value().as_deref(), Some(name));
+        assert!(h.query_by_label("Letter").is_none(), "the list is closed again");
+        assert_eq!(selected(&mut h), letters);
+    }
+    granularity_list(&h).click();
+    h.run_steps(4);
+    h.get_by_label("Paragraph").click();
+    h.run_steps(4);
+    let p = word(&mut h, "brown");
+    click(&mut h, p);
+    assert!(matches!(app(&mut h).selected.as_ref().unwrap().sel, Selection::Paragraph(_)));
+}
+
 #[test]
 fn toolbar_fits_into_small_windows() {
-    let mut h = start(Some("chrome.pdf"));
-    for width in [760.0, 860.0, 880.0, 950.0, 970.0, 1240.0] {
+    // Many pages make the longest page number.
+    let long = blank("long", &[(595, 842); 1200]);
+    let mut h = start(None);
+    app(&mut h).open_path(&long);
+    std::fs::remove_file(long).unwrap();
+    for width in [825.0, 900.0, 925.0, 945.0, 990.0, 1015.0, 1045.0, 1240.0] {
         h.set_size(vec2(width, 480.0));
         h.run_steps(4);
         // Zooming out is the leftmost button on the right, next to the page number.
-        let page = h.query_by_label("Page 1 of 1").map(|n| n.rect().left());
+        let page = h.query_by_label("Page 1 of 1200").map(|n| n.rect().left());
         let right = page.unwrap_or(h.get_by_label("−").rect().left());
-        let left = h.get_by_label("Letter").rect().right();
+        let left = granularity_list(&h).rect().right();
         assert!(left < right, "{width}: {left} {right}");
     }
 }
@@ -807,6 +869,30 @@ fn pages_are_deleted_with_a_right_click() {
 }
 
 #[test]
+fn empty_pages_are_added_with_a_right_click() {
+    let file = blank("add_page", &[(595, 842), (842, 595), (300, 842)]);
+    let mut h = start(None);
+    app(&mut h).open_path(&file);
+    settle(&mut h);
+    let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    right_click(&mut h, Pos2::new(90.0, 330.0));
+    shot(&mut h, "31_add_page");
+    h.get_by_label("Add empty page").click();
+    settle(&mut h);
+    shot(&mut h, "32_page_added");
+    assert!(h.query_by_label("Add empty page").is_none(), "the menu is closed");
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    let new = pdf.pages()[2];
+    assert_eq!(pdf.pages(), [old[0], old[1], new, old[2]], "right after the clicked page");
+    assert_eq!(pdf.page_box(new), pdf.page_box(old[1]));
+    assert_eq!(pdf.undo_label(), Some("Add page"));
+    app(&mut h).undo();
+    settle(&mut h);
+    assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), old);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn page_list_is_visible_again_for_every_opened_file() {
     let path = std::env::temp_dir().join(format!("pdf-editor-pages-{}/settings.txt", std::process::id()));
     let mut h = start_with(Some("forms_and_clips.pdf"), || Settings::load_from(path.clone()));
@@ -865,4 +951,1863 @@ fn keys_work_again_when_a_number_field_disappears_while_typing() {
     assert!(h.query_by_label("Enter").is_none());
     keys(&mut h, Key::Delete, 1);
     assert!(scene(&mut h, 0).pictures.is_empty());
+}
+
+#[test]
+fn fit_brings_the_page_back_to_the_middle() {
+    // One wider page makes it possible to scroll sideways.
+    let mixed = blank("fit", &[(595, 842), (595, 842), (1191, 842)]);
+    for (sideways, zoom, shortcut) in [(-250.0, false, false), (250.0, false, true), (-250.0, true, false)] {
+        let mut h = start(None);
+        app(&mut h).open_path(&mixed);
+        settle(&mut h);
+        let page = app(&mut h).open.as_ref().unwrap().pdf.pages()[0];
+        let width = app(&mut h).page_rect(page).unwrap().width();
+        wheel(&mut h, -150.0);
+        if zoom {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+            h.run_steps(3);
+        }
+        scroll(&mut h, vec2(sideways, 0.0));
+        let before = off_center(&mut h, 0);
+        assert!(before.x.abs() > 100.0, "{before:?}");
+        if shortcut {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
+        } else {
+            h.get_by_label("Fit").click();
+        }
+        h.run_steps(30);
+        let after = off_center(&mut h, 0);
+        assert!(after.x.abs() < 1.0, "{after:?}");
+        assert!((app(&mut h).page_rect(page).unwrap().width() - width).abs() < 1.0);
+        if !zoom {
+            assert!((after.y - before.y).abs() < 1.0, "only sideways: {before:?} {after:?}");
+        }
+    }
+    std::fs::remove_file(mixed).unwrap();
+}
+
+#[test]
+fn history_lists_all_changes_and_jumps_to_any_of_them() {
+    let mut h = start(Some("chrome.pdf"));
+    let title = |h: &mut Ui| lines(h, 0)[0].clone();
+    // Four changes: text, rotation, inserted pages, deleted page.
+    app(&mut h).granularity = Granularity::Word;
+    let p = word(&mut h, "report");
+    double_click(&mut h, p);
+    h.event(Event::Text("summary".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    select_picture(&mut h);
+    type_angle(&mut h, "30");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let path = std::env::temp_dir().join(format!("pdf-editor-history-{}.pdf", std::process::id()));
+    assert!(app(&mut h).save_to(&path));
+    app(&mut h).insert_files(&[fixture("forms_and_clips.pdf")], 1);
+    settle(&mut h);
+    // The inserted pages are selected; only one of them is deleted.
+    let second = Pos2::new(90.0, 380.0);
+    click(&mut h, second);
+    settle(&mut h);
+    right_click(&mut h, second);
+    h.get_by_label("Delete page").click();
+    h.run_steps(4);
+    assert_eq!(page_count(&mut h), 2);
+    let end = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+
+    h.get_by_label("History").click();
+    h.run_steps(4);
+    shot(&mut h, "16_history");
+    let entries = [
+        "Opened ".to_string() + path.file_name().unwrap().to_str().unwrap(),
+        "Edit text report → summary".into(),
+        "Rotate +30° · Picture".into(),
+        "Insert pages 2 pages from “forms_and_clips.pdf”".into(),
+        "Delete pages Page 2".into(),
+    ];
+    let place = |h: &Ui, i: usize| h.get_by_label(&entries[i]).rect().center();
+    // Latest first.
+    assert!((1..5).all(|i| place(&h, i).y < place(&h, i - 1).y));
+
+    // The list stays open while going back and forth, in any order.
+    for (i, pages, angle_now, text) in [
+        (2, 1, 30.0, "Quarterly summary"),
+        (0, 1, 0.0, "Quarterly report"),
+        (4, 2, 30.0, "Quarterly summary"),
+        (1, 1, 0.0, "Quarterly summary"),
+        (3, 3, 30.0, "Quarterly summary"),
+    ] {
+        let at = place(&h, i);
+        click(&mut h, at);
+        h.run_steps(4);
+        assert_eq!((page_count(&mut h), title(&mut h)), (pages, text.to_string()), "{}", entries[i]);
+        assert!((angle(&mut h) - angle_now).abs() < 1e-3, "{}", entries[i]);
+        assert_eq!(dirty(&mut h), i != 2, "saved after the rotation");
+    }
+    shot(&mut h, "17_history_middle");
+    let at = place(&h, 4);
+    click(&mut h, at);
+    h.run_steps(3);
+    assert!(app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap() == end, "the same document as before");
+
+    // Going back and changing something else drops what came after.
+    let at = place(&h, 1);
+    click(&mut h, at);
+    let empty = app(&mut h).page_area().center_bottom() - vec2(0.0, 30.0);
+    click(&mut h, empty);
+    h.run_steps(3);
+    assert!(h.query_by_label(&entries[1]).is_none(), "a click elsewhere closes the list");
+    select_picture(&mut h);
+    keys(&mut h, Key::Delete, 1);
+    // Unfinished typing is part of the list as soon as it is opened.
+    let p = word(&mut h, "Serif");
+    double_click(&mut h, p);
+    h.event(Event::Text("Sans".into()));
+    h.run_steps(2);
+    h.get_by_label("History").click();
+    h.run_steps(4);
+    assert!(h.query_by_label(&entries[2]).is_none());
+    assert!(h.query_by_label("Delete picture Picture").is_some());
+    assert!(h.query_by_label("Edit text Serif → Sans").is_some());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_website_link_opens_the_browser() {
+    for (file, width) in [(None, 1240.0), (Some("chrome.pdf"), 1240.0), (Some("chrome.pdf"), 870.0)] {
+        let mut h = start(file);
+        h.set_size(vec2(width, 860.0));
+        shot(&mut h, &format!("website-{}-{width}", file.is_some()));
+        h.ctx.set_theme(egui::Theme::Light);
+        shot(&mut h, &format!("website-{}-{width}-light", file.is_some()));
+        let rect = h.get_by_label("detailed-charts.com").rect();
+        assert!(rect.right() <= width && rect.right() > width - 20.0, "{rect:?}");
+        let fit = h.get_by_label("Fit").rect();
+        assert!((rect.center().y - fit.center().y).abs() < 0.6 && fit.right() < rect.left(), "{rect:?} {fit:?}");
+        h.get_by_label("detailed-charts.com").click();
+        h.step();
+        let opened = h.output().platform_output.commands.iter().any(
+            |c| matches!(c, egui::OutputCommand::OpenUrl(o) if o.url == "https://www.detailed-charts.com/"),
+        );
+        assert!(opened);
+    }
+}
+
+#[test]
+fn long_history_opens_at_the_current_change() {
+    let mut h = start(Some("chrome.pdf"));
+    for _ in 0..30 {
+        select_picture(&mut h);
+        app(&mut h).rotate_by(3.0);
+        h.run_steps(3);
+    }
+    app(&mut h).go_to_change(4);
+    h.run_steps(3);
+    assert!((angle(&mut h) - 12.0).abs() < 1e-3);
+    h.get_by_label("History").click();
+    h.run_steps(4);
+    shot(&mut h, "18_long_history");
+    let mut rows: Vec<_> = h.get_all_by_label("Rotate +3° · Picture").map(|r| r.rect().center()).collect();
+    rows.sort_by(|a, b| b.y.total_cmp(&a.y));
+    // The fourth change is visible, a click on the one below it goes one step back.
+    assert!(rows[3].y > 60.0 && rows[3].y < 480.0, "{:?}", rows[3]);
+    click(&mut h, rows[2]);
+    h.run_steps(4);
+    assert!((angle(&mut h) - 9.0).abs() < 1e-3, "{}", angle(&mut h));
+}
+
+#[test]
+fn history_shows_when_something_was_changed() {
+    let now = || chrono::Local::now().naive_local();
+    let read = |h: &Ui, label: &str| {
+        let text = h.get_by_label(label).value().unwrap();
+        chrono::NaiveDateTime::parse_from_str(&text, "%d.%m.%Y  %H:%M:%S").unwrap_or_else(|e| panic!("{text}: {e}"))
+    };
+    let second = chrono::Duration::seconds(1);
+    let start_time = now() - second;
+    let mut h = start(Some("chrome.pdf"));
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let before = now() - second;
+    select_picture(&mut h);
+    app(&mut h).rotate_by(5.0);
+    h.run_steps(4);
+    let after = now();
+    h.get_by_label("History").click();
+    h.run_steps(4);
+    shot(&mut h, "20_history_times");
+    let (opened, turned) = (read(&h, "Opened chrome.pdf"), read(&h, "Rotate +5° · Picture"));
+    assert!(opened >= start_time && turned > before && turned <= after && turned - opened >= second, "{opened} {turned}");
+    // Going back and forth is not a change: the time stays.
+    app(&mut h).undo();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    app(&mut h).redo();
+    h.run_steps(4);
+    assert_eq!(read(&h, "Rotate +5° · Picture"), turned);
+    // Opening the file again starts from the beginning.
+    app(&mut h).open_path(&fixture("chrome.pdf"));
+    settle(&mut h);
+    assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.history().count(), 0);
+    assert!(h.query_by_label("Rotate +5° · Picture").is_none());
+}
+
+/// A page with text in Helvetica: (x, y, size, text).
+fn text_page(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> PathBuf {
+    let mut content = String::new();
+    for (x, y, size, text) in texts {
+        content += &format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n");
+    }
+    let objects = [
+        "<</Type /Catalog /Pages 2 0 R>>".to_string(),
+        "<</Type /Pages /Kids [3 0 R] /Count 1>>".into(),
+        format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate {rotate} /Contents 4 0 R /Resources <</Font <</F1 5 0 R>>>>>>"),
+        format!("<</Length {}>>\nstream\n{content}\nendstream", content.len() + 1),
+        "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding>>".into(),
+    ];
+    let mut out = "%PDF-1.7\n".to_string();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (i, o) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    let at = out.len();
+    out += &format!("{table}trailer\n<</Size {} /Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n", objects.len() + 1);
+    let path = std::env::temp_dir().join(format!("pdf-editor-{name}-{}.pdf", std::process::id()));
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+fn open_texts<'a>(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> Ui<'a> {
+    let path = text_page(name, rotate, texts);
+    let mut h = start(None);
+    app(&mut h).open_path(&path);
+    std::fs::remove_file(path).unwrap();
+    settle(&mut h);
+    h
+}
+
+/// Click behind the last letter of the line with this text and type.
+fn type_at_end(h: &mut Ui, at: &str, text: &str) {
+    let p = word(h, at);
+    double_click(h, p);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    type_slowly(h, text);
+}
+
+fn type_slowly(h: &mut Ui, text: &str) {
+    for c in text.chars() {
+        h.event(Event::Text(c.into()));
+        h.run_steps(2);
+    }
+}
+
+/// (left, right, baseline) of the line with this text.
+fn extent(h: &mut Ui, text: &str) -> (f64, f64, f64) {
+    let s = scene(h, 0);
+    let l = s.lines.iter().enumerate().find(|(i, l)| s.text(*i, 0..l.units.len()).trim() == text);
+    let (_, l) = l.unwrap_or_else(|| panic!("{text:?} not in {:#?}", lines(h, 0)));
+    let letters = l.units.iter().rposition(|u| !u.is_space()).unwrap() + 1;
+    let (x0, x1) = l.extent(&(0..letters));
+    let (a, b) = (l.frame.apply((x0, 0.0)), l.frame.apply((x1, 0.0)));
+    (a.0, b.0, a.1)
+}
+
+/// Lines without the space that stays behind where a line was broken.
+fn trimmed(h: &mut Ui) -> Vec<String> {
+    lines(h, 0).iter().map(|l| l.trim_end().to_string()).collect()
+}
+
+const PARAGRAPH: [(f64, f64, f64, &str); 4] = [
+    (72.0, 700.0, 12.0, "This paragraph has a few lines of text that were wrapped"),
+    (72.0, 685.0, 12.0, "at the edge of a column by the program that wrote the"),
+    (72.0, 670.0, 12.0, "file, and it ends here."),
+    (72.0, 600.0, 12.0, "Another paragraph."),
+];
+
+#[test]
+fn a_full_line_continues_on_the_next_one() {
+    let mut h = open_texts("wrap", 0, &PARAGRAPH);
+    let right = extent(&mut h, PARAGRAPH[0].3).1;
+    let p = word(&mut h, "few") - vec2(3.0, 0.0);
+    click_twice(&mut h, p);
+    type_slowly(&mut h, "surprisingly ");
+    shot(&mut h, "21_wrapped");
+    let now = trimmed(&mut h);
+    assert_eq!(
+        now,
+        [
+            "This paragraph has a surprisingly few lines of text that",
+            "were wrapped at the edge of a column by the program",
+            "that wrote the file, and it ends here.",
+            "Another paragraph.",
+        ]
+    );
+    for (i, y) in [700.0, 685.0, 670.0].into_iter().enumerate() {
+        let (x0, x1, y1) = extent(&mut h, &now[i]);
+        assert!((x0 - 72.0).abs() < 0.01 && x1 < right + 1.0 && (y1 - y).abs() < 0.01, "{x0} {x1} {y1}");
+    }
+    // Taking the word out again brings everything back.
+    keys(&mut h, Key::Backspace, 13);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+    type_slowly(&mut h, "very surprisingly ");
+    keys(&mut h, Key::Enter, 1);
+    let end = trimmed(&mut h);
+    app(&mut h).undo();
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    app(&mut h).redo();
+    assert_eq!(trimmed(&mut h), end);
+}
+
+#[test]
+fn typing_goes_on_below_the_last_line() {
+    let mut h = open_texts("below", 0, &PARAGRAPH);
+    type_at_end(&mut h, "ends", " It goes on and on, because there is a lot to say about it");
+    shot(&mut h, "22_new_line");
+    let now = trimmed(&mut h);
+    assert_eq!(now[2], "file, and it ends here. It goes on and on, because there");
+    assert_eq!(now[3], "is a lot to say about it");
+    let (x0, _, y) = extent(&mut h, "is a lot to say about it");
+    assert!((x0 - 72.0).abs() < 0.01 && (y - 655.0).abs() < 0.01, "{x0} {y}");
+    // The mouse puts the cursor into the new line as well.
+    let p = word(&mut h, "lot");
+    click(&mut h, p - vec2(3.0, 0.0));
+    type_slowly(&mut h, "whole ");
+    assert!(trimmed(&mut h).contains(&"is a whole lot to say about it".into()), "{:#?}", trimmed(&mut h));
+    keys(&mut h, Key::Enter, 1);
+    // The new line now belongs to the paragraph like any other.
+    let p = word(&mut h, "goes") - vec2(3.0, 0.0);
+    double_click(&mut h, p);
+    double_click(&mut h, p);
+    keys(&mut h, Key::Escape, 1);
+    type_at_end(&mut h, "goes", " truly");
+    let now = trimmed(&mut h);
+    assert!(now.contains(&"truly is a whole lot to say about it".into()), "{now:#?}");
+}
+
+#[test]
+fn single_lines_use_the_width_of_the_page() {
+    // A heading, a short list and table cells are no wrapped paragraphs.
+    let texts = [
+        (72.0, 780.0, 20.0, "Heading"),
+        (72.0, 700.0, 12.0, "Apples"),
+        (72.0, 685.0, 12.0, "Oranges"),
+        (72.0, 670.0, 12.0, "Kiwis"),
+        (72.0, 500.0, 12.0, "Name"),
+        (160.0, 500.0, 12.0, "Price"),
+    ];
+    let mut h = open_texts("single", 0, &texts);
+    type_at_end(&mut h, "Apples", " from the garden of my neighbor");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h)[1..3], ["Apples from the garden of my neighbor", "Oranges"]);
+    type_at_end(&mut h, "Heading", " of a page with quite a lot of words in it, and more");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now[..2], ["Heading of a page with quite a lot of words in it,", "and more"], "{now:#?}");
+    type_at_end(&mut h, "Name", " of the product");
+    keys(&mut h, Key::Enter, 1);
+    shot(&mut h, "23_single_lines");
+    let now = trimmed(&mut h);
+    assert!(now.contains(&"Price".into()) && now.contains(&"Name of the".into()), "not into the next cell: {now:#?}");
+}
+
+#[test]
+fn justified_text_stays_justified() {
+    let mut h = start(Some("chrome.pdf"));
+    let first = trimmed(&mut h)[1].clone();
+    let (left, right, _) = extent(&mut h, &first);
+    let p = word(&mut h, "brown") - vec2(3.0, 0.0);
+    click_twice(&mut h, p);
+    type_slowly(&mut h, "clever and surprisingly quick ");
+    shot(&mut h, "24_justified");
+    let now = trimmed(&mut h);
+    assert_eq!(now[1], "The quick clever and surprisingly quick brown fox jumps over the lazy dog, and");
+    assert!(now[2].starts_with("justified text makes the spacing between words"), "{now:#?}");
+    let (x0, x1, _) = extent(&mut h, &now[1]);
+    assert!((x0 - left).abs() < 0.01 && (x1 - right).abs() < 0.5, "{x0} {x1}, before {left} {right}");
+}
+
+#[test]
+fn text_can_be_added_anywhere() {
+    for rotate in [0, 90, 180, 270] {
+        let mut h = open_texts("add", rotate, &[(200.0, 400.0, 14.0, "Something")]);
+        let add = |h: &mut Ui| {
+            h.get_by_label("Add").click();
+            h.run_steps(3);
+            h.get_by_label("Text").click();
+            h.run_steps(3);
+        };
+        let page = app(&mut h).open.as_ref().unwrap().pdf.pages()[0];
+        let at = app(&mut h).page_rect(page).unwrap().min + vec2(60.0, 120.0);
+        // Esc, and a text nobody types, leave nothing behind.
+        add(&mut h);
+        keys(&mut h, Key::Escape, 1);
+        click(&mut h, at);
+        assert_eq!(lines(&mut h, 0), ["Something"]);
+        add(&mut h);
+        click(&mut h, at);
+        h.run_steps(3);
+        assert_eq!(lines(&mut h, 0), ["Something", "Text"]);
+        if rotate == 0 {
+            shot(&mut h, "25_new_text");
+        }
+        keys(&mut h, Key::Enter, 1);
+        assert_eq!(lines(&mut h, 0), ["Something"]);
+        assert!(!dirty(&mut h) && app(&mut h).selected.is_none());
+
+        add(&mut h);
+        click(&mut h, at);
+        type_slowly(&mut h, "Größe 5 €");
+        keys(&mut h, Key::Enter, 1);
+        assert_eq!(lines(&mut h, 0), ["Something", "Größe 5 €"]);
+        let s = scene(&mut h, 0);
+        let sel = Selection::Text { line: 1, units: 0..9 };
+        assert!(s.angle(&sel).abs() < 1e-6, "upright on a page turned by {rotate}");
+        assert!((s.lines[1].size - 14.0).abs() < 0.01);
+        let start = s.lines[1].frame.apply((0.0, 0.0));
+        let start = app(&mut h).screen_pos(page, start).unwrap();
+        assert!((start.x - at.x).abs() < 1.0 && (start.y - at.y).abs() < 14.0, "{start:?} {at:?}");
+        // The font it needs is part of the saved file.
+        let saved = Pdf::open(&app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap(), &ENGINE).unwrap();
+        let s = Scene::build(&saved, saved.pages()[0], &ENGINE.std_widths);
+        assert_eq!(s.text(1, 0..9), "Größe 5 €");
+        app(&mut h).undo();
+        assert_eq!(lines(&mut h, 0), ["Something"]);
+        assert!(!dirty(&mut h));
+    }
+}
+
+#[test]
+fn long_new_text_is_wrapped() {
+    let mut h = start(Some("forms_and_clips.pdf"));
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    h.get_by_label("Text").click();
+    h.run_steps(3);
+    let at = app(&mut h).page_area().center();
+    click(&mut h, at);
+    let text = "Some longer text that does not fit into a single line, no matter how you look at it.";
+    let before = lines(&mut h, 0).len();
+    type_slowly(&mut h, text);
+    shot(&mut h, "26_long_new_text");
+    let now = lines(&mut h, 0);
+    assert!(now.len() > before, "{now:#?}");
+    assert_eq!(now[before - 1..].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "), text);
+    let s = scene(&mut h, 0);
+    assert!(s.lines.iter().all(|l| l.frame.apply((l.extent(&(0..l.units.len())).1, 0.0)).0 < s.page_box.x1));
+}
+
+fn picture_file(name: &str, picture: &image::DynamicImage) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("pdf-editor-{}-{name}", std::process::id()));
+    picture.save(&path).unwrap();
+    path
+}
+
+#[test]
+fn pictures_can_be_added() {
+    // Red on the left, half transparent blue on the right.
+    let pixels = image::RgbaImage::from_fn(400, 200, |x, _| {
+        image::Rgba(if x < 200 { [255, 0, 0, 255] } else { [0, 0, 255, 128] })
+    });
+    let png = image::DynamicImage::ImageRgba8(pixels);
+    let jpg = image::DynamicImage::ImageRgb8(png.to_rgb8());
+    for (name, picture, right) in [("a.png", &png, [127, 127, 255]), ("a.jpg", &jpg, [0, 0, 255])] {
+        for rotate in [0, 90] {
+            let mut h = open_texts("picture", rotate, &[(200.0, 830.0, 8.0, "Something")]);
+            let file = picture_file(name, picture);
+            app(&mut h).add_picture(&file);
+            std::fs::remove_file(file).unwrap();
+            settle(&mut h);
+            assert_eq!(app(&mut h).message_text(), None);
+            let s = scene(&mut h, 0);
+            assert_eq!(s.pictures.len(), 1);
+            let sel = Selection::Picture(0);
+            assert_eq!(app(&mut h).selected.as_ref().unwrap().sel, sel);
+            assert!(s.angle(&sel).abs() < 1e-6);
+            let q = s.quad(&sel);
+            let side = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+            assert!((side(q[0], q[1]) - 300.0).abs() < 0.01 && (side(q[1], q[2]) - 150.0).abs() < 0.01, "{q:?}");
+            if rotate == 0 {
+                shot(&mut h, &format!("27_{name}"));
+            }
+            let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+            let (bytes, size) = (pdf.to_bytes().unwrap(), pdf.page_box(s.page).size());
+            let px = [size.0 as f32, size.1 as f32];
+            let view = pdf_editor::pdfium::View { page_px: px, origin: [0.0; 2], size: px.map(|v| v as u32) };
+            let image = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap();
+            let v = s.page_box.to_view().apply(s.center(&sel));
+            for (dx, want) in [(-70.0, [255, 0, 0]), (70.0, right)] {
+                let i = (v.1 as usize * image.size[0] as usize + (v.0 + dx) as usize) * 4;
+                let got = &image.rgba[i..i + 3];
+                assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 12), "{name} {rotate} {dx}: {got:?}");
+            }
+            app(&mut h).undo();
+            assert!(scene(&mut h, 0).pictures.is_empty() && !dirty(&mut h));
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_no_picture_is_refused() {
+    let mut h = start(Some("chrome.pdf"));
+    let path = std::env::temp_dir().join(format!("pdf-editor-fake-{}.png", std::process::id()));
+    std::fs::write(&path, "not a picture").unwrap();
+    app(&mut h).add_picture(&path);
+    std::fs::remove_file(path).unwrap();
+    assert!(app(&mut h).message_text().unwrap().starts_with("Could not add"));
+    assert!(!dirty(&mut h));
+}
+
+#[test]
+fn paragraphs_are_selected_by_default_and_lines_wrap_with_single_letters() {
+    let mut h = open_texts("letters", 0, &PARAGRAPH);
+    let settings = App::new(&h.ctx, ENGINE.clone(), Settings::default());
+    assert_eq!(settings.granularity, Granularity::Paragraph);
+    app(&mut h).granularity = Granularity::Letter;
+    type_at_end(&mut h, "wrapped", " nicely");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now[0], PARAGRAPH[0].3);
+    assert_eq!(now[1], "nicely at the edge of a column by the program that wrote", "{now:#?}");
+    assert_eq!(now[2], "the file, and it ends here.");
+}
+
+fn open_paragraph<'a>(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> Ui<'a> {
+    let mut h = open_texts(name, rotate, texts);
+    app(&mut h).granularity = Granularity::Paragraph;
+    h
+}
+
+fn selected_text(h: &mut Ui) -> Vec<String> {
+    let s = scene(h, 0);
+    let sel = app(h).selected.clone().expect("nothing selected").sel;
+    s.parts(&sel).into_iter().map(|(l, units)| s.text(l, units).trim_end().to_string()).collect()
+}
+
+#[test]
+fn a_paragraph_is_selected_moved_and_deleted_as_a_whole() {
+    let mut h = open_paragraph("block", 0, &PARAGRAPH);
+    let p = word(&mut h, "column");
+    click(&mut h, p);
+    shot(&mut h, "30_paragraph");
+    assert_eq!(selected_text(&mut h), PARAGRAPH[..3].iter().map(|p| p.3).collect::<Vec<_>>());
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run_steps(90);
+    for (_, y, _, text) in &PARAGRAPH[..3] {
+        let (x0, _, y1) = extent(&mut h, text);
+        assert!((x0 - 82.0).abs() < 0.01 && (y1 - y).abs() < 0.01, "{x0} {y1}");
+    }
+    assert!((extent(&mut h, PARAGRAPH[3].3).0 - 72.0).abs() < 0.01);
+    assert_eq!(selected_text(&mut h).len(), 3, "still selected");
+    app(&mut h).set_color([1.0, 0.0, 0.0]);
+    app(&mut h).finish_adjust();
+    let s = scene(&mut h, 0);
+    let red = s.runs.iter().filter(|r| r.color == Some([1.0, 0.0, 0.0])).count();
+    assert_eq!(red, 3);
+    h.key_press(Key::Delete);
+    h.run_steps(3);
+    assert_eq!(trimmed(&mut h), [PARAGRAPH[3].3]);
+    app(&mut h).undo();
+    assert_eq!(trimmed(&mut h).len(), 4);
+}
+
+#[test]
+fn a_paragraph_is_edited_like_a_text_box() {
+    for rotate in [0, 90] {
+        let mut h = open_paragraph("box", rotate, &PARAGRAPH);
+        let right = extent(&mut h, PARAGRAPH[0].3).1;
+        // Behind the last letter of the first line.
+        let p = word(&mut h, "few") - if rotate == 0 { vec2(3.0, 0.0) } else { vec2(0.0, 3.0) };
+        double_click(&mut h, p);
+        keys(&mut h, Key::End, 1);
+        type_slowly(&mut h, " test test test test");
+        shot(&mut h, &format!("31_box_{rotate}"));
+        let now = trimmed(&mut h);
+        assert_eq!(
+            now,
+            [
+                "This paragraph has a few lines of text that were wrapped",
+                "test test test test at the edge of a column by the program",
+                "that wrote the file, and it ends here.",
+                "Another paragraph.",
+            ]
+        );
+        for line in &now[..3] {
+            assert!(extent(&mut h, line).1 < right + 1.0, "{line} is too long");
+        }
+        // Two lines further down in the same text.
+        keys(&mut h, Key::ArrowDown, 1);
+        keys(&mut h, Key::End, 1);
+        type_slowly(&mut h, " Really.");
+        assert!(trimmed(&mut h).contains(&"that wrote the file, and it ends here. Really.".into()));
+        keys(&mut h, Key::Enter, 1);
+        assert_eq!(selected_text(&mut h).len(), 3);
+        app(&mut h).undo();
+        assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    }
+}
+
+#[test]
+fn deleted_words_are_filled_up_from_below() {
+    let mut h = open_paragraph("fill", 0, &PARAGRAPH);
+    let p = word(&mut h, "text") - vec2(3.0, 0.0);
+    double_click(&mut h, p);
+    keys(&mut h, Key::Home, 1);
+    keys(&mut h, Key::Delete, "This paragraph has ".len());
+    assert_eq!(
+        trimmed(&mut h),
+        [
+            "a few lines of text that were wrapped at the edge of a",
+            "column by the program that wrote the file, and it ends",
+            "here.",
+            "Another paragraph.",
+        ]
+    );
+    // Everything, then something new.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    type_slowly(&mut h, "New");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h), ["New", "Another paragraph."]);
+}
+
+#[test]
+fn divided_words_grow_together_inside_a_line() {
+    let texts = [
+        (72.0, 700.0, 12.0, "This paragraph has forward-looking words and some state-"),
+        (72.0, 685.0, 12.0, "ments that were divided at the end of the line, forward-"),
+        (72.0, 670.0, 12.0, "looking or not."),
+    ];
+    let mut h = open_paragraph("divided", 0, &texts);
+    let p = word(&mut h, "some") - vec2(3.0, 0.0);
+    click_twice(&mut h, p);
+    type_slowly(&mut h, "very long ");
+    shot(&mut h, "32_divided");
+    let now = trimmed(&mut h).join(" ");
+    assert!(now.contains("long some statements that"), "{now}");
+    assert!(now.contains("line, forward-looking or not.") , "{now}");
+    keys(&mut h, Key::Backspace, 10);
+    assert_eq!(trimmed(&mut h), texts.map(|t| t.3), "the hyphens are back");
+}
+
+// ---- typed line breaks ---------------------------------------------------
+
+fn new_line(h: &mut Ui) {
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.run_steps(3);
+}
+
+/// Put the cursor in front of a word of a paragraph.
+fn cursor_before(h: &mut Ui, text: &str) {
+    let p = word(h, text) - vec2(3.0, 0.0);
+    click_twice(h, p);
+}
+
+#[test]
+fn shift_enter_starts_a_new_line() {
+    for rotate in [0, 90] {
+        let mut h = open_paragraph("break", rotate, &PARAGRAPH);
+        let p = word(&mut h, "few") - if rotate == 0 { vec2(3.0, 0.0) } else { vec2(0.0, 3.0) };
+        click_twice(&mut h, p);
+        new_line(&mut h);
+        shot(&mut h, &format!("40_break_{rotate}"));
+        let broken = [
+            "This paragraph has a",
+            "few lines of text that were wrapped at the edge of a",
+            "column by the program that wrote the file, and it ends",
+            "here.",
+            "Another paragraph.",
+        ];
+        assert_eq!(trimmed(&mut h), broken);
+        for (line, y) in broken.iter().zip([700.0, 685.0, 670.0, 655.0]) {
+            let (x0, _, baseline) = extent(&mut h, line);
+            assert!((x0 - 72.0).abs() < 0.01 && (baseline - y).abs() < 0.01, "{line}: {x0} {baseline}");
+        }
+        // The cursor is at the start of the new line.
+        type_slowly(&mut h, "very ");
+        assert_eq!(trimmed(&mut h)[1], "very few lines of text that were wrapped at the edge of a");
+        keys(&mut h, Key::Backspace, 5);
+        assert_eq!(trimmed(&mut h), broken);
+        keys(&mut h, Key::Enter, 1);
+        assert_eq!(trimmed(&mut h), broken, "Enter alone finishes");
+        app(&mut h).undo();
+        assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    }
+}
+
+#[test]
+fn a_new_line_can_be_taken_back() {
+    let mut h = open_paragraph("unbreak", 0, &PARAGRAPH);
+    cursor_before(&mut h, "few");
+    new_line(&mut h);
+    keys(&mut h, Key::Backspace, 1);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+    // Between the letters of a word, and with a selection.
+    keys(&mut h, Key::ArrowRight, 1);
+    new_line(&mut h);
+    assert_eq!(trimmed(&mut h)[..2], ["This paragraph has a f", "ew lines of text that were wrapped at the edge of a"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    new_line(&mut h);
+    type_slowly(&mut h, "New");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h), ["New", "Another paragraph."]);
+    assert!((extent(&mut h, "New").2 - 685.0).abs() < 0.01, "below an empty line");
+}
+
+#[test]
+fn empty_lines_can_be_typed() {
+    let mut h = open_paragraph("empty", 0, &PARAGRAPH);
+    // At the end of the paragraph.
+    let p = word(&mut h, "file,");
+    double_click(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    new_line(&mut h);
+    shot(&mut h, "41_empty_line");
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "nothing invisible is written");
+    type_slowly(&mut h, "Kind regards");
+    let y = extent(&mut h, "Kind regards");
+    assert!((y.0 - 72.0).abs() < 0.01 && (y.2 - 640.0).abs() < 0.01, "{y:?}");
+    // Up into the empty line.
+    keys(&mut h, Key::ArrowUp, 1);
+    type_slowly(&mut h, "x");
+    assert!((extent(&mut h, "x").2 - 655.0).abs() < 0.01);
+    keys(&mut h, Key::ArrowUp, 1);
+    keys(&mut h, Key::End, 1);
+    type_slowly(&mut h, "!");
+    assert_eq!(trimmed(&mut h)[2..5], ["file, and it ends here.!", "x", "Kind regards"]);
+    keys(&mut h, Key::Enter, 1);
+    let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+    let saved = Pdf::open(&bytes, &ENGINE).unwrap();
+    let s = Scene::build(&saved, saved.pages()[0], &ENGINE.std_widths);
+    assert_eq!(s.lines.len(), 6);
+}
+
+#[test]
+fn a_new_line_at_the_edge_of_a_line_keeps_the_others() {
+    // In front of the first word of a line, and behind the last one of the line above.
+    for at_end in [false, true] {
+        let mut h = open_paragraph("edge", 0, &PARAGRAPH);
+        if at_end {
+            cursor_before(&mut h, "few");
+            keys(&mut h, Key::End, 1);
+        } else {
+            cursor_before(&mut h, "at the");
+            keys(&mut h, Key::Home, 1);
+        }
+        new_line(&mut h);
+        assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+        type_slowly(&mut h, "So ");
+        assert_eq!(trimmed(&mut h)[0], PARAGRAPH[0].3);
+        assert!(trimmed(&mut h)[1].starts_with("So at the edge"), "{:#?}", trimmed(&mut h));
+    }
+}
+
+#[test]
+fn new_lines_work_in_single_lines_and_new_text() {
+    let texts = [(72.0, 700.0, 12.0, "Street and city"), (72.0, 600.0, 12.0, "Something else")];
+    let mut h = open_texts("single_break", 0, &texts);
+    let p = word(&mut h, "city") - vec2(3.0, 0.0);
+    click_twice(&mut h, p);
+    new_line(&mut h);
+    assert_eq!(trimmed(&mut h), ["Street and", "city", "Something else"]);
+    let y = extent(&mut h, "city").2;
+    assert!((y - 685.6).abs() < 0.01, "{y}");
+    keys(&mut h, Key::Enter, 1);
+    keys(&mut h, Key::Escape, 1);
+
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    h.get_by_label("Text").click();
+    h.run_steps(3);
+    let at = app(&mut h).page_area().center();
+    click(&mut h, at);
+    type_slowly(&mut h, "One");
+    new_line(&mut h);
+    type_slowly(&mut h, "Two");
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now[now.len() - 2..], ["One", "Two"]);
+    assert!((extent(&mut h, "One").0 - extent(&mut h, "Two").0).abs() < 0.01);
+}
+
+#[test]
+fn justified_text_can_be_broken() {
+    let mut h = start(Some("chrome.pdf"));
+    app(&mut h).granularity = Granularity::Paragraph;
+    let first = trimmed(&mut h)[1].clone();
+    let left = extent(&mut h, &first).0;
+    cursor_before(&mut h, "brown");
+    cursor_before(&mut h, "brown");
+    new_line(&mut h);
+    shot(&mut h, "42_justified_break");
+    let now = trimmed(&mut h);
+    assert_eq!(now[1], "The quick");
+    assert!(now[2].starts_with("brown fox"), "{now:#?}");
+    assert!((extent(&mut h, &now[2]).0 - left).abs() < 0.01);
+}
+
+#[test]
+fn a_right_click_on_text_offers_to_paste_and_a_new_line() {
+    for granularity in [Granularity::Paragraph, Granularity::Word] {
+        let mut h = open_texts("menu", 0, &PARAGRAPH);
+        app(&mut h).granularity = granularity;
+        app(&mut h).clipboard_has_text = || true;
+        let few = word(&mut h, "few") - vec2(3.0, 0.0);
+        right_click(&mut h, few);
+        shot(&mut h, "43_text_menu");
+        h.get_by_label_contains("Paste").click();
+        h.step();
+        let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        let asked = commands.contains(&egui::ViewportCommand::RequestPaste);
+        h.step();
+        let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(asked || commands.contains(&egui::ViewportCommand::RequestPaste));
+        // This is what the windowing library answers.
+        h.event(Event::Paste("quite ".into()));
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("Paste").is_none(), "the menu is closed");
+        assert!(trimmed(&mut h)[0].starts_with("This paragraph has a quite few"), "{:#?}", trimmed(&mut h));
+
+        let few = word(&mut h, "few") - vec2(3.0, 0.0);
+        right_click(&mut h, few);
+        h.get_by_label_contains("Add new line").click();
+        h.run_steps(5);
+        let now = trimmed(&mut h);
+        assert_eq!(now[0], "This paragraph has a quite", "{now:#?}");
+        assert!(now[1].starts_with("few lines of text"), "{now:#?}");
+
+        // Without text in the clipboard there is nothing to paste.
+        app(&mut h).clipboard_has_text = || false;
+        right_click(&mut h, few);
+        assert!(h.query_by_label_contains("Paste").is_none() && h.query_by_label_contains("Add new line").is_some());
+        // Escape closes the menu, but does not throw away the text.
+        keys(&mut h, Key::Escape, 1);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Add new line").is_none());
+        assert_eq!(trimmed(&mut h), now);
+        keys(&mut h, Key::Enter, 1);
+        assert_eq!(trimmed(&mut h), now);
+    }
+}
+
+#[test]
+fn pasting_replaces_the_selection_and_keeps_its_lines() {
+    let mut h = open_paragraph("paste", 0, &PARAGRAPH);
+    app(&mut h).clipboard_has_text = || true;
+    let few = word(&mut h, "few");
+    cursor_before(&mut h, "few");
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run_steps(2);
+    }
+    // On the selection the right-click leaves it as it is.
+    right_click(&mut h, few);
+    h.get_by_label_contains("Paste").click();
+    h.step();
+    h.event(Event::Paste("one\r\ntwo\nthree\n".into()));
+    h.run_steps(4);
+    let now = trimmed(&mut h);
+    assert_eq!(now[..2], ["This paragraph has a one", "two"], "{now:#?}");
+    assert!(now[2].starts_with("three lines of text"), "{now:#?}");
+    // Copied text has normal line ends.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Copy);
+    h.step();
+    let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    });
+    assert!(copied.unwrap().starts_with("This paragraph has a one\ntwo\nthree lines"));
+}
+
+#[test]
+fn a_right_click_elsewhere_finishes_typing() {
+    let mut h = open_paragraph("elsewhere", 0, &PARAGRAPH);
+    cursor_before(&mut h, "few");
+    type_slowly(&mut h, "very ");
+    let p = word(&mut h, "Another");
+    right_click(&mut h, p);
+    assert!(dirty(&mut h), "the first text is finished");
+    h.get_by_label_contains("Add new line").click();
+    h.run_steps(5);
+    keys(&mut h, Key::Enter, 1);
+    // Nothing happens where there is no text.
+    let empty = p + vec2(0.0, 150.0);
+    right_click(&mut h, empty);
+    assert!(h.query_by_label_contains("Add new line").is_none() && app(&mut h).selected.is_none());
+}
+
+// ---- copying and pasting -------------------------------------------------
+
+/// Text that was put into the clipboard in the last frame.
+fn copied(h: &Ui) -> Option<String> {
+    h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    })
+}
+
+fn asks_to_paste(h: &Ui) -> bool {
+    h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::RequestPaste)
+}
+
+fn ctrl_key(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL }
+}
+
+/// Copy with Ctrl, or do what the windowing library makes of ⌘.
+fn copy(h: &mut Ui, ctrl: bool) -> Option<String> {
+    if ctrl {
+        h.event(ctrl_key(Key::C));
+    } else {
+        h.event(Event::Copy);
+    }
+    h.step();
+    copied(h)
+}
+
+/// Click an entry of the menu and return what it copies.
+fn copy_from_menu(h: &mut Ui, label: &str) -> Option<String> {
+    let p = h.get_by_label_contains(label).rect().center();
+    h.event(Event::PointerMoved(p));
+    h.step();
+    // One event for each frame, so that the output is the one of the click.
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    copied(h)
+}
+
+const DIVIDED: [(f64, f64, f64, &str); 4] = [
+    (72.0, 700.0, 12.0, "This paragraph has forward-looking words and some state-"),
+    (72.0, 685.0, 12.0, "ments that were divided at the end of the line, forward-"),
+    (72.0, 670.0, 12.0, "looking or not."),
+    (72.0, 600.0, 12.0, "Another paragraph."),
+];
+const JOINED: &str = "This paragraph has forward-looking words and some statements \
+    that were divided at the end of the line, forward-looking or not.";
+
+#[test]
+fn selected_text_is_copied_with_the_keyboard() {
+    let mut h = open_paragraph("copy", 0, &DIVIDED);
+    for ctrl in [false, cfg!(target_os = "macos")] {
+        for (granularity, text) in [
+            (Granularity::Paragraph, JOINED),
+            (Granularity::Line, DIVIDED[1].3),
+            (Granularity::Word, "divided"),
+        ] {
+            keys(&mut h, Key::Escape, 1);
+            app(&mut h).granularity = granularity;
+            assert_eq!(copy(&mut h, ctrl), None, "nothing is selected");
+            let p = word(&mut h, "divided");
+            click(&mut h, p);
+            assert_eq!(copy(&mut h, ctrl).as_deref(), Some(text));
+        }
+    }
+    assert!(!dirty(&mut h));
+}
+
+#[test]
+fn marked_text_is_copied_while_typing() {
+    let mut h = open_paragraph("copy_marked", 0, &DIVIDED);
+    // From one line into the next, with the mouse.
+    let (from, to) = (word(&mut h, "some") - vec2(3.0, 0.0), word(&mut h, "that were") - vec2(3.0, 0.0));
+    double_click(&mut h, from);
+    drag(&mut h, from, &[from + vec2(20.0, 0.0), to]);
+    shot(&mut h, "44_marked");
+    for ctrl in [false, cfg!(target_os = "macos")] {
+        assert_eq!(copy(&mut h, ctrl).as_deref(), Some("some statements "));
+    }
+    // The menu leaves the marked text as it is.
+    let on_it = word(&mut h, "some");
+    right_click(&mut h, on_it);
+    shot(&mut h, "45_copy_menu");
+    assert_eq!(copy_from_menu(&mut h, "Copy").as_deref(), Some("some statements "));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Copy").is_none(), "the menu is closed");
+    // And typing goes on: the marked text is replaced.
+    type_slowly(&mut h, "x ");
+    assert!(trimmed(&mut h)[0].contains("words and x that were"), "{:#?}", trimmed(&mut h));
+}
+
+#[test]
+fn the_menu_copies_what_a_click_would_select() {
+    for (granularity, label, text) in [
+        (Granularity::Paragraph, "Copy paragraph", JOINED),
+        (Granularity::Line, "Copy line", DIVIDED[1].3),
+        (Granularity::Word, "Copy word", "divided"),
+    ] {
+        let mut h = open_texts("copy_menu", 0, &DIVIDED);
+        app(&mut h).granularity = granularity;
+        let p = word(&mut h, "divided");
+        right_click(&mut h, p);
+        assert_eq!(copy_from_menu(&mut h, label).as_deref(), Some(text));
+        keys(&mut h, Key::Enter, 1);
+        assert!(!dirty(&mut h));
+    }
+}
+
+#[test]
+fn ctrl_v_asks_for_the_clipboard() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = open_paragraph("ctrl_v", 0, &PARAGRAPH);
+    cursor_before(&mut h, "few");
+    h.event(ctrl_key(Key::V));
+    h.step();
+    assert!(asks_to_paste(&h));
+    h.event(Event::Paste("very ".into()));
+    h.run_steps(3);
+    assert!(trimmed(&mut h)[0].starts_with("This paragraph has a very few"));
+}
+
+#[test]
+fn text_is_pasted_where_the_pointer_is() {
+    let mut h = open_paragraph("paste_at", 0, &PARAGRAPH);
+    // On an empty place it is new text.
+    let empty = word(&mut h, "Another") + vec2(0.0, 200.0);
+    h.event(Event::PointerMoved(empty));
+    h.step();
+    h.event(Event::Paste("First\nSecond".into()));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h);
+    assert_eq!(now[now.len() - 2..], ["First", "Second"]);
+    let p = word(&mut h, "First");
+    assert!((p.y - empty.y).abs() < 8.0 && (p.x - empty.x).abs() < 12.0, "{p:?} {empty:?}");
+    app(&mut h).undo();
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    // On text it goes into that.
+    let few = word(&mut h, "few") - vec2(3.0, 0.0);
+    h.event(Event::PointerMoved(few));
+    h.step();
+    h.event(Event::Paste("very ".into()));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    assert!(trimmed(&mut h)[0].starts_with("This paragraph has a very few"), "{:#?}", trimmed(&mut h));
+    app(&mut h).undo();
+    // Without the pointer on a page, in the middle of the page.
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    h.event(Event::Paste("Middle".into()));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h).last().unwrap(), "Middle");
+}
+
+#[test]
+fn the_menu_pastes_new_text_on_an_empty_place() {
+    let mut h = open_paragraph("paste_menu", 0, &PARAGRAPH);
+    let empty = word(&mut h, "Another") + vec2(100.0, 200.0);
+    // There is no menu without something to paste.
+    right_click(&mut h, empty);
+    assert!(h.query_by_label_contains("Paste").is_none());
+    app(&mut h).clipboard_has_text = || true;
+    right_click(&mut h, empty);
+    shot(&mut h, "46_paste_menu");
+    assert!(h.query_by_label_contains("Copy").is_none() && h.query_by_label_contains("Add new line").is_none());
+    // A click elsewhere only closes it.
+    click(&mut h, empty + vec2(-150.0, 100.0));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Paste").is_none() && !dirty(&mut h));
+    right_click(&mut h, empty);
+    copy_from_menu(&mut h, "Paste");
+    assert!(asks_to_paste(&h));
+    h.event(Event::Paste("New".into()));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h).last().unwrap(), "New");
+    let p = word(&mut h, "New");
+    assert!((p - empty).length() < 14.0, "not where the menu entry was: {p:?} {empty:?}");
+}
+
+#[test]
+fn copying_something_else_says_why_not() {
+    let mut h = start(Some("chrome.pdf"));
+    select_picture(&mut h);
+    assert_eq!(copy(&mut h, false), None);
+    assert_eq!(app(&mut h).message_text(), Some("Only text can be copied"));
+}
+
+// ---- line spacing --------------------------------------------------------
+
+fn baselines(h: &mut Ui, texts: &[&str]) -> Vec<f64> {
+    texts.iter().map(|t| extent(h, t).2).collect()
+}
+
+fn assert_near(is: &[f64], expected: &[f64]) {
+    let same = is.len() == expected.len() && is.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.02);
+    assert!(same, "{is:?}, expected {expected:?}");
+}
+
+fn click_button(h: &mut Ui, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(5);
+}
+
+#[test]
+fn line_spacing_is_chosen_in_the_panel() {
+    let texts = PARAGRAPH.map(|p| p.3);
+    // Helvetica 12 pt, so 1.0 is 14.4 pt.
+    for rotate in [0, 90] {
+        let mut h = open_paragraph("spacing", rotate, &PARAGRAPH);
+        let p = word(&mut h, "few");
+        click(&mut h, p);
+        assert!((app(&mut h).line_spacing().unwrap() - 15.0 / 14.4).abs() < 1e-6);
+        click_button(&mut h, "1.5");
+        shot(&mut h, &format!("50_spacing_{rotate}"));
+        assert_near(&baselines(&mut h, &texts[..3]), &[700.0, 678.4, 656.8]);
+        assert_eq!(trimmed(&mut h), texts);
+        assert_eq!(selected_text(&mut h).len(), 3, "still selected");
+        click_button(&mut h, "2.0");
+        assert_near(&baselines(&mut h, &texts[..3]), &[700.0, 671.2, 642.4]);
+        // It can be selected as a whole again, and gets smaller, too.
+        keys(&mut h, Key::Escape, 1);
+        let p = word(&mut h, "column");
+        click(&mut h, p);
+        assert_eq!(selected_text(&mut h).len(), 3);
+        assert!((app(&mut h).line_spacing().unwrap() - 2.0).abs() < 1e-3);
+        click_button(&mut h, "1.0");
+        assert_near(&baselines(&mut h, &texts[..3]), &[700.0, 685.6, 671.2]);
+        for _ in 0..3 {
+            app(&mut h).undo();
+        }
+        assert_near(&baselines(&mut h, &texts), &[700.0, 685.0, 670.0, 600.0]);
+        assert!(!dirty(&mut h));
+    }
+}
+
+#[test]
+fn line_spacing_moves_what_is_below() {
+    let mut texts = PARAGRAPH;
+    texts[3].1 = 640.0;
+    let mut h = open_paragraph("spacing_room", 0, &texts);
+    let p = word(&mut h, "few");
+    click(&mut h, p);
+    click_button(&mut h, "2.0");
+    let below = extent(&mut h, "Another paragraph.").2;
+    assert!(below < 642.4 - 20.0, "{below}");
+    app(&mut h).undo();
+    assert_near(&[extent(&mut h, "Another paragraph.").2], &[640.0]);
+}
+
+#[test]
+fn a_paragraph_can_be_spread_over_two_pages() {
+    let line = |i: usize| (72.0, 200.0 - 15.0 * i as f64, 12.0, PARAGRAPH[i % 2].3);
+    let texts: Vec<_> = (0..9).map(line).collect();
+    let mut h = open_paragraph("spacing_pages", 0, &texts);
+    let p = word(&mut h, "few");
+    click(&mut h, p);
+    assert_eq!(selected_text(&mut h).len(), 9);
+    click_button(&mut h, "2.0");
+    assert_eq!(page_count(&mut h), 2);
+    let (first, second) = (lines(&mut h, 0).len(), lines(&mut h, 1).len());
+    assert!(first >= 4 && second >= 2 && first + second == 9, "{first} + {second}");
+    assert_eq!(selected_text(&mut h).len(), first, "what is still on this page");
+    assert_eq!(app(&mut h).message_text(), Some("What no longer fits is on a new page"));
+    app(&mut h).undo();
+    h.run_steps(3);
+    assert_eq!((page_count(&mut h), lines(&mut h, 0).len()), (1, 9));
+}
+
+#[test]
+fn line_spacing_is_only_for_several_lines() {
+    let mut h = open_paragraph("spacing_none", 0, &PARAGRAPH);
+    let p = word(&mut h, "Another");
+    click(&mut h, p);
+    h.run_steps(2);
+    assert!(app(&mut h).selected.is_some() && h.query_by_label("Line spacing").is_none());
+    // Lines that were just typed belong together.
+    app(&mut h).granularity = Granularity::Line;
+    click_button(&mut h, "Add");
+    keys(&mut h, Key::Escape, 1);
+    keys(&mut h, Key::Escape, 1);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Text");
+    let at = app(&mut h).page_area().center();
+    click(&mut h, at);
+    type_slowly(&mut h, "One");
+    new_line(&mut h);
+    new_line(&mut h);
+    type_slowly(&mut h, "Two");
+    new_line(&mut h);
+    type_slowly(&mut h, "Three");
+    keys(&mut h, Key::Enter, 1);
+    let words = ["One", "Two", "Three"];
+    let before = baselines(&mut h, &words);
+    assert!((app(&mut h).line_spacing().unwrap() - 1.0).abs() < 1e-3);
+    click_button(&mut h, "1.5");
+    let now = baselines(&mut h, &words);
+    // The empty line grows as well.
+    let expected: Vec<f64> = before.iter().map(|y| before[0] + 1.5 * (y - before[0])).collect();
+    assert_near(&now, &expected);
+}
+
+#[test]
+fn separate_lines_far_apart_are_no_paragraph() {
+    let far = |third: &'static str| {
+        [
+            (72.0, 700.0, 12.0, "This is the first sentence, and it stands alone in its own long line."),
+            (72.0, 671.0, 12.0, "Then comes the second sentence, which stands alone as well."),
+            (72.0, 642.0, 12.0, third),
+        ]
+    };
+    let mut h = open_paragraph("far", 0, &far("The end."));
+    let p = word(&mut h, "first");
+    click(&mut h, p);
+    assert_eq!(selected_text(&mut h).len(), 1);
+}
+
+// ---- looks while typing --------------------------------------------------
+
+/// Color of the first letter of a word on the first page.
+fn color_of(h: &mut Ui, text: &str) -> [f32; 3] {
+    let s = scene(h, 0);
+    let find = |i| Some((i, s.text(i, 0..s.lines[i].units.len()).find(text)?));
+    let (line, at) = (0..s.lines.len()).find_map(find).unwrap_or_else(|| panic!("{text} not found"));
+    s.run_of(line, &(at..at + 1)).color.unwrap_or([0.0; 3])
+}
+
+const RED: [f32; 3] = [1.0, 0.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+const BLACK: [f32; 3] = [0.0; 3];
+
+#[test]
+fn a_double_click_marks_the_word() {
+    for rotate in [0, 90] {
+        let mut h = open_paragraph("mark", rotate, &PARAGRAPH);
+        let p = word(&mut h, "column");
+        double_click(&mut h, p);
+        shot(&mut h, &format!("60_marked_{rotate}"));
+        h.event(Event::Text("page".into()));
+        h.run_steps(3);
+        assert!(trimmed(&mut h)[1].starts_with("at the edge of a page by the"), "{:?}", trimmed(&mut h));
+        // Again while typing, and a little beside the word.
+        h.run_steps(20);
+        let p = word(&mut h, "few") - if rotate == 0 { vec2(3.0, 0.0) } else { vec2(0.0, 2.0) };
+        double_click(&mut h, p);
+        h.event(Event::Text("lot of".into()));
+        h.run_steps(3);
+        assert!(trimmed(&mut h)[0].starts_with("This paragraph has a lot of lines"), "{:?}", trimmed(&mut h));
+    }
+}
+
+#[test]
+fn everything_can_be_changed_while_typing() {
+    let mut h = open_paragraph("looks", 0, &PARAGRAPH);
+    let p = word(&mut h, "few");
+    click_twice(&mut h, p);
+    for label in ["Rotation", "Position (pt)", "Font size (pt)", "Line spacing", "Color", "Font", "Delete"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+    }
+    app(&mut h).set_color(BLUE);
+    h.run_steps(3);
+    click_button(&mut h, "1.5");
+    // Typing goes on where it was.
+    type_slowly(&mut h, "x");
+    assert_eq!(color_of(&mut h, "column"), BLUE);
+    assert_eq!(color_of(&mut h, "Another"), BLACK);
+    let heights: Vec<f64> = scene(&mut h, 0).lines.iter().map(|l| l.frame.f).collect();
+    assert_near(&heights[..3], &[700.0, 678.4, 656.8]);
+    shot(&mut h, "61_looks");
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(selected_text(&mut h).len(), 3);
+    app(&mut h).undo();
+    h.run_steps(3);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3), "one undo step");
+    assert_eq!(color_of(&mut h, "column"), BLACK);
+    assert!(!dirty(&mut h));
+}
+
+#[test]
+fn only_marked_words_get_the_color() {
+    let mut h = open_paragraph("mark_color", 0, &PARAGRAPH);
+    let p = word(&mut h, "column");
+    double_click(&mut h, p);
+    app(&mut h).set_color(RED);
+    h.run_steps(3);
+    let all = |h: &mut Ui| ["edge", "column", "by the"].map(|w| color_of(h, w));
+    assert_eq!(all(&mut h), [BLACK, RED, BLACK]);
+    shot(&mut h, "62_red_word");
+    // The color stays with the word when there is more text in front of it.
+    h.run_steps(20);
+    let p = word(&mut h, "few");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "surprisingly large number of");
+    assert_eq!(all(&mut h), [BLACK, RED, BLACK]);
+    assert_eq!(color_of(&mut h, "number"), BLACK);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(all(&mut h), [BLACK, RED, BLACK]);
+    // And when it is edited once more.
+    h.run_steps(20);
+    let p = word(&mut h, "column");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "table");
+    assert_eq!(["edge", "table", "by the"].map(|w| color_of(&mut h, w)), [BLACK, RED, BLACK]);
+}
+
+#[test]
+fn numbers_in_the_panel_are_not_typed_on_the_page() {
+    let mut h = open_paragraph("number", 0, &PARAGRAPH);
+    let p = word(&mut h, "few");
+    click_twice(&mut h, p);
+    let size = h.get_by_value("12.0").rect().center();
+    click(&mut h, size);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Text("18".into()));
+    h.run_steps(2);
+    keys(&mut h, Key::Enter, 1);
+    assert!(h.query_by_label("Editing text").is_some(), "Enter was for the number");
+    let s = scene(&mut h, 0);
+    assert!((s.lines[0].size - 18.0).abs() < 0.01, "{}", s.lines[0].size);
+    assert!(!trimmed(&mut h).concat().contains("18"));
+    // A click elsewhere completes the number as well, and ends typing.
+    let size = h.get_by_value("18.0").rect().center();
+    click(&mut h, size);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Text("9".into()));
+    h.run_steps(2);
+    let away = app(&mut h).page_area().center() + vec2(0.0, 200.0);
+    click(&mut h, away);
+    h.run_steps(3);
+    assert!(h.query_by_label("Editing text").is_none());
+    let s = scene(&mut h, 0);
+    assert!((s.lines[0].size - 9.0).abs() < 0.01, "{}", s.lines[0].size);
+}
+
+#[test]
+fn turned_and_moved_text_can_be_typed_in() {
+    let mut h = open_paragraph("turned", 0, &PARAGRAPH);
+    let p = word(&mut h, "few");
+    click_twice(&mut h, p);
+    click_button(&mut h, "+90°");
+    // The mouse finds the letters where they are now.
+    h.run_steps(20);
+    let p = word(&mut h, "column");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "page");
+    shot(&mut h, "63_turned");
+    assert!(trimmed(&mut h).iter().any(|l| l.contains("edge of a page by")), "{:?}", trimmed(&mut h));
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(selected_text(&mut h).len(), 3);
+    app(&mut h).undo();
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+}
+
+#[test]
+fn text_can_be_deleted_while_typing() {
+    let mut h = open_paragraph("delete_typing", 0, &PARAGRAPH);
+    let p = word(&mut h, "few");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "many");
+    // The other one deletes pages.
+    let buttons: Vec<_> = h.query_all_by_label("Delete").map(|n| n.rect().center()).collect();
+    let right = buttons.into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    click(&mut h, right);
+    h.run_steps(5);
+    assert_eq!(trimmed(&mut h), ["Another paragraph."]);
+    app(&mut h).undo();
+    assert!(trimmed(&mut h)[0].starts_with("This paragraph has a many lines"));
+}
+
+#[test]
+fn invisible_spaces_at_line_ends_are_not_shown() {
+    let spaced = |(x, y, size, text): (f64, f64, f64, &'static str)| (x, y, size, &*format!("{text}  ").leak());
+    let texts = PARAGRAPH.map(spaced);
+    for (word_at, whole_line) in [("Another", true), ("few", false)] {
+        let mut h = open_paragraph("spaces", 0, &texts);
+        let p = word(&mut h, word_at);
+        click_twice(&mut h, p);
+        keys(&mut h, Key::End, 1);
+        type_slowly(&mut h, "x");
+        let now = trimmed(&mut h);
+        assert!(now.concat().contains(if whole_line { "paragraph.x" } else { "wrappedx" }), "{now:?}");
+        // A space that is typed is really there, and so is one that is deleted not.
+        keys(&mut h, Key::Backspace, 1);
+        type_slowly(&mut h, " y");
+        let now = trimmed(&mut h).join(" ");
+        assert!(now.contains(if whole_line { "paragraph. y" } else { "wrapped y at the" }), "{now}");
+        assert!(!now.contains("  "), "{now}");
+        keys(&mut h, Key::Backspace, 2);
+        assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+        new_line(&mut h);
+        type_slowly(&mut h, "z");
+        assert!(lines(&mut h, 0).iter().any(|l| l.starts_with('z')), "{:?}", lines(&mut h, 0));
+    }
+    // Clicking behind the text puts the cursor right behind its last letter.
+    let mut h = open_paragraph("spaces_click", 0, &texts);
+    let p = word(&mut h, "Another");
+    click_twice(&mut h, p);
+    h.run_steps(20);
+    let s = scene(&mut h, 0);
+    let last = s.lines[3].units.iter().rfind(|u| !u.is_space()).unwrap();
+    let end = app(&mut h).screen_pos(s.page, s.lines[3].frame.apply((last.x1 + 2.0, 4.0))).unwrap();
+    click(&mut h, end);
+    type_slowly(&mut h, "x");
+    assert_eq!(trimmed(&mut h)[3], "Another paragraph.x");
+    // Lines that grow together have one space between their words.
+    let mut h = open_paragraph("spaces_join", 0, &texts);
+    let p = word(&mut h, "few");
+    double_click(&mut h, p);
+    keys(&mut h, Key::Backspace, 1);
+    keys(&mut h, Key::Delete, 1);
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::ALT, Key::Delete);
+        h.run_steps(2);
+    }
+    // The spaces on both sides of the deleted words were real.
+    keys(&mut h, Key::Delete, 1);
+    let now = trimmed(&mut h).join(" ");
+    assert!(!now.contains("  ") && now.contains("wrapped at the edge"), "{now}");
+}
+
+// ---- typed lines belong together -----------------------------------------
+
+/// The text of the paragraph a click selects.
+fn clicked(h: &mut Ui, text: &str) -> Vec<String> {
+    app(h).selected = None;
+    h.run_steps(20);
+    let p = word(h, text);
+    click(h, p);
+    h.run_steps(2);
+    selected_text(h).iter().map(|t| t.trim().to_string()).collect()
+}
+
+fn heights(h: &mut Ui) -> Vec<f64> {
+    scene(h, 0).lines.iter().map(|l| (l.frame.f * 10.0).round() / 10.0).collect()
+}
+
+#[test]
+fn typed_lines_belong_to_the_paragraph() {
+    for rotate in [0, 90] {
+        let mut h = open_paragraph("typed_lines", rotate, &PARAGRAPH);
+        let p = word(&mut h, "few");
+        click_twice(&mut h, p);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        keys(&mut h, Key::ArrowRight, 1);
+        for text in ["dddd", "ddd", "eee"] {
+            new_line(&mut h);
+            type_slowly(&mut h, text);
+        }
+        keys(&mut h, Key::Enter, 1);
+        let all = ["This paragraph has a few lines of text that were wrapped", "at the edge of a column by the program that wrote the", "file, and it ends here.", "dddd", "ddd", "eee"];
+        for text in ["few", "column", "dddd", "eee"] {
+            assert_eq!(clicked(&mut h, text), all, "{text}");
+        }
+        assert_eq!(clicked(&mut h, "Another"), ["Another paragraph."]);
+        // Also after it was saved and opened again.
+        let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+        let engine = pdf_editor::pdfium::Engine::start().unwrap();
+        let pdf = pdf_editor::document::Pdf::open(&bytes, &engine).unwrap();
+        let s = pdf_editor::scene::Scene::build(&pdf, pdf.pages()[0], &engine.std_widths);
+        assert_eq!((0..s.lines.len()).map(|i| s.breaks(i)).collect::<Vec<_>>(), [0, 0, 0, 1, 1, 1, 0]);
+        // And after a change of all of it.
+        let before = heights(&mut h);
+        clicked(&mut h, "ddd");
+        app(&mut h).set_color(RED);
+        h.run_steps(3);
+        app(&mut h).finish_adjust();
+        assert_eq!(clicked(&mut h, "few"), all);
+        assert_eq!(heights(&mut h), before);
+        click_button(&mut h, "1.5");
+        assert_eq!(clicked(&mut h, "eee"), all);
+        shot(&mut h, &format!("70_typed_lines_{rotate}"));
+        // Text that gets longer still wraps in front of them.
+        let p = word(&mut h, "few");
+        click_twice(&mut h, p);
+        type_slowly(&mut h, "surprisingly long and winding, but still quite a ");
+        keys(&mut h, Key::Enter, 1);
+        let now = clicked(&mut h, "few");
+        assert_eq!(now[now.len() - 3..], ["dddd", "ddd", "eee"], "{now:?}");
+        assert!(now.len() == 7 && now[3].ends_with("ends here."), "{now:?}");
+    }
+}
+
+#[test]
+fn typed_empty_lines_can_be_edited_again() {
+    let mut h = open_paragraph("empty_lines", 0, &PARAGRAPH);
+    let p = word(&mut h, "Another");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    new_line(&mut h);
+    type_slowly(&mut h, "Two");
+    new_line(&mut h);
+    type_slowly(&mut h, "Three");
+    keys(&mut h, Key::Enter, 1);
+    let all = ["Another paragraph.", "Two", "Three"];
+    assert_eq!(clicked(&mut h, "Three"), all);
+    let y = heights(&mut h)[3..].to_vec();
+    let step = y[1] - y[2];
+    assert!((y[0] - y[1] - 2.0 * step).abs() < 0.11, "{y:?}");
+    // Nothing moves only because it is edited.
+    let p = word(&mut h, "Two");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(heights(&mut h)[3..], y);
+    // The cursor goes through the empty line, where something can be typed.
+    h.run_steps(20);
+    let p = word(&mut h, "Two");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::ArrowUp, 1);
+    type_slowly(&mut h, "One");
+    assert_eq!(trimmed(&mut h)[3..], ["Another paragraph.", "One", "Two", "Three"]);
+    assert_eq!(heights(&mut h)[3..], [y[0], y[0] - step, y[1], y[2]].map(|y| (y * 10.0).round() / 10.0));
+    keys(&mut h, Key::Backspace, 3);
+    assert_eq!(heights(&mut h)[3..], y);
+    // Without the empty line, everything below moves up.
+    keys(&mut h, Key::Backspace, 1);
+    assert_eq!(trimmed(&mut h)[3..], all);
+    assert_near(&heights(&mut h)[3..], &[y[0], y[0] - step, y[0] - 2.0 * step]);
+    // One more, and the lines are one.
+    keys(&mut h, Key::Delete, 1);
+    assert_eq!(trimmed(&mut h)[3..], ["Another paragraph.Two", "Three"]);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(clicked(&mut h, "Three"), ["Another paragraph.Two", "Three"]);
+    // All text of a line in the middle can go.
+    for _ in 0..4 {
+        app(&mut h).undo();
+    }
+    h.run_steps(3);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+}
+
+#[test]
+fn a_typed_line_can_lose_its_text() {
+    let mut h = open_paragraph("lost_line", 0, &PARAGRAPH);
+    let p = word(&mut h, "Another");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    for text in ["Two", "Three"] {
+        new_line(&mut h);
+        type_slowly(&mut h, text);
+    }
+    keys(&mut h, Key::Enter, 1);
+    for text in ["Two", "Three"] {
+        let y = heights(&mut h)[3..].to_vec();
+        h.run_steps(20);
+        let p = word(&mut h, text);
+        click_twice(&mut h, p);
+        h.run_steps(20);
+        double_click(&mut h, p);
+        keys(&mut h, Key::Backspace, 1);
+        // What is typed there again gets the same place.
+        type_slowly(&mut h, "New");
+        assert_eq!(heights(&mut h)[3..], y, "{text}");
+        keys(&mut h, Key::Backspace, 3);
+        keys(&mut h, Key::Enter, 1);
+        let left = if text == "Two" { &["Another paragraph.", "Three"][..] } else { &["Another paragraph."] };
+        assert_eq!(clicked(&mut h, "Another"), left);
+    }
+}
+
+#[test]
+fn an_address_stays_one_text() {
+    let mut h = open_paragraph("address", 0, &PARAGRAPH);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Text");
+    let at = app(&mut h).page_area().center();
+    click(&mut h, at);
+    for (i, text) in ["Jane Doe", "Long Street 1", "12345 Town"].into_iter().enumerate() {
+        if i > 0 {
+            new_line(&mut h);
+        }
+        type_slowly(&mut h, text);
+    }
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(clicked(&mut h, "Street"), ["Jane Doe", "Long Street 1", "12345 Town"]);
+    assert!(h.query_by_label("Line spacing").is_some());
+}
+
+// ---- making room ---------------------------------------------------------
+
+/// A file with these page contents. Fonts: F1; pictures: Im. A link is on the
+/// first page at `link`.
+fn open_pages<'a>(name: &str, rotate: i32, contents: &[String], link: Option<[i32; 4]>) -> Ui<'a> {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.7");
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+    });
+    let picture = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 1, "BitsPerComponent" => 8,
+        "ColorSpace" => "DeviceRGB",
+    };
+    let picture = doc.add_object(Stream::new(picture, vec![200, 60, 60, 60, 60, 200]));
+    let tree = doc.new_object_id();
+    let mut kids: Vec<Object> = vec![];
+    for (i, content) in contents.iter().enumerate() {
+        let content = doc.add_object(Stream::new(Default::default(), content.clone().into_bytes()));
+        let mut page = dictionary! {
+            "Type" => "Page", "Parent" => tree, "Contents" => content, "Rotate" => rotate,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font }, "XObject" => dictionary! { "Im" => picture },
+            },
+        };
+        if let Some(rect) = link.filter(|_| i == 0) {
+            let link = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link", "Rect" => rect.map(Object::from).to_vec(),
+                "A" => dictionary! { "S" => "URI", "URI" => Object::string_literal("https://example.com") },
+            });
+            page.set("Annots", vec![link.into()]);
+        }
+        kids.push(doc.add_object(page).into());
+    }
+    doc.objects.insert(tree, dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }.into());
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    doc.trailer.set("Root", root);
+    let path = std::env::temp_dir().join(format!("pdf-editor-{name}-{}.pdf", std::process::id()));
+    doc.save(&path).unwrap();
+    let mut h = start(None);
+    app(&mut h).open_path(&path);
+    std::fs::remove_file(path).unwrap();
+    app(&mut h).granularity = Granularity::Paragraph;
+    settle(&mut h);
+    h
+}
+
+fn text(x: f64, y: f64, text: &str) -> String {
+    format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+/// Baseline of the first line that begins with this text on a page.
+fn height(h: &mut Ui, page: usize, start: &str) -> f64 {
+    let s = scene(h, page);
+    let at = (0..s.lines.len()).find(|i| s.text(*i, 0..s.lines[*i].units.len()).starts_with(start));
+    s.lines[at.unwrap_or_else(|| panic!("{start:?} not in {:#?}", lines(h, page)))].frame.f
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.02
+}
+
+const WRAPPED: [&str; 3] = [
+    "This paragraph has a few lines of text that were wrapped",
+    "at the edge of a column by the program that wrote the",
+    "file, and it ends here.",
+];
+
+fn wrapped(x: f64, y: f64) -> String {
+    WRAPPED.iter().enumerate().map(|(i, t)| text(x, y - 15.0 * i as f64, t)).collect()
+}
+
+/// Longer than one line, so that a line is added.
+const LONGER: &str = " It goes on and on, because there is a lot to say about it";
+
+#[test]
+fn what_is_below_moves_down_until_a_gap_is_large_enough() {
+    for rotate in [0, 90] {
+        let page = wrapped(72.0, 700.0)
+            + "0.8 0.9 1 rg 70 560 300 60 re f 0 g\n"
+            + &text(80.0, 600.0, "In a box")
+            + "72 540 m 340 540 l S\n"
+            + "q 100 0 0 50 72 470 cm /Im Do Q\n"
+            + &text(72.0, 200.0, "Signature");
+        let mut h = open_pages("push", rotate, &[page], Some([78, 595, 130, 615]));
+        // Lower edge of the text 667.4, box from 620: more than two lines, which
+        // are used up first.
+        type_at_end(&mut h, "ends", LONGER);
+        assert!(near(height(&mut h, 0, "In a box"), 600.0));
+        type_slowly(&mut h, LONGER);
+        type_slowly(&mut h, LONGER);
+        shot(&mut h, &format!("40_push_{rotate}"));
+        let down = 600.0 - height(&mut h, 0, "In a box");
+        assert!((10.0..45.0).contains(&down), "{down}");
+        let s = scene(&mut h, 0);
+        let tops: Vec<f64> = s.drawings.iter().map(|d| d.area.y1).collect();
+        assert!(near(tops[0], 620.25 - down) && near(tops[1], 540.25 - down), "{tops:?}");
+        assert!(near(s.pictures[0].matrix.f, 470.0 - down));
+        assert!(near(height(&mut h, 0, "Signature"), 200.0), "enough space above it");
+        let link = |h: &mut Ui| {
+            let pdf = &app(h).open.as_ref().unwrap().pdf;
+            let list = pdf.page_dict(pdf.pages()[0]).get(b"Annots").unwrap().as_array().unwrap();
+            let link = pdf.doc.get_dictionary(list[0].as_reference().unwrap()).unwrap();
+            f64::from(link.get(b"Rect").unwrap().as_array().unwrap()[1].as_float().unwrap())
+        };
+        assert!(near(link(&mut h), 595.0 - down));
+        // Everything comes back when the text gets shorter again.
+        keys(&mut h, Key::Backspace, 3 * LONGER.len());
+        assert!(near(height(&mut h, 0, "In a box"), 600.0) && near(link(&mut h), 595.0));
+        type_slowly(&mut h, &LONGER.repeat(3));
+        keys(&mut h, Key::Enter, 1);
+        assert!(!near(height(&mut h, 0, "In a box"), 600.0));
+        app(&mut h).undo();
+        assert!(near(height(&mut h, 0, "In a box"), 600.0) && !dirty(&mut h), "one undo step");
+    }
+}
+
+#[test]
+fn nothing_moves_if_that_is_turned_off() {
+    let path = std::env::temp_dir().join(format!("pdf-editor-room-{}/settings.txt", std::process::id()));
+    let page = wrapped(72.0, 700.0) + &wrapped(72.0, 640.0);
+    let mut h = open_pages("off", 0, &[page], None);
+    type_at_end(&mut h, "ends", LONGER);
+    assert!(near(height(&mut h, 0, "at the edge of a column"), 685.0));
+    let second = |h: &mut Ui| {
+        let s = scene(h, 0);
+        let is = |i: &usize| s.text(*i, 0..s.lines[*i].units.len()).starts_with("This paragraph");
+        (0..s.lines.len()).filter(is).map(|i| s.lines[i].frame.f).fold(f64::MAX, f64::min)
+    };
+    assert!(near(second(&mut h), 625.0));
+    // The choice has an effect at once.
+    h.get_by_label("Move what is below down").click();
+    settle(&mut h);
+    assert!(near(second(&mut h), 640.0));
+    h.get_by_label("Move what is below down").click();
+    settle(&mut h);
+    assert!(near(second(&mut h), 625.0));
+
+    // It is remembered, like how much text a click selects.
+    let mut settings = Settings::load_from(path.clone());
+    assert!(settings.make_room && settings.granularity == Granularity::Paragraph);
+    (settings.make_room, settings.granularity) = (false, Granularity::Word);
+    settings.save();
+    let settings = Settings::load_from(path.clone());
+    assert!(!settings.make_room && settings.granularity == Granularity::Word && settings.panel_open);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_other_column_stays() {
+    let left = wrapped(40.0, 700.0) + &wrapped(40.0, 640.0) + &wrapped(40.0, 580.0);
+    let small = |s: String| s.replace("/F1 12", "/F1 8");
+    let right: String = [700.0, 640.0, 580.0].map(|y| wrapped(320.0, y)).concat();
+    let mut h = open_pages("columns", 0, &[small(left + &right)], None);
+    let p = word(&mut h, "ends");
+    double_click(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    type_slowly(&mut h, LONGER);
+    shot(&mut h, "41_columns");
+    let s = scene(&mut h, 0);
+    let mut starts: Vec<(i64, i64)> = (0..s.lines.len())
+        .filter(|i| s.text(*i, 0..s.lines[*i].units.len()).starts_with("This paragraph"))
+        .map(|i| (s.lines[i].frame.e.round() as i64, s.lines[i].frame.f.round() as i64))
+        .collect();
+    starts.sort();
+    assert_eq!(starts[3..], [(320, 580), (320, 640), (320, 700)]);
+    assert!(starts[0].1 < 580 && starts[1].1 < 640 && starts[2] == (40, 700), "{starts:?}");
+}
+
+#[test]
+fn table_rows_stay_together() {
+    let mut page = String::new();
+    for (i, y) in [700.0, 660.0, 620.0].into_iter().enumerate() {
+        page += &text(80.0, y, &format!("Cell {i}"));
+        page += &text(200.0, y, &format!("Price {i}"));
+        page += &format!("70 {} m 400 {} l S\n", y - 8.0, y - 8.0);
+    }
+    let mut h = open_pages("table", 0, &[page], None);
+    app(&mut h).granularity = Granularity::Line;
+    type_at_end(&mut h, "Cell 0", " with quite a lot of text that needs several lines");
+    shot(&mut h, "42_table");
+    let first = lines(&mut h, 0).into_iter().find(|l| l.contains("Price 0")).unwrap();
+    assert!(near(height(&mut h, 0, &first), 700.0));
+    for i in [1, 2] {
+        let (cell, price) = (height(&mut h, 0, &format!("Cell {i}")), height(&mut h, 0, &format!("Price {i}")));
+        assert!(near(cell, price) && cell < 700.0 - 40.0 * i as f64 - 5.0, "{cell} {price}");
+    }
+}
+
+/// Paragraphs from the top to the bottom, and a footer.
+fn full_page(number: usize) -> String {
+    let paragraphs: String = (0..12).map(|i| wrapped(72.0, 760.0 - 60.0 * i as f64)).collect();
+    paragraphs + "72 50 m 500 50 l S\n" + &text(72.0, 36.0, &format!("Report, page {number}"))
+}
+
+#[test]
+fn what_does_not_fit_goes_to_a_new_page() {
+    let mut h = open_pages("overflow", 0, &[full_page(1), full_page(2)], None);
+    let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    let all = lines(&mut h, 0).len();
+    let second = lines(&mut h, 1);
+    type_at_end(&mut h, "ends", LONGER);
+    shot(&mut h, "43_overflow");
+    assert_eq!(app(&mut h).message_text(), Some("What no longer fits is on a new page"));
+    assert_eq!(page_count(&mut h), 3);
+    assert_eq!(lines(&mut h, 2), second, "the page after it is not affected");
+    let moved = lines(&mut h, 1);
+    assert!(!moved.is_empty() && lines(&mut h, 0).len() + moved.len() == all + 1, "{moved:#?}");
+    assert!(near(height(&mut h, 0, "Report"), 36.0), "the footer stays");
+    assert!(height(&mut h, 1, moved[0].trim()) > 750.0);
+    // Shorter again: the page disappears.
+    keys(&mut h, Key::Backspace, LONGER.len());
+    assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), old);
+    type_slowly(&mut h, LONGER);
+    keys(&mut h, Key::Enter, 1);
+    settle(&mut h);
+    assert_eq!(page_count(&mut h), 3);
+    // More text goes to the same page, above what is already there.
+    type_at_end(&mut h, "say", LONGER);
+    keys(&mut h, Key::Enter, 1);
+    settle(&mut h);
+    shot(&mut h, "44_overflow_again");
+    assert_eq!(page_count(&mut h), 3);
+    let now = lines(&mut h, 1);
+    assert_eq!(now.len(), moved.len() + 1, "{now:#?}");
+    assert!(near(height(&mut h, 1, now[0].trim()) - height(&mut h, 1, now[1].trim()), 15.0), "{now:#?}");
+    // The file is fine and still knows about the page.
+    let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+    let saved = Pdf::open(&bytes, &ENGINE).unwrap();
+    assert_eq!(saved.pages().len(), 3);
+    assert!(saved.continuation(saved.pages()[0]).is_some_and(|(p, _)| p == saved.pages()[1]));
+    let s = Scene::build(&saved, saved.pages()[1], &ENGINE.std_widths);
+    assert_eq!(s.lines.len(), now.len());
+    app(&mut h).undo();
+    app(&mut h).undo();
+    assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), old);
+    assert!(!dirty(&mut h) && lines(&mut h, 1) == second);
+}
+
+#[test]
+fn typing_goes_on_on_the_next_page() {
+    let mut h = open_pages("typing", 0, &[wrapped(72.0, 95.0), full_page(2)], None);
+    let page = |h: &mut Ui, i: usize| app(h).open.as_ref().unwrap().pdf.pages()[i];
+    scroll_to_end_of_first_page(&mut h);
+    type_at_end(&mut h, "ends", LONGER);
+    settle(&mut h);
+    shot(&mut h, "45_next_page");
+    assert_eq!(page_count(&mut h), 3);
+    assert_eq!(lines(&mut h, 1).len(), 1, "{:#?}", lines(&mut h, 1));
+    // A click puts the cursor into the text on the new page.
+    let id = page(&mut h, 1);
+    let s = scene(&mut h, 1);
+    let at = s.lines[0].frame.apply((s.lines[0].units[0].x0 + 0.5, 4.0));
+    let at = app(&mut h).screen_pos(id, at).expect("the new page is visible");
+    click(&mut h, at);
+    type_slowly(&mut h, "Here ");
+    assert!(lines(&mut h, 1)[0].starts_with("Here "), "{:#?}", lines(&mut h, 1));
+    // So much that several pages are needed.
+    h.event(Event::Text(LONGER.repeat(130)));
+    settle(&mut h);
+    shot(&mut h, "46_many_pages");
+    assert!(page_count(&mut h) > 4);
+    for i in 1..page_count(&mut h) - 1 {
+        let s = scene(&mut h, i);
+        assert!(!s.lines.is_empty() && s.lines.iter().all(|l| l.frame.f > 55.0 && l.frame.f < 800.0), "page {i}");
+    }
+    keys(&mut h, Key::Escape, 1);
+    assert!(page_count(&mut h) == 2 && !dirty(&mut h));
+}
+
+fn scroll_to_end_of_first_page(h: &mut Ui) {
+    for _ in 0..30 {
+        let page = app(h).open.as_ref().unwrap().pdf.pages()[0];
+        let bottom = app(h).page_rect(page).map_or(0.0, |r| r.bottom());
+        if bottom < 700.0 {
+            break;
+        }
+        wheel(h, -100.0);
+    }
+    settle(h);
 }

@@ -6,7 +6,7 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    mac::main()
+    mac::main();
 }
 
 #[cfg(target_os = "macos")]
@@ -66,7 +66,7 @@ mod mac {
         let size = [w.round() as u32, h.round() as u32];
         let view = View { page_px: [w as f32, h as f32], origin: [0.0; 2], size };
         let image = engine.run(move |p| p.render(&bytes, 0, view)).unwrap();
-        let hits = image.rgba.chunks_exact(4).enumerate().filter(|(_, px)| color(px));
+        let hits = image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| color(*px));
         let found = hits.fold(None, |found: Option<[f64; 4]>, (i, _)| {
             let (x, y) = ((i as u32 % size[0]) as f64, (i as u32 / size[0]) as f64);
             let [l, t, r, b] = found.unwrap_or([x, y, x, y]);

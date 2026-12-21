@@ -221,7 +221,7 @@ impl Pdfium {
             (self.api.FPDFBitmap_Destroy)(bmp);
             (self.api.FPDF_ClosePage)(page);
         }
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         Ok(Image { size: view.size, rgba })
