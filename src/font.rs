@@ -205,6 +205,8 @@ enum Codes {
 pub struct Font {
     /// PostScript name without the subset prefix.
     pub name: String,
+    /// Where the PDF has it, if other pages could use it as well.
+    pub object: Option<lopdf::ObjectId>,
     pub style: Style,
     /// Fractions of the font size.
     pub ascent: f64,
@@ -269,6 +271,7 @@ impl Font {
         };
 
         let mut font = Font {
+            object: None,
             style,
             ascent: metric(b"Ascent", 0.85, 0.5, 1.1),
             descent: metric(b"Descent", -0.22, -0.5, 0.0),

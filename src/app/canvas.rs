@@ -7,7 +7,7 @@ use crate::edit::{self, Cut, Format, NewText, Notes};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Quad, quad_center, quad_contains};
 use crate::room::Room;
-use crate::scene::{Granularity, Scene, Selection};
+use crate::scene::{Granularity, Line, Scene, Selection};
 use crate::shape::{Kind, stretch};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
@@ -159,6 +159,16 @@ struct TextMenu {
 }
 
 impl TextEditor {
+    /// Take over what was typed for the lines of the PDF and the colors.
+    fn follow_change(&mut self, before: &str) {
+        let (gone, added) = flow::difference(before, &self.text);
+        self.format.follow(&gone, added.len());
+        if self.flow.whole {
+            flow::change(&mut self.segments, &self.text);
+        }
+        self.touched = true;
+    }
+
     /// The coordinates of the carets on the page.
     fn frame(&self) -> Affine {
         self.scene.lines[self.line].frame.then(&self.format.transform)
@@ -184,25 +194,33 @@ impl TextEditor {
         }
     }
 
+    /// The line that shows how high the text is. A bullet in front can have
+    /// another font and size.
+    fn text_line(&self) -> &Line {
+        let lines = if self.flow.whole { &self.flow.lines[..] } else { &[self.line] };
+        let parts: Vec<_> = lines.iter().map(|l| (*l, 0..self.scene.lines[*l].units.len())).collect();
+        &self.scene.lines[flow::sample(&self.scene, &parts).map_or(self.line, |(line, _)| line)]
+    }
+
     /// A point in the letter whose color and font the panel shows.
     fn sample(&self) -> (usize, ObjectId, (f64, f64)) {
-        let i = self.marked().map_or(0, |m| m.start).min(self.carets.len() - 1);
-        let ((x, y), size) = (self.carets[i], self.scene.lines[self.line].size);
+        let i = self.marked().map_or_else(|| flow::chars_before_text(&self.text), |m| m.start).min(self.carets.len() - 1);
+        let ((x, y), size) = (self.carets[i], self.text_line().size);
         let next = self.carets.get(i + 1).filter(|c| (c.1 - y).abs() < 1e-3).map_or(x, |c| c.0);
         let (page, lift) = self.sheet_of(y);
         (i, page, self.lifted(lift).apply(self.frame().apply(((x + next) / 2.0, y + 0.3 * size))))
     }
 
     pub(super) fn line_spacing(&self) -> Option<f64> {
-        let size = self.scene.lines[self.line].size;
+        let size = self.text_line().size;
         let starts: Vec<f64> = self.rows().iter().map(|r| self.carets[r.start].1).collect();
         let gaps = starts.windows(2).map(|w| w[0] - w[1]).filter(|g| *g > 0.1 * size);
         gaps.reduce(f64::min).map(|g| g / (SINGLE * size))
     }
 
     pub(super) fn placement(&self) -> Placement {
-        let (l, m) = (&self.scene.lines[self.line], &self.format.transform);
-        let quads = self.quads();
+        let (l, m) = (self.text_line(), &self.format.transform);
+        let quads = self.quads(l);
         let quad = if quads.is_empty() {
             let (x, y) = self.carets[0];
             crate::geom::quad_of(&self.frame(), x, y + l.descent * l.size, x, y + l.ascent * l.size)
@@ -238,9 +256,8 @@ impl TextEditor {
     }
 
     /// The edited text as it is now, one outline for each line that is still on
-    /// the first page.
-    fn quads(&self) -> Vec<Quad> {
-        let l = &self.scene.lines[self.line];
+    /// the first page. They are as high as the letters of a line `l`.
+    fn quads(&self, l: &Line) -> Vec<Quad> {
         let quad = |r: Range<usize>| {
             let ((x0, y), (x1, _)) = (self.carets[r.start], self.carets[r.end - 1]);
             crate::geom::quad_of(&self.frame(), x0, y + l.descent * l.size, x1.max(x0), y + l.ascent * l.size)
@@ -253,7 +270,7 @@ impl TextEditor {
     /// The text box: as wide as the column, as high as the text. One for each
     /// page the text is on.
     fn outlines(&self) -> Vec<(ObjectId, Quad)> {
-        let l = &self.scene.lines[self.line];
+        let l = self.text_line();
         let (left, right) = self.flow.sides();
         let (mut x0, mut x1) = (left, right);
         let mut heights: Vec<(ObjectId, f64, f64, f64)> = vec![];
@@ -306,7 +323,7 @@ impl TextEditor {
 
     /// Character boundary closest to a point on one of the pages.
     fn index_at(&self, page: ObjectId, p: (f64, f64)) -> usize {
-        let l = &self.scene.lines[self.line];
+        let l = self.text_line();
         // All rows on a page are lifted by the same distance.
         let lift = self.cuts.iter().find(|c| c.page == page && page != self.page).map_or(0.0, |c| c.lift);
         let Some(m) = self.frame().then(&self.lifted(lift)).invert() else { return 0 };
@@ -801,7 +818,9 @@ impl App {
             Selection::Picture(_) | Selection::Drawing(_) => return,
         };
         let edited = if flow.whole { &flow.lines[..] } else { &[line] };
-        if !edited.iter().all(|l| scene.is_readable(*l)) {
+        // Bullets are often from a font that does not say what they are.
+        let is_known = |(nth, l): (usize, &usize)| scene.is_readable(*l) || flow.is_mark(nth);
+        if !edited.iter().enumerate().all(is_known) {
             self.error(anyhow::anyhow!(
                 "This PDF does not say which letters this text contains, so it cannot be retyped. \
                  You can still move, turn, resize, recolor or delete it."
@@ -1007,9 +1026,19 @@ impl App {
             e.set_cursor = Some((anchor, head));
         }
 
+        // Marked like this, the field deletes the bullet of an item as a whole.
+        let (anchor, head) = e.set_cursor.unwrap_or(e.last_cursor);
+        if has_keys
+            && anchor == head
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Backspace))
+            && let Some(bullet) = e.flow.bullet_before(&e.text, head)
+        {
+            e.set_cursor = Some((bullet.start, bullet.end));
+        }
+
         // `up` is above the baseline, in parts of the font size.
         let screen = |e: &TextEditor, i: usize, up: f64| {
-            let l = &e.scene.lines[e.line];
+            let l = e.text_line();
             let (x, y) = e.carets[i];
             let (page, lift) = e.sheet_of(y);
             let on_page = e.lifted(lift).apply(e.frame().apply((x, y + up * l.size)));
@@ -1036,7 +1065,7 @@ impl App {
         let home = screen(e, head, 0.0).unwrap_or(ui.clip_rect().center());
         let place = egui::UiBuilder::new().max_rect(Rect::from_min_size(home, Vec2::splat(1.0)));
         let before = e.text.clone();
-        let out = ui
+        let mut out = ui
             .scope_builder(place, |ui| {
                 let v = ui.visuals_mut();
                 v.text_cursor.stroke = Stroke::NONE;
@@ -1065,6 +1094,7 @@ impl App {
                 }
             }
         });
+        let mut steps = vec![];
         if new_line && let Some(r) = out.state.cursor.char_range() {
             // The space between two words is not needed at the start of a line.
             let at = r.primary.index.0;
@@ -1073,12 +1103,24 @@ impl App {
                 chars.remove(at);
                 e.text = chars.into_iter().collect();
             }
+            if let Some((texts, cursor)) = e.flow.new_item(&e.text, at) {
+                steps = texts;
+                out.state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(cursor))));
+                out.state.clone().store(ui.ctx(), e.field);
+            }
         }
 
         if e.text != before {
-            let (gone, added) = flow::difference(&before, &e.text);
-            e.format.follow(&gone, added.len());
-            e.touched = true;
+            if steps.is_empty() {
+                e.follow_change(&before);
+            }
+            // One after the other, so that what is between them stays as it is.
+            let mut last = before.clone();
+            for text in steps {
+                e.text = text;
+                e.follow_change(&last);
+                last.clone_from(&e.text);
+            }
         }
         let is_changed = e.touched || e.format != Format::default();
         if e.text != before || e.format != e.shown_format || is_changed && e.made_room != self.settings.make_room {
@@ -1109,7 +1151,7 @@ impl App {
                 e.goal = None;
             }
         }
-        let l = &e.scene.lines[e.line];
+        let l = e.text_line();
         let (low, high) = (l.descent, l.ascent);
         for row in e.rows() {
             let (from, to) = (row.start.max(cursor.0.min(cursor.1)), (row.end - 1).min(cursor.0.max(cursor.1)));
@@ -1277,7 +1319,7 @@ impl App {
         let old = Selection::Text { line: e.line, units: 0..1 };
         let page = e.page;
         let Some(scene) = self.scene(page) else { return };
-        let mut found = e.quads().into_iter().filter_map(|q| scene.find_near(&old, &q));
+        let mut found = e.quads(&e.scene.lines[e.line]).into_iter().filter_map(|q| scene.find_near(&old, &q));
         // What was typed is one element, however many lines it has.
         let sel = if e.flow.whole || e.rows().len() > 1 {
             let mut lines: Vec<usize> = found.flat_map(|s| scene.parts(&s)).map(|(line, _)| line).collect();

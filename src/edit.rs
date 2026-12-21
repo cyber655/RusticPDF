@@ -229,13 +229,16 @@ pub fn set_spacing(pdf: &mut Pdf, scene: &Scene, lines: &[usize], factor: f64, r
     }
     let plan = room.map(|r| r.plan(&now, (area.x0, area.x1))).unwrap_or_default();
     let mut out = PageEdit::default();
-    for ((l, up), y) in lines.iter().zip(ups).zip(now) {
+    // With other gaps, lines that end early would not be recognized any more.
+    let flow = Flow::whole(scene, lines);
+    for (nth, ((l, up), y)) in lines.iter().zip(ups).zip(now).enumerate() {
         let (sheet, lift) = plan.sheet_of(y);
         if sheet == 0 && up.abs() < 1e-6 {
             continue;
         }
         let (dx, dy) = frame.apply_vec((0.0, up + lift));
-        out.move_line(scene, *l, Affine::translate(dx, dy), sheet);
+        let breaks = (nth > 0).then(|| flow.breaks(nth));
+        out.move_line(scene, *l, Affine::translate(dx, dy), sheet, breaks);
     }
     let mut result = Spaced { leaves_box: plan.leaves_box, new_pages: 0 };
     if plan == Plan::default() {
@@ -256,7 +259,7 @@ pub fn replace_text(
     range: &Range<usize>,
     new: &str,
 ) -> Result<Retyped> {
-    let (runs, result) = plan(pdf, scene, line_index, range, new)?;
+    let (runs, result) = plan(pdf, scene, line_index, range, new, None)?;
     let frame = &scene.lines[line_index].frame;
     let mut out = PageEdit::default();
     for r in runs.into_iter().filter(|r| r.touched || r.moved.abs() > 1e-6) {
@@ -343,9 +346,12 @@ pub fn retype(
     let frame = scene.lines[flow.lines[0]].frame;
     let inverse = frame.invert().context("This text cannot be edited")?;
     let origin = |i: usize| {
-        let f = &scene.lines[flow.lines[i]].frame;
-        inverse.apply((f.e, f.f))
+        let place = |i: usize| inverse.apply((scene.lines[flow.lines[i]].frame.e, scene.lines[flow.lines[i]].frame.f));
+        // A bullet may be a little higher or lower than its text.
+        if flow.is_mark(i) { (place(i).0, place(i + 1).1) } else { place(i) }
     };
+    // The other lines are not edited, only pushed down.
+    let edited = if flow.whole { count } else { 1 };
     let mut result = Typed::default();
     let (mut planned, mut carets, mut words, mut hyphens) = (vec![], vec![], vec![], vec![]);
     let mut words_at = vec![];
@@ -362,21 +368,28 @@ pub fn retype(
         let is_end = (segment.space, segment.breaks) == (before[i].space, before[i].breaks) && !segment.text.is_empty();
         let keeps_end = is_end && !segment.text.ends_with(char::is_whitespace);
         let edited = if keeps_end { visible_units(line) } else { 0..line.units.len() };
-        let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text)?;
+        let bullet = flow.bullet_of(i).and_then(|(line, word)| Bullet::new(scene, line, word));
+        let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, bullet.as_ref())?;
         let x: Vec<f64> = line.carets.iter().map(|x| x + origin(i).0).collect();
-        let (typed, mut at) = words_between(&segment.text, &x);
+        let begins = pending > 0 && !flow.starts_block(i);
+        let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
         let mut own = if i > 0 && !differs(i) { flow.words(scene, i) } else { typed };
         breaks_before.push((behind.len() + pending, pending > 0));
         first_words.push(0);
         if pending > 0 && !own.is_empty() {
-            let empty = pending - (own[0].joint != Joint::Break) as usize;
+            let empty = pending - !own[0].joint.is_break() as usize;
             first_words[i] = empty;
+            let is_item = !flow.starts_block(i) && own[0].joint == Joint::Item;
             own[0].joint = Joint::Break;
             own.splice(0..0, vec![Word { x1: own[0].x0, ..own[0] }; empty]);
+            own[empty].joint = if is_item { Joint::Item } else { Joint::Break };
             at.iter_mut().flatten().for_each(|w| *w += empty);
             behind.extend((0..pending).map(|w| (i, w)));
-        } else if let Some(w) = own.first_mut().filter(|w| w.joint != Joint::Break) {
-            w.joint = flow.joint(segments, i, &hyphens);
+        } else if let Some(w) = own.first_mut().filter(|w| !w.joint.is_break()) {
+            // Right behind a new bullet, the place of the text is already known.
+            let above: Option<&Word> = words.last().and_then(|w: &Vec<Word>| w.last());
+            let is_placed = above.is_some_and(|w| w.joint == Joint::Space && w.x1 <= w.x0);
+            w.joint = if is_placed { Joint::Glued } else { flow.joint(segments, i, &hyphens) };
         }
         pending = if own.is_empty() { pending } else { 0 } + segment.breaks;
         hyphens.push(if x.len() > 1 { x[x.len() - 1] - x[x.len() - 2] } else { 0.0 });
@@ -391,10 +404,9 @@ pub fn retype(
         behind.extend((0..pending).map(|w| (count - 1, last.len() + w)));
         last.extend(vec![Word { x0: x[0], x1: x[0], joint: Joint::Break }; pending]);
     }
+    let has_changed = (0..edited).any(differs);
     let marks = breaks_in_front(&words, scene.breaks(flow.lines[0]));
     let (mut moves, hidden) = flow.arrange(&words, &changed);
-    // The other lines are not edited, only pushed down.
-    let edited = if flow.whole { count } else { 1 };
     let mut lowest = 0.0;
     for (nth, moves) in moves.iter_mut().enumerate() {
         for m in moves {
@@ -420,6 +432,9 @@ pub fn retype(
 
     // Whether the next line goes on right behind the last word of a line.
     let is_continued = |nth: usize| {
+        if flow.is_mark(nth) {
+            return false;
+        }
         let height = |nth: usize, m: Option<&(f64, f64)>| m.map(|m| origin(nth).1 + m.1);
         let below = moves.get(nth + 1).and_then(|m| height(nth + 1, m.first()));
         height(nth, moves[nth].last()).zip(below).is_some_and(|(a, b)| (a - b).abs() < 1e-3)
@@ -440,6 +455,10 @@ pub fn retype(
         // Of several invisible spaces at the end, one is enough between words.
         let last = carets[nth].last().filter(|_| is_continued(nth));
         let end = last.map_or(end, |x| end.min(x + 0.5 * flow.space()));
+        // Nor are spaces needed in front of text that now goes on behind the line
+        // above.
+        let goes_on = nth > 0 && !flow.is_mark(nth) && is_continued(nth - 1);
+        let begin = words[nth].get(first_words[nth]).filter(|_| goes_on).map_or(f64::MIN, |w| w.x0);
         let mut word_before = None;
         for (ri, planned) in runs.into_iter().enumerate() {
             let run = &scene.runs[planned.run];
@@ -451,14 +470,15 @@ pub fn retype(
             for p in planned.items {
                 let at = start + x * scale;
                 let width = p.advance(run, &scene.fonts);
-                if at > end - 1e-3 {
+                if at > end - 1e-3 || at + width * scale < begin + 1e-3 {
                     shorter = true;
                     x += width;
                     continue;
                 }
                 let word = word_of(&words[nth], at).max(first_words[nth]);
                 let step = moves[nth].get(word).copied().unwrap_or_default();
-                let color = color_at(at);
+                let own = if let Piece::Foreign { color, .. } = p { color } else { None };
+                let color = color_at(at).or(own);
                 let is_new = matches!(p, Piece::Foreign { .. } | Piece::Original(Item::Glyph(_)))
                     && is_letter(at)
                     && word_before.replace(word) != Some(word);
@@ -484,7 +504,9 @@ pub fn retype(
             }
             // A run that lost all its text still has to be written.
             let changes = |p: &Part| p.transform.is_some() || p.color.is_some();
-            let is_marked = parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
+            // Once something changes, nobody could tell any more where a line
+            // ended early.
+            let is_marked = is_edited && has_changed && parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
             if planned.touched || shorter || is_marked || parts.iter().any(changes) {
                 out.runs.push((planned.run, parts));
             }
@@ -507,7 +529,7 @@ pub fn retype(
     for (nth, segment) in segments.iter().enumerate().take(edited) {
         let (breaks, follows_break) = breaks_before[nth];
         let start = behind.get(breaks.wrapping_sub(1)).filter(|_| follows_break).copied();
-        let begins_with_break = words[nth].first().is_some_and(|w| w.joint == Joint::Break);
+        let begins_with_break = words[nth].first().is_some_and(|w| w.joint.is_break());
         let place = |(x, word): (&f64, &Option<usize>)| {
             if let (None, Some(start)) = (word, start) {
                 return (start_of(start).0 + x - carets[nth][0], start_of(start).1);
@@ -541,7 +563,7 @@ pub fn retype(
 fn breaks_in_front(words: &[Vec<Word>], first: usize) -> Vec<Vec<usize>> {
     let (mut empty, mut is_first) = (0, true);
     let mut count = |w: &Word| {
-        let is_break = (w.joint == Joint::Break) as usize;
+        let is_break = w.joint.is_break() as usize;
         if w.x1 <= w.x0 && is_break > 0 {
             empty += 1;
             return 0;
@@ -558,17 +580,43 @@ fn breaks_in_front(words: &[Vec<Word>], first: usize) -> Vec<Vec<usize>> {
 
 /// The words of a text whose cursor positions are known, and which of them each
 /// of these positions belongs to: the one it is in, in front of or behind.
-fn words_between(text: &str, carets: &[f64]) -> (Vec<Word>, Vec<Option<usize>>) {
+/// `begins` says that a line break is in front of it, and `is_bullet` which words
+/// make a new item behind one.
+fn words_between(
+    segment: &Segment,
+    carets: &[f64],
+    space: f64,
+    begins: bool,
+    is_bullet: &dyn Fn(&str) -> bool,
+) -> (Vec<Word>, Vec<Option<usize>>) {
+    let text = &segment.text;
+    // The bullet of a new item, if one follows: its end in characters.
+    let bullet = |rest: &str| {
+        let is_before_space = |w: &&str| w.len() < rest.len() || segment.space;
+        let word = rest.split(char::is_whitespace).next().filter(is_before_space).filter(|w| is_bullet(w))?;
+        Some(word.chars().count())
+    };
+    let mut bullet_end = if begins { bullet(text) } else { None };
+    let begins_item = bullet_end.is_some();
+
     let mut out: Vec<Word> = vec![];
     let mut at = vec![];
     let mut in_word = false;
     // Only spaces so far behind a typed line break: they indent the new line.
     let mut is_indent = false;
-    for (i, c) in text.chars().enumerate() {
+    for (i, (byte, c)) in text.char_indices().enumerate() {
         let (x0, x1) = (carets[i], carets[i + 1]);
         if c == BREAK {
             at.push(out.len().checked_sub(1));
-            out.push(Word { x0: x1, x1, joint: Joint::Break });
+            bullet_end = bullet(&text[byte + c.len_utf8()..]).map(|len| i + 1 + len);
+            out.push(Word { x0: x1, x1, joint: if bullet_end.is_some() { Joint::Item } else { Joint::Break } });
+            (in_word, is_indent) = (true, true);
+            continue;
+        }
+        // Behind a bullet, the text has a place of its own.
+        if bullet_end == Some(i) {
+            at.push(out.len().checked_sub(1));
+            out.push(Word { x0: x1, x1, joint: Joint::Space });
             (in_word, is_indent) = (true, true);
             continue;
         }
@@ -586,6 +634,14 @@ fn words_between(text: &str, carets: &[f64]) -> (Vec<Word>, Vec<Option<usize>>) 
         }
     }
     at.push(out.len().checked_sub(1));
+    // The text of the item is in the next line. The space stays at the bullet.
+    if bullet_end.is_some_and(|end| end + 1 == carets.len()) {
+        let x = carets[carets.len() - 1] + space;
+        out.push(Word { x0: x, x1: x, joint: Joint::Space });
+    }
+    if let Some(w) = out.first_mut().filter(|_| begins_item) {
+        w.joint = Joint::Item;
+    }
     (out, at)
 }
 
@@ -604,6 +660,7 @@ fn plan(
     line_index: usize,
     range: &Range<usize>,
     new: &str,
+    bullet: Option<&Bullet>,
 ) -> Result<(Vec<Planned>, Retyped)> {
     struct Change {
         units: Range<usize>,
@@ -624,14 +681,14 @@ fn plan(
         let (mut host, mut insert_at, mut start) = insertion_point(scene, line, &hunk.units);
         let run = &scene.runs[line.runs[host]];
         let font = &scene.fonts[run.font];
-        if hunk.needs_stand_in(pdf, font) {
+        if hunk.needs_stand_in(pdf, font, bullet) {
             // One word, one font: letters of two different fonts look broken.
             hunk.grow_to_word(line, range, |u| matches!(u, Place::InRun { run, .. }
                 if scene.runs[line.runs[run]].font == scene.runs[line.runs[host]].font));
             (host, insert_at, start) = insertion_point(scene, line, &hunk.units);
         }
         let run = &scene.runs[line.runs[host]];
-        let (pieces, advances) = shape(pdf, &scene.fonts[run.font], run, &hunk.text, &mut result.notes)?;
+        let (pieces, advances) = shape(pdf, &scene.fonts[run.font], run, &hunk.text, bullet, &mut result.notes)?;
 
         for u in &line.units[at..hunk.units.start] {
             push_carets(&mut result.carets, u, delta);
@@ -728,9 +785,9 @@ struct Hunk {
 }
 
 impl Hunk {
-    fn needs_stand_in(&self, pdf: &mut Pdf, font: &Font) -> bool {
-        let missing: String =
-            self.text.chars().filter(|c| !c.is_whitespace() && font.encode(*c).is_none()).collect();
+    fn needs_stand_in(&self, pdf: &mut Pdf, font: &Font, bullet: Option<&Bullet>) -> bool {
+        let words = self.text.split(char::is_whitespace).filter(|w| bullet.is_none_or(|b| b.word != *w));
+        let missing: String = words.flat_map(str::chars).filter(|c| font.encode(*c).is_none()).collect();
         if missing.is_empty() {
             return false;
         }
@@ -829,15 +886,68 @@ fn diff(line: &Line, range: &Range<usize>, new: &str) -> Vec<Hunk> {
 #[derive(Clone)]
 enum Piece {
     Original(Item),
-    /// Glyph from an embedded system font.
-    Foreign { font: ObjectId, gid: u16, width: f64 },
+    /// Glyph from another font of the PDF or this computer. Its size is relative
+    /// to that of the run.
+    Foreign { font: ObjectId, code: Code, width: f64, size: f64, color: Option<[f32; 3]> },
+}
+
+/// How the bullets of a list look, to write more of them.
+struct Bullet<'a> {
+    word: &'a str,
+    run: &'a Run,
+    font: &'a Font,
+    object: ObjectId,
+    /// Of a single symbol, which may have no known meaning.
+    code: Option<Code>,
+    /// Size on the page.
+    size: f64,
+}
+
+impl<'a> Bullet<'a> {
+    fn new(scene: &'a Scene, line: usize, word: &'a str) -> Option<Bullet<'a>> {
+        let units = &scene.lines[line].units;
+        let first = units.iter().position(|u| !u.is_space())?;
+        let run = scene.run_of(line, &(first..first + 1));
+        let font = &scene.fonts[run.font];
+        let code = match units[first].place {
+            Place::InRun { item, .. } if word.chars().count() == 1 => match run.items.get(item)? {
+                Item::Glyph(code) => Some(*code),
+                Item::Adjust(_) => None,
+            },
+            _ => None,
+        };
+        Some(Bullet { word, run, font, object: font.object?, code, size: size_of(run) })
+    }
+
+    /// The glyphs for a bullet of this kind in front of the text of a run.
+    fn pieces(&self, word: &str, host: &Run) -> Option<Vec<Piece>> {
+        let same = self.code.filter(|_| word == self.word);
+        let glyph = |c: char| {
+            let code = same.or_else(|| self.font.encode(c))?;
+            let color = self.run.color.filter(|_| self.run.color != host.color);
+            Some(Piece::Foreign {
+                font: self.object,
+                code,
+                width: self.font.width(code),
+                size: self.size / size_of(host),
+                color,
+            })
+        };
+        word.chars().map(glyph).collect()
+    }
+}
+
+/// Font size of a run as it appears on the page.
+fn size_of(run: &Run) -> f64 {
+    let m = run.matrix_at(0.0);
+    (m.det() / m.a.hypot(m.b) * run.size).abs()
 }
 
 impl Piece {
     fn advance(&self, run: &Run, fonts: &[Font]) -> f64 {
         match self {
             Piece::Original(i) => run.advance(fonts, i),
-            Piece::Foreign { width, .. } => (width / 1000.0 * run.size + run.char_space) * run.h_scale,
+            Piece::Foreign { width, size, .. } => (width / 1000.0 * run.size * size + run.char_space) * run.h_scale,
         }
     }
 }
@@ -934,6 +1044,7 @@ fn shape(
     font: &Font,
     run: &Run,
     text: &str,
+    bullet: Option<&Bullet>,
     notes: &mut Notes,
 ) -> Result<(Vec<Piece>, Vec<f64>)> {
     /// Gap for a space in fonts that have none, in 1/1000 em.
@@ -960,6 +1071,15 @@ fn shape(
                     None => Item::Adjust(GAP / run.h_scale.max(0.1)),
                 }));
             }
+            continue;
+        }
+        // The bullet of a new item looks like the others.
+        let before = text[..text.len() - rest.len() - word.len()].chars().next_back();
+        // The space behind it can be the one at the end of the old line.
+        let is_first = before.is_none_or(|c| c == BREAK) && (rest.is_empty() || rest.starts_with(char::is_whitespace));
+        if let Some(pieces) = bullet.filter(|b| is_first && Flow::is_like(b.word, word)).and_then(|b| b.pieces(word, run)) {
+            slots.extend((0..pieces.len()).map(|i| Some(out.len() + i)));
+            out.extend(pieces);
             continue;
         }
         let codes: Option<Vec<Code>> = word.chars().map(|c| font.encode(c)).collect();
@@ -998,7 +1118,8 @@ fn shape(
                 *objects.entry(face).or_insert(o)
             }
         };
-        out[slot] = Piece::Foreign { font, gid, width };
+        let code = Code { code: gid as u32, len: 2 };
+        out[slot] = Piece::Foreign { font, code, width, size: 1.0, color: None };
     }
     let em = run.size * run.h_scale / 1000.0;
     let advance = |p: &Piece| match p {
@@ -1007,7 +1128,7 @@ fn shape(
             font.width(*c) * em + (run.char_space + word) * run.h_scale
         }
         Piece::Original(Item::Adjust(a)) => -a * em,
-        Piece::Foreign { width, .. } => width * em + run.char_space * run.h_scale,
+        Piece::Foreign { width, size, .. } => width * em * size + run.char_space * run.h_scale,
     };
     let advances = slots.into_iter().map(|s| s.map_or(0.0, |s| advance(&out[s]))).collect();
     Ok((out, advances))
@@ -1079,13 +1200,13 @@ fn put_name(out: &mut Vec<u8>, name: &[u8]) {
 type NewResources = Vec<(&'static str, Vec<u8>, ObjectId)>;
 
 fn put_pieces(out: &mut Vec<u8>, run: &Run, pieces: &[Piece], names: &HashMap<ObjectId, Vec<u8>>) {
-    let font_of = |p: &Piece| if let Piece::Foreign { font, .. } = p { Some(*font) } else { None };
+    let font_of = |p: &Piece| if let Piece::Foreign { font, size, .. } = p { Some((*font, *size)) } else { None };
     let mut switched = false;
     for group in pieces.chunk_by(|a, b| font_of(a) == font_of(b)) {
         let font = font_of(&group[0]);
-        if let Some(f) = font {
+        if let Some((f, size)) = font {
             put_name(out, &names[&f]);
-            put(out, &[run.size], "Tf");
+            put(out, &[run.size * size], "Tf");
             switched = true;
         } else if switched {
             put_name(out, &run.font_name);
@@ -1104,8 +1225,9 @@ fn put_pieces(out: &mut Vec<u8>, run: &Run, pieces: &[Piece], names: &HashMap<Ob
                     out.push(b' ');
                     continue;
                 }
-                Piece::Original(Item::Glyph(c)) => format!("{:0w$X}", c.code, w = c.len as usize * 2),
-                Piece::Foreign { gid, .. } => format!("{gid:04X}"),
+                Piece::Original(Item::Glyph(c)) | Piece::Foreign { code: c, .. } => {
+                    format!("{:0w$X}", c.code, w = c.len as usize * 2)
+                }
             };
             if !std::mem::replace(&mut open, true) {
                 out.push(b'<');
@@ -1143,10 +1265,11 @@ type StreamEdits = BTreeMap<usize, StreamEdit>;
 
 impl PageEdit {
     /// Move a whole line as it is.
-    fn move_line(&mut self, scene: &Scene, line: usize, transform: Affine, sheet: usize) {
-        for r in &scene.lines[line].runs {
+    fn move_line(&mut self, scene: &Scene, line: usize, transform: Affine, sheet: usize, breaks: Option<usize>) {
+        for (i, r) in scene.lines[line].runs.iter().enumerate() {
             let items = scene.runs[*r].items.iter().map(|i| Piece::Original(*i)).collect();
-            let part = Part { items, transform: Some(transform), sheet, ..Part::default() };
+            let breaks = breaks.map(|n| if i == 0 { n } else { 0 });
+            let part = Part { items, transform: Some(transform), sheet, breaks, ..Part::default() };
             self.runs.push((*r, vec![part]));
         }
     }
@@ -1410,7 +1533,7 @@ fn write_plan(
         let (transform, sheet) = (Affine::translate(dx, dy), step.sheet);
         let mut other = |stream, ops, area| edit.others.push(Moved { stream, ops, area, transform, sheet });
         match step.element {
-            Element::Line(l) => edit.move_line(scene, l, transform, sheet),
+            Element::Line(l) => edit.move_line(scene, l, transform, sheet, None),
             Element::Picture(i) => {
                 let p = &scene.pictures[i];
                 let mut area = Bounds::EMPTY;

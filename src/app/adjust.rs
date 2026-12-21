@@ -117,7 +117,7 @@ impl App {
         let turn = normalize_angle(m.angle_deg());
         let size = match &selected.sel {
             Selection::Picture(_) | Selection::Drawing(_) => len(0, 1),
-            text => scene.lines[scene.parts(text)[0].0].size * m.det().abs().sqrt(),
+            text => scene.lines[crate::flow::sample(&scene, &scene.parts(text))?.0].size * m.det().abs().sqrt(),
         };
         Some(Placement {
             quad,

@@ -634,7 +634,8 @@ impl Builder<'_> {
         if let Some(i) = self.font_ids.get(&key) {
             return Some(*i);
         }
-        let font = Font::load(doc, doc.dict(entry)?, self.std);
+        let mut font = Font::load(doc, doc.dict(entry)?, self.std);
+        font.object = entry.as_reference().ok();
         self.scene.fonts.push(font);
         self.font_ids.insert(key, self.scene.fonts.len() - 1);
         Some(self.scene.fonts.len() - 1)

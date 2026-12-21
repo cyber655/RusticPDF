@@ -6,7 +6,7 @@
 //! baseline, y upwards. "Below" therefore works for turned pages as well.
 
 use crate::document::{Pdf, Resolve, num_of};
-use crate::flow::paragraph;
+use crate::flow::piece;
 use crate::geom::{Affine, Quad};
 use crate::scene::{Bounds, Line, Scene};
 use lopdf::{Dictionary, Object};
@@ -276,7 +276,7 @@ impl<'a> Page<'a> {
             let is_footer = is_page_number(&text) || is_repeated(l, &text, near) || small && space > 1.2 * size;
             // Not the end of a paragraph that begins further up.
             let inside = |l: &usize| line_area(&self.scene.lines[*l], &self.inverse).y1 < zone;
-            if item.area.y1 < zone && is_footer && paragraph(self.scene, i).iter().all(inside) {
+            if item.area.y1 < zone && is_footer && piece(self.scene, i).iter().all(inside) {
                 top = Some(top.map_or(item.area.y1, |t| t.max(item.area.y1)));
             }
         }
@@ -395,7 +395,7 @@ impl Room {
             if seen[l] {
                 continue;
             }
-            let lines: Vec<usize> = paragraph(scene, l).into_iter().filter(|l| !text_lines.contains(l)).collect();
+            let lines: Vec<usize> = piece(scene, l).into_iter().filter(|l| !text_lines.contains(l)).collect();
             let of_paragraph = |i: &&Item| matches!(i.element, Element::Line(l) if lines.contains(&l));
             let group: Vec<Item> = page.items.iter().filter(of_paragraph).cloned().collect();
             lines.iter().for_each(|l| seen[*l] = true);
@@ -444,7 +444,7 @@ impl Room {
                 continue;
             };
             if !seen[l] {
-                let lines = paragraph(scene, l);
+                let lines = piece(scene, l);
                 let of_paragraph = |i: &&Item| matches!(i.element, Element::Line(l) if lines.contains(&l));
                 groups.push(page.items.iter().filter(of_paragraph).cloned().collect());
                 lines.iter().for_each(|l| seen[*l] = true);

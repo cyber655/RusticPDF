@@ -1158,7 +1158,9 @@ fn history_shows_when_something_was_changed() {
 fn text_page(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> PathBuf {
     let mut content = String::new();
     for (x, y, size, text) in texts {
-        content += &format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n");
+        // A font for bullets, whose descent has the wrong sign.
+        let font = if *text == "*" { "F2" } else { "F1" };
+        content += &format!("BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET\n");
     }
     content_page(name, rotate, &content)
 }
@@ -1167,9 +1169,11 @@ fn content_page(name: &str, rotate: i32, content: &str) -> PathBuf {
     let objects = [
         "<</Type /Catalog /Pages 2 0 R>>".to_string(),
         "<</Type /Pages /Kids [3 0 R] /Count 1>>".into(),
-        format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate {rotate} /Contents 4 0 R /Resources <</Font <</F1 5 0 R>>>>>>"),
+        format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate {rotate} /Contents 4 0 R /Resources <</Font <</F1 5 0 R /F2 6 0 R>>>>>>"),
         format!("<</Length {}>>\nstream\n{content}\nendstream", content.len() + 1),
         "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding>>".into(),
+        "<</Type /Font /Subtype /Type1 /BaseFont /Bullets /Encoding /WinAnsiEncoding /FirstChar 42 /LastChar 42 /Widths [400] /FontDescriptor 7 0 R>>".into(),
+        "<</Type /FontDescriptor /FontName /Bullets /Flags 32 /Ascent 899 /Descent 205>>".into(),
     ];
     let mut out = "%PDF-1.7\n".to_string();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
@@ -2519,6 +2523,391 @@ fn a_typed_line_can_lose_its_text() {
         let left = if text == "Two" { &["Another paragraph.", "Three"][..] } else { &["Another paragraph."] };
         assert_eq!(clicked(&mut h, "Another"), left);
     }
+}
+
+/// A list with its bullets beside it. The second line from the end of the first
+/// item ends early, although there was room for the next word.
+const ITEMS: [(f64, f64, f64, &str); 8] = [
+    (72.0, 700.0, 12.0, "-"),
+    (90.0, 700.0, 12.0, "Propulsion was mostly supported by strong activity, driven"),
+    (90.0, 686.0, 12.0, "by higher sales of parts and, to a lesser extent, by more"),
+    (90.0, 672.0, 12.0, "deliveries, as well as higher services."),
+    (90.0, 658.0, 12.0, "Turbines also contributed to the overall performance."),
+    (72.0, 644.0, 12.0, "-"),
+    (90.0, 644.0, 12.0, "Organic variations exclude changes in scope."),
+    (90.0, 600.0, 12.0, "Something else"),
+];
+
+#[test]
+fn a_line_that_ends_early_stays_in_its_paragraph() {
+    let mut h = open_paragraph("early", 0, &ITEMS);
+    let all: Vec<&str> = ITEMS[..7].iter().map(|i| i.3).collect();
+    for text in ["strong", "Turbines", "Organic"] {
+        assert_eq!(clicked(&mut h, text), all, "{text}");
+    }
+    assert_eq!(clicked(&mut h, "Something"), [ITEMS[7].3]);
+    // Looking is not changing.
+    let p = word(&mut h, "strong");
+    click(&mut h, p);
+    h.run_steps(20);
+    click(&mut h, p);
+    keys(&mut h, Key::Enter, 1);
+    assert!(!dirty(&mut h));
+    // The line break stays when the text above gets longer, even if it no longer
+    // looks like one.
+    let p = word(&mut h, "services.");
+    click_twice(&mut h, p);
+    h.run_steps(20);
+    double_click(&mut h, p);
+    type_slowly(&mut h, "services now");
+    keys(&mut h, Key::Enter, 1);
+    let now = clicked(&mut h, "Turbines");
+    assert_eq!(now.len(), 7, "{now:?}");
+    assert_eq!((&now[3][..], &now[4][..]), ("deliveries, as well as higher services now.", ITEMS[4].3));
+    click_button(&mut h, "2.0");
+    assert_eq!(clicked(&mut h, "Turbines"), now, "also with wide gaps");
+}
+
+#[test]
+fn a_list_is_one_text() {
+    let texts = [
+        (72.0, 714.0, 12.0, "This includes:"),
+        (72.0, 700.0, 12.0, "-  Financial expense of 123 million, of which 57 million of interests"),
+        (84.0, 686.0, 12.0, "investments exceed the cost of debt and 188 million of loss, with"),
+        (84.0, 672.0, 12.0, "provisions;"),
+        (72.0, 658.0, 12.0, "-  Tax expense of 961 million, including the 322 million impact of a"),
+        (84.0, 644.0, 12.0, "new corporate surtax."),
+        (72.0, 627.0, 12.0, "The reconciliation of the income statement is something else."),
+    ];
+    let mut h = open_paragraph("items", 0, &texts);
+    let of = |r: std::ops::Range<usize>| texts[r].iter().map(|t| t.3).collect::<Vec<_>>();
+    for text in ["Financial", "exceed", "provisions", "Tax", "corporate"] {
+        assert_eq!(clicked(&mut h, text), of(1..6), "{text}");
+    }
+    assert_eq!(clicked(&mut h, "includes"), of(0..1));
+    assert_eq!(clicked(&mut h, "reconciliation"), of(6..7));
+}
+
+/// Where the lines are: left edge and baseline.
+fn spots(h: &mut Ui) -> Vec<(f64, f64)> {
+    scene(h, 0).lines.iter().map(|l| (l.frame.e, l.frame.f)).collect()
+}
+
+fn assert_spots(now: &[(f64, f64)], expected: &[(f64, f64)]) {
+    let is_near = |(a, b): (&(f64, f64), &(f64, f64))| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05;
+    assert!(now.len() == expected.len() && now.iter().zip(expected).all(is_near), "{now:?} is not {expected:?}");
+}
+
+/// Where a text starts, along its line.
+fn left_of(h: &mut Ui, text: &str) -> f64 {
+    let s = scene(h, 0);
+    let find = |(i, l): (usize, &pdf_editor::scene::Line)| {
+        let all = s.text(i, 0..l.units.len());
+        let at = all[..all.find(text)?].chars().count();
+        Some(l.frame.apply((l.units[at].x0, 0.0)).0)
+    };
+    s.lines.iter().enumerate().find_map(find).unwrap_or_else(|| panic!("{text:?} is not there"))
+}
+
+/// Items with some space between them. The bullets are texts of their own.
+const LOOSE: [(f64, f64, f64, &str); 9] = [
+    (72.0, 740.0, 12.0, "This is what we expect:"),
+    (72.0, 720.0, 12.0, "-"),
+    (90.0, 720.0, 12.0, "The first item has two lines of text, so that everybody can see how"),
+    (90.0, 706.0, 12.0, "wide it is."),
+    (72.0, 686.0, 12.0, "-"),
+    (90.0, 686.0, 12.0, "Second of them;"),
+    (72.0, 666.0, 12.0, "-"),
+    (90.0, 666.0, 12.0, "Last one"),
+    (72.0, 600.0, 12.0, "Text far below"),
+];
+
+#[test]
+fn items_of_a_list_wrap_on_their_own() {
+    let mut h = open_paragraph("list_wraps", 0, &LOOSE);
+    let before = spots(&mut h);
+    let all: Vec<&str> = LOOSE[1..8].iter().map(|t| t.3).collect();
+    for text in ["first", "wide", "Second", "Last"] {
+        assert_eq!(clicked(&mut h, text), all, "{text}");
+    }
+    shot(&mut h, "71_list");
+    // A longer item gets one more line. Those below keep their gaps.
+    let p = word(&mut h, "Second");
+    click_twice(&mut h, p);
+    h.run_steps(20);
+    double_click(&mut h, p);
+    type_slowly(&mut h, "Another item that is now long enough to need a line more than before, the second");
+    shot(&mut h, "72_list_typed");
+    let now = spots(&mut h);
+    let mut expected = before.clone();
+    expected.insert(6, (90.0, 672.0));
+    expected[7..9].iter_mut().for_each(|s| s.1 -= 14.0);
+    assert_spots(&now[..9], &expected[..9]);
+    assert_eq!(trimmed(&mut h)[7..9], ["-", "Last one"]);
+    keys(&mut h, Key::Enter, 1);
+    app(&mut h).undo();
+    h.run_steps(3);
+    assert_spots(&spots(&mut h), &before);
+}
+
+#[test]
+fn a_list_can_get_lines_and_lose_items() {
+    let mut h = open_paragraph("list_items", 0, &LOOSE);
+    let p = word(&mut h, "Second");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    // Without the bullet it is only a new line.
+    keys(&mut h, Key::Backspace, 1);
+    type_slowly(&mut h, "more");
+    // It starts where the text of the item does.
+    assert_eq!(trimmed(&mut h)[5..9], ["Second of them;", "more", "-", "Last one"]);
+    assert_spots(&spots(&mut h)[6..9], &[(90.0, 672.0), (72.0, 652.0), (90.0, 652.0)]);
+    keys(&mut h, Key::Enter, 1);
+    let all = clicked(&mut h, "more");
+    assert_eq!(all.len(), 8);
+    assert_eq!(clicked(&mut h, "Last"), all);
+    // Also with other gaps.
+    click_button(&mut h, "2.0");
+    assert_eq!(clicked(&mut h, "first"), all);
+    app(&mut h).undo();
+    app(&mut h).undo();
+    h.run_steps(3);
+
+    // All of an item goes, with its bullet and the line break.
+    let p = word(&mut h, "Second");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    keys(&mut h, Key::Backspace, "Second of them;".len() + 2);
+    assert_eq!(trimmed(&mut h)[3..6], ["wide it is.", "-", "Last one"]);
+    assert_spots(&spots(&mut h)[4..6], &[(72.0, 686.0), (90.0, 686.0)]);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(clicked(&mut h, "Last").len(), 5);
+}
+
+/// How high the cursor and the frame around the edited text are on the screen.
+fn cursor_and_frame(h: &mut Ui) -> (f32, f32) {
+    // Every key press shows the cursor again.
+    keys(h, Key::End, 1);
+    let shapes = &h.output().shapes;
+    let cursor = shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::LineSegment { points: [a, b], stroke } if stroke.width == 2.0 => Some(a.distance(*b)),
+        _ => None,
+    });
+    let frame = shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Path(p) if p.closed && p.points.len() == 4 && p.stroke.width == 1.0 => Some(p.points[1].distance(p.points[2])),
+        _ => None,
+    });
+    (cursor.expect("no cursor"), frame.expect("no frame"))
+}
+
+#[test]
+fn a_bullet_does_not_make_the_cursor_and_the_frame_smaller() {
+    // The same text without bullets, with some of the usual size, and with small ones.
+    let sizes = [None, Some(12.0), Some(6.0)].map(|bullet| {
+        let mut texts = vec![(90.0, 700.0, 12.0, "First of all"), (90.0, 686.0, 12.0, "and second")];
+        if let Some(size) = bullet {
+            texts.splice(0..0, [(72.0, 700.0, size, "*")]);
+            texts.insert(2, (72.0, 686.0, size, "*"));
+        }
+        let mut h = open_paragraph("cursor_height", 0, &texts);
+        let p = word(&mut h, "second");
+        click_twice(&mut h, p);
+        cursor_and_frame(&mut h)
+    });
+    assert!(sizes[0].0 > 10.0, "{sizes:?}");
+    assert!(sizes.iter().all(|s| (s.0 - sizes[0].0).abs() < 0.1 && (s.1 - sizes[0].1).abs() < 0.1), "{sizes:?}");
+}
+
+#[test]
+fn shift_enter_starts_a_new_item() {
+    let mut h = open_paragraph("new_item", 0, &LOOSE);
+    let p = word(&mut h, "Second");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "New one");
+    // Bullet, text and gaps are like those of the other items.
+    let expected = [(72.0, 686.0), (90.0, 686.0), (72.0, 666.0), (72.0, 646.0), (90.0, 646.0)];
+    assert_eq!(trimmed(&mut h)[4..9], ["-", "Second of them;", "- New one", "-", "Last one"]);
+    assert_spots(&spots(&mut h)[4..9], &expected);
+    assert!((left_of(&mut h, "New") - 90.0).abs() < 0.05);
+    keys(&mut h, Key::Enter, 1);
+    let all = clicked(&mut h, "New");
+    assert_eq!(all.len(), 8);
+    assert_eq!(clicked(&mut h, "Last"), all);
+
+    // The new item is one like the others.
+    let p = word(&mut h, "New");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "Another");
+    assert_eq!(trimmed(&mut h)[6..10], ["- New one", "- Another", "-", "Last one"]);
+    assert_spots(&spots(&mut h)[7..10], &[(72.0, 646.0), (72.0, 626.0), (90.0, 626.0)]);
+    assert!((left_of(&mut h, "Another") - 90.0).abs() < 0.05);
+    keys(&mut h, Key::Enter, 1);
+    app(&mut h).undo();
+    app(&mut h).undo();
+    h.run_steps(3);
+    assert_eq!(spots(&mut h), LOOSE.map(|t| (t.0, t.1)));
+}
+
+#[test]
+fn shift_enter_divides_an_item() {
+    let mut h = open_paragraph("divided_item", 0, &LOOSE);
+    cursor_before(&mut h, "everybody");
+    new_line(&mut h);
+    assert_eq!(trimmed(&mut h)[3..5], ["- everybody can see how wide it is.", "-"]);
+    assert_spots(&spots(&mut h)[3..5], &[(72.0, 700.0), (72.0, 680.0)]);
+    assert!((left_of(&mut h, "everybody") - 90.0).abs() < 0.05);
+    // Taking the bullet and the line break away brings the old lines back.
+    keys(&mut h, Key::Backspace, 2);
+    type_slowly(&mut h, " ");
+    assert_spots(&spots(&mut h), &LOOSE.map(|t| (t.0, t.1)));
+}
+
+#[test]
+fn shift_enter_divides_an_item_where_it_was_wrapped() {
+    let mut h = open_paragraph("divided_wrap", 0, &LOOSE);
+    let p = word(&mut h, "first");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "This is ");
+    assert_eq!(trimmed(&mut h)[2..6], [LOOSE[2].3, "-", "This is wide it is.", "-"]);
+    assert_spots(&spots(&mut h)[2..6], &[(90.0, 720.0), (72.0, 700.0), (90.0, 700.0), (72.0, 680.0)]);
+}
+
+#[test]
+fn new_items_keep_their_text_beside_the_number() {
+    // The second line starts below the number.
+    let texts = [
+        (72.0, 720.0, 12.0, "(1) Remeasurement of foreign currency revenue at the rate that was"),
+        (72.0, 706.0, 12.0, "effectively obtained."),
+        (72.0, 692.0, 12.0, "(2) Changes in the fair value of instruments."),
+        (72.0, 600.0, 12.0, "Text far below"),
+    ];
+    let mut h = open_paragraph("no_indent", 0, &texts);
+    let left = left_of(&mut h, "Changes");
+    let p = word(&mut h, "Changes");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "Cancellation");
+    assert_eq!(trimmed(&mut h)[3], "(3) Cancellation");
+    assert_spots(&spots(&mut h)[3..4], &[(72.0, 678.0)]);
+    assert!((left_of(&mut h, "Cancellation") - left).abs() < 0.05);
+}
+
+#[test]
+fn shift_enter_on_an_empty_item_ends_the_list() {
+    let mut h = open_paragraph("empty_item", 0, &LOOSE);
+    let p = word(&mut h, "Last");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    new_line(&mut h);
+    type_slowly(&mut h, "plain");
+    let now = trimmed(&mut h);
+    assert_eq!(now.iter().filter(|t| *t == "-").count(), 3, "{now:?}");
+    assert_eq!(now[8], "plain");
+    assert_spots(&spots(&mut h)[8..9], &[(90.0, 652.0)]);
+}
+
+#[test]
+fn numbers_of_new_items_go_on() {
+    let texts = [
+        (72.0, 740.0, 12.0, "What to do:"),
+        (72.0, 720.0, 12.0, "1."),
+        (90.0, 720.0, 12.0, "Buy bread"),
+        (72.0, 706.0, 12.0, "2."),
+        (90.0, 706.0, 12.0, "Bake 3. cake"),
+        (72.0, 692.0, 12.0, "3."),
+        (90.0, 692.0, 12.0, "Eat all of it"),
+        (72.0, 600.0, 12.0, "Text far below"),
+    ];
+    let mut h = open_paragraph("numbered", 0, &texts);
+    let p = word(&mut h, "bread");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "Buy milk");
+    assert_eq!(trimmed(&mut h)[1..5], ["1. Buy bread", "2. Buy milk", "3. Bake 3. cake", "4. Eat all of it"]);
+    assert_spots(&spots(&mut h)[1..5], &[(72.0, 720.0), (72.0, 706.0), (72.0, 692.0), (72.0, 678.0)]);
+    for text in ["milk", "Bake", "Eat"] {
+        let left = left_of(&mut h, if text == "milk" { "Buy milk" } else { text });
+        assert!((left - 90.0).abs() < 0.05, "{text} is at {left}");
+    }
+}
+
+#[test]
+fn a_heading_with_a_number_is_no_list() {
+    let texts = [
+        (72.0, 700.0, 12.0, "1. General."),
+        (72.0, 686.0, 12.0, "A. The software and all other things that are part of it belong to"),
+        (72.0, 672.0, 12.0, "somebody else."),
+        (72.0, 630.0, 12.0, "2. Results"),
+        (90.0, 616.0, 12.0, "a. better"),
+        (90.0, 602.0, 12.0, "b. worse"),
+        (72.0, 588.0, 12.0, "3. Outlook"),
+    ];
+    let mut h = open_paragraph("numbers", 0, &texts);
+    assert_eq!(clicked(&mut h, "General."), ["1. General."]);
+    assert_eq!(clicked(&mut h, "software").len(), 2);
+    // Items may have items of their own.
+    for text in ["Results", "better", "Outlook"] {
+        assert_eq!(clicked(&mut h, text), ["2. Results", "a. better", "b. worse", "3. Outlook"], "{text}");
+    }
+}
+
+#[test]
+fn a_raised_sign_does_not_tear_a_paragraph_apart() {
+    let texts = [
+        (72.0, 700.0, 12.0, "Revenue was up by 19 percent compared to the first half of the year"),
+        (72.0, 686.0, 12.0, "before. The change in scope was 560 million and the impact was"),
+        (330.0, 691.0, 6.0, "1"),
+        (72.0, 672.0, 12.0, "negative, with an average rate that is much higher than before."),
+    ];
+    let mut h = open_paragraph("raised", 0, &texts);
+    assert_eq!(clicked(&mut h, "Revenue"), [texts[0].3, texts[1].3, texts[3].3]);
+}
+
+#[test]
+fn an_indented_line_above_does_not_tear_a_paragraph_apart() {
+    let texts = [
+        (108.0, 714.0, 12.0, "please register to receive the login details by using this link:"),
+        (108.0, 700.0, 12.0, "https://register.example.com/register/7010d20cccf4979b62c087911"),
+        (72.0, 686.0, 12.0, "Registration links are also available on the website under Finance as well as"),
+        (72.0, 672.0, 12.0, "in the sections for results."),
+    ];
+    let mut h = open_paragraph("indented", 0, &texts);
+    let below: Vec<&str> = texts[2..].iter().map(|t| t.3).collect();
+    for text in ["Registration", "sections"] {
+        assert_eq!(clicked(&mut h, text), below, "{text}");
+    }
+}
+
+#[test]
+fn rows_of_a_table_are_no_paragraph() {
+    let texts = [
+        (72.0, 700.0, 12.0, "Impairment reversal and other infrequent items"),
+        (400.0, 700.0, 12.0, "12"),
+        (72.0, 686.0, 12.0, "Goodwill of all the companies in the group that"),
+        (400.0, 686.0, 12.0, "34"),
+        (72.0, 672.0, 12.0, "were bought."),
+        (400.0, 672.0, 12.0, "56"),
+        (72.0, 658.0, 12.0, "Provisions"),
+        (400.0, 658.0, 12.0, "78"),
+    ];
+    let mut h = open_paragraph("rows", 0, &texts);
+    assert_eq!(clicked(&mut h, "Provisions"), ["Provisions"]);
+    // Nor is a title part of the text below.
+    let mut texts = PARAGRAPH;
+    texts[3] = (72.0, 715.0, 12.0, "A title");
+    let mut h = open_paragraph("title", 0, &texts);
+    assert_eq!(clicked(&mut h, "title"), ["A title"]);
+    assert_eq!(clicked(&mut h, "column").len(), 3);
 }
 
 #[test]

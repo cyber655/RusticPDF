@@ -204,7 +204,7 @@ impl App {
             self.settings.save();
         }
         ui.add_space(6.0);
-        ui.weak("Mark letters to color only them. Shift+Enter starts a new line. Enter or a click elsewhere finishes, Esc discards the changes.");
+        ui.weak("Mark letters to color only them. Shift+Enter starts a new line, or a new item in a list. Enter or a click elsewhere finishes, Esc discards the changes.");
     }
 
     /// Color and font of the selected or edited text.
@@ -213,7 +213,7 @@ impl App {
             return self.typed_look();
         }
         let scene = self.selection_scene()?;
-        let (line, units) = scene.parts(sel).first()?.clone();
+        let (line, units) = crate::flow::sample(&scene, &scene.parts(sel))?;
         let run = scene.run_of(line, &units);
         let color = self.pending_color().or(run.color).unwrap_or([0.0; 3]);
         Some((color, scene.fonts[run.font].name.clone()))

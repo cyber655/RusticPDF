@@ -37,6 +37,9 @@ By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**: in
 **Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
 (the default), the whole paragraph is one text box, and words also move up again when there is room.
 
+**Lists** are one text, too: every item wraps on its own, and the items below move along with their bullets.
+<kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number.
+
 **New lines** typed with <kbd>Shift</kbd> <kbd>Enter</kbd> stay part of the paragraph, also after saving.
 
 **Line spacing** of a paragraph is set in the panel on the right, from 0.7 to 2.5. What is below makes way.

@@ -2,6 +2,7 @@
 //! width of a column and the lines of a paragraph have to be guessed from how
 //! the text is laid out.
 
+use crate::font::UNKNOWN;
 use crate::geom::Affine;
 use crate::scene::{Line, Place, Scene};
 use std::ops::Range;
@@ -31,6 +32,83 @@ pub struct Flow {
     justified: bool,
     space: f64,
     size: f64,
+    /// The items of a list. Each one is broken into lines on its own.
+    blocks: Vec<Block>,
+}
+
+/// An item of a list that is edited as a whole.
+#[derive(Clone, Debug)]
+struct Block {
+    /// Where its lines are in those of the list.
+    lines: Range<usize>,
+    /// The first one is only the bullet, which is a text of its own.
+    has_mark: bool,
+    /// What it begins with: "•" or "3.", for example.
+    bullet: Option<String>,
+    /// Where the text behind that starts. The lines below can start elsewhere.
+    text: f64,
+    /// Its text, in the coordinates of the list.
+    flow: Flow,
+}
+
+/// Lines of an item while they are arranged.
+struct Group {
+    flow: Flow,
+    /// Where the words of every line are in the list, and what they are.
+    places: Vec<Vec<WordAt>>,
+    words: Vec<Vec<Word>>,
+    /// Where the lines were.
+    heights: Vec<f64>,
+    changed: Vec<bool>,
+    /// The item it was or came from.
+    block: usize,
+    /// It is a new item.
+    is_typed: bool,
+}
+
+impl Group {
+    /// Take off what begins with the next new item.
+    fn split(&mut self) -> Option<Group> {
+        let is_empty = |w: &Word| w.joint.is_break() && w.x1 <= w.x0;
+        let mut has_text = false;
+        let mut at = None;
+        for (r, line) in self.words.iter().enumerate() {
+            for (w, word) in line.iter().enumerate() {
+                if word.joint == Joint::Item && has_text {
+                    at = at.or(Some((r, w)));
+                }
+                has_text |= !is_empty(word);
+            }
+        }
+        let (r, w) = at?;
+        // Below a line that keeps some of its words.
+        let keeps = (w > 0) as usize;
+        let mut below = Group {
+            flow: self.flow.clone(),
+            places: self.places.split_off(r + keeps),
+            words: self.words.split_off(r + keeps),
+            heights: self.heights[r..].to_vec(),
+            changed: self.changed[r..].to_vec(),
+            block: self.block,
+            is_typed: true,
+        };
+        if w > 0 {
+            below.places.insert(0, self.places[r].split_off(w));
+            below.words.insert(0, self.words[r].split_off(w));
+            self.changed[r] = true;
+        }
+        below.changed[0] = true;
+        below.flow.rows = self.flow.rows[r..].to_vec();
+        below.flow.starts = self.flow.starts[r..].to_vec();
+        below.flow.starts[0] = self.flow.starts[0];
+        below.flow.joins = self.flow.joins[r.min(self.flow.joins.len())..].to_vec();
+        self.flow.rows.truncate(r + keeps);
+        self.flow.starts.truncate(r + keeps);
+        self.flow.joins.truncate((r + keeps).saturating_sub(1));
+        self.heights.truncate(r + keeps);
+        self.changed.truncate(r + keeps);
+        Some(below)
+    }
 }
 
 /// A line break that was typed. The PDF gets the letters behind it in another
@@ -44,6 +122,10 @@ pub const SINGLE: f64 = 1.2;
 const CLOSE: f64 = 1.9;
 /// Up to here they do if the text clearly goes on.
 const FAR: f64 = 3.2;
+/// And items of a list if they were typed, or got wider gaps, in this app.
+const TYPED: f64 = 8.0;
+/// Other items of a list may have some space between them.
+const LOOSE: f64 = 2.2;
 
 /// How far a word moves (x, y).
 pub type Shift = (f64, f64);
@@ -70,6 +152,14 @@ pub enum Joint {
     /// A typed line break. Such a word begins right behind it, with the spaces
     /// there, and is empty if the line is.
     Break,
+    /// A typed line break in front of the bullet of a new item.
+    Item,
+}
+
+impl Joint {
+    pub fn is_break(self) -> bool {
+        matches!(self, Joint::Break | Joint::Item)
+    }
 }
 
 /// How a line of a paragraph goes on in the next one.
@@ -80,7 +170,7 @@ enum Join {
     Divided,
     /// "well-" and "known"
     Compound,
-    /// So many line breaks were typed here.
+    /// The line ends early on purpose. So many line breaks are here.
     Broken(usize),
 }
 
@@ -177,8 +267,64 @@ struct Seen {
     first_word: f64,
     /// Number of typed line breaks in front.
     breaks: usize,
+    /// Left edge of the bullet of an item, which is in the line or beside it.
+    bullet: Option<f64>,
+    /// The bullet, if it is a text of its own.
+    mark: Option<usize>,
     /// Could belong to the same paragraph, going by font size and stream.
     alike: bool,
+}
+
+/// All lines with the same direction, seen from one of them.
+fn seen_from(scene: &Scene, line: usize) -> Vec<Seen> {
+    let own = &scene.lines[line];
+    let size = text_size(scene, own);
+    let stream = scene.runs[own.runs[0]].stream;
+    let inverse = own.frame.invert().unwrap_or(Affine::IDENTITY);
+    let see = |(i, l): (usize, &Line)| {
+        let (f, g) = (&l.frame, &own.frame);
+        if f.a * g.a + f.b * g.b < 0.9999 || f.det() * g.det() < 0.0 {
+            return None;
+        }
+        let words = word_ranges(l);
+        let (first, last) = (words.first()?.clone(), words.last()?.clone());
+        let (x, y) = inverse.apply((f.e, f.f));
+        let (a, b) = l.extent(&first);
+        let most = text_size(scene, l);
+        // Capitals can be smaller than the text around them.
+        let is_close = |a: f64, b: f64| (a / b - 1.0).abs() < 0.08;
+        let same_size = is_close(most, size) || is_close(l.size, own.size);
+        Some(Seen {
+            line: i,
+            left: x + a,
+            right: x + l.extent(&last).1,
+            y,
+            size: most,
+            first_word: b - a,
+            breaks: scene.breaks(i),
+            bullet: starts_item(scene, i).then_some(x + a),
+            mark: None,
+            alike: same_size && scene.runs[l.runs[0]].stream == stream,
+        })
+    };
+    let mut seen: Vec<Seen> = scene.lines.iter().enumerate().filter_map(see).collect();
+    let short: Vec<usize> = (0..seen.len()).filter(|i| seen[*i].right - seen[*i].left < 3.0 * seen[*i].size).collect();
+    for i in 0..seen.len() {
+        let beside = short.iter().map(|k| &seen[*k]).find(|s| is_bullet_of(scene, s, &seen[i]));
+        if let Some((left, line)) = beside.map(|s| (s.left, s.line)) {
+            seen[i].bullet = Some(left);
+            seen[i].mark = is_mark(scene, line).then_some(line);
+        }
+    }
+    seen
+}
+
+/// Whether there is no other text beside a line, except its bullet. Rows of a
+/// table have some.
+fn is_alone(scene: &Scene, seen: &[Seen], l: &Seen) -> bool {
+    let is_beside = |s: &&Seen| s.line != l.line && (s.y - l.y).abs() < 0.5 * l.size && !is_raised(s, l.size);
+    let mut beside = seen.iter().filter(is_beside);
+    beside.next().is_none_or(|s| is_bullet_of(scene, s, l)) && beside.next().is_none()
 }
 
 /// A line without the spaces at its end.
@@ -212,8 +358,9 @@ fn space_width(scene: &Scene, line: &Line) -> Option<f64> {
 fn is_bullet(word: &str) -> bool {
     let body = word.trim_start_matches('(').trim_end_matches(['.', ')']);
     match word.chars().count() {
-        1 => "•◦▪■●○‣–—-*·".contains(word),
-        n => n <= 4 && body.len() < word.len() && (body.chars().all(|c| c.is_ascii_digit()) || body.len() == 1),
+        // Arrows, squares, check marks and what symbol fonts have.
+        1 => "•‣–—-*·".contains(word) || word.contains(|c| matches!(c, '\u{2190}'..='\u{2bff}' | '\u{e000}'..='\u{f8ff}')),
+        n => n <= 4 && word.ends_with(['.', ')']) && (body.chars().all(|c| c.is_ascii_digit()) || body.len() == 1),
     }
 }
 
@@ -238,10 +385,211 @@ fn join(scene: &Scene, upper: usize, lower: usize) -> Join {
     if divided && !known() { Join::Divided } else { Join::Compound }
 }
 
-/// The lines of the paragraph a line belongs to, from top to bottom.
+/// The lines of the paragraph or list a line belongs to, from top to bottom.
+/// Bullets that are a text of their own come before the line beside them.
 pub fn paragraph(scene: &Scene, line: usize) -> Vec<usize> {
-    let lines = Flow::of(scene, Flow::of(scene, line).first).lines;
-    if lines.contains(&line) { lines } else { vec![line] }
+    list(scene, line).iter().flat_map(Part::lines).collect()
+}
+
+/// An item of a list, or a paragraph.
+#[derive(Clone, Debug)]
+struct Part {
+    /// The bullet, if it is a text of its own.
+    mark: Option<usize>,
+    lines: Vec<usize>,
+    /// What the item begins with. Nothing else is beside it.
+    bullet: Option<Bullet>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bullet {
+    Symbol,
+    Number,
+    Letter,
+}
+
+impl Bullet {
+    fn of(word: &str) -> Bullet {
+        let is = |f: fn(char) -> bool| word.chars().count() > 1 && word.contains(f);
+        if is(char::is_numeric) {
+            Bullet::Number
+        } else if is(char::is_alphabetic) {
+            Bullet::Letter
+        } else {
+            Bullet::Symbol
+        }
+    }
+}
+
+/// "(3)" or "b.", taken apart.
+struct Number<'a> {
+    front: &'a str,
+    body: &'a str,
+    back: &'a str,
+}
+
+impl Number<'_> {
+    fn of(bullet: &str) -> Option<Number<'_>> {
+        let body = bullet.trim_start_matches('(').trim_end_matches(['.', ')']);
+        let at = bullet.find(body)?;
+        let is_number = !body.is_empty() && body.chars().all(|c| c.is_ascii_digit());
+        let is_letter = body.len() == 1 && body.chars().all(|c| c.is_ascii_alphabetic());
+        let number = Number { front: &bullet[..at], body, back: &bullet[at + body.len()..] };
+        (!number.back.is_empty() && (is_number || is_letter)).then_some(number)
+    }
+
+    fn is_same_kind(a: &str, b: &str) -> bool {
+        let kind = |c: Option<char>| c.map(|c| (c.is_ascii_digit(), c.is_ascii_uppercase()));
+        let is_same = |(a, b): (Number, Number)| {
+            (a.front, a.back, kind(a.body.chars().next())) == (b.front, b.back, kind(b.body.chars().next()))
+        };
+        Number::of(a).zip(Number::of(b)).is_some_and(is_same)
+    }
+
+    /// "(4)" or "c.". There is nothing behind "z".
+    fn next(&self) -> Option<String> {
+        let body = match self.body.parse::<u32>() {
+            Ok(n) => (n + 1).to_string(),
+            Err(_) => {
+                let next = (self.body.as_bytes()[0] + 1) as char;
+                next.is_ascii_alphabetic().then(|| next.to_string())?
+            }
+        };
+        Some(format!("{}{body}{}", self.front, self.back))
+    }
+}
+
+impl Part {
+    fn lines(&self) -> impl Iterator<Item = usize> {
+        self.mark.into_iter().chain(self.lines.iter().copied())
+    }
+
+    fn of(scene: &Scene, line: usize) -> Part {
+        let seen = seen_from(scene, line);
+        let beside = seen.iter().find(|l| l.mark == Some(line)).map(|l| l.line);
+        let lines = piece(scene, beside.unwrap_or(line));
+        let text = |l: usize| scene.text(l, 0..scene.lines[l].units.len());
+        let first = seen.iter().find(|l| l.line == lines[0]);
+        let first = first.filter(|l| text(l.line).contains(char::is_alphabetic) && is_alone(scene, &seen, l));
+        let mark = first.and_then(|l| l.mark);
+        let bullet = mark.or(first.map(|l| l.line).filter(|l| starts_item(scene, *l)));
+        let bullet = bullet.map(|l| Bullet::of(text(l).split_whitespace().next().unwrap_or("")));
+        Part { mark, lines, bullet }
+    }
+
+    /// The closest line above (1.0) or below (-1.0) in the same column that is
+    /// not only a bullet.
+    fn closest<'a>(&self, scene: &Scene, seen: &'a [Seen], up: f64) -> Option<&'a Seen> {
+        let size = text_size(scene, &scene.lines[self.lines[0]]);
+        let own = || seen.iter().filter(|l| self.lines().any(|o| o == l.line));
+        let left = own().map(|l| l.left).fold(f64::MAX, f64::min);
+        let right = own().map(|l| l.right).fold(f64::MIN, f64::max);
+        let is_mark = |l: &Seen| seen.iter().any(|o| o.mark == Some(l.line));
+        let shares_column = |l: &&Seen| l.left < right && l.right > left && !is_raised(l, size) && !is_mark(l);
+        let near = seen.iter().filter(shares_column).filter(|l| l.y * up > 0.4 * size);
+        near.min_by(|a, b| (a.y * up).total_cmp(&(b.y * up)))
+    }
+
+    /// The next item, and how far below it is. That does not matter for typed
+    /// ones.
+    fn below(&self, scene: &Scene) -> Option<(Part, Option<f64>)> {
+        let seen = seen_from(scene, *self.lines.last()?);
+        let next = self.closest(scene, &seen, -1.0).filter(|l| l.alike)?;
+        let (gap, size, start) = (-next.y, next.size, next.bullet?);
+        let part = Part::of(scene, next.line);
+        if part.lines[0] != next.line {
+            return None;
+        }
+        let breaks = part.mark.map_or(next.breaks, |m| scene.breaks(m).max(next.breaks));
+        if breaks > 0 && gap / (breaks as f64) < TYPED * size {
+            return Some((part, None));
+        }
+        let own = seen.iter().find(|l| l.line == self.lines[0])?.bullet?;
+        // "A." right below "1." is the text below a heading.
+        let is_nested = (start - own).abs() > 0.5 * size;
+        let fits = self.bullet.is_some() && (self.bullet == part.bullet || is_nested && part.bullet.is_some());
+        (fits && gap < LOOSE * size && (start - own).abs() < 6.0 * size).then_some((part, Some(gap)))
+    }
+
+    /// The item above.
+    fn above(&self, scene: &Scene) -> Option<(Part, Option<f64>)> {
+        let part = Part::of(scene, self.closest(scene, &seen_from(scene, self.lines[0]), 1.0)?.line);
+        let (next, gap) = part.below(scene)?;
+        (next.lines[0] == self.lines[0]).then_some((part, gap))
+    }
+}
+
+/// The items of the list a line belongs to. Other text is a list of one.
+fn list(scene: &Scene, line: usize) -> Vec<Part> {
+    let mut parts = vec![Part::of(scene, line)];
+    // Between one item and the next, unless that was typed.
+    let mut gaps: Vec<Option<f64>> = vec![];
+    while let Some((part, gap)) = parts[parts.len() - 1].below(scene) {
+        parts.push(part);
+        gaps.push(gap);
+    }
+    let mut own = 0;
+    while let Some((part, gap)) = parts[0].above(scene) {
+        parts.insert(0, part);
+        gaps.insert(0, gap);
+        own += 1;
+    }
+    // A clearly larger gap is between two lists.
+    let is_end = |i: usize| {
+        let near = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|k| *gaps.get(k)?).reduce(f64::min);
+        gaps[i].zip(near).is_some_and(|(gap, near)| gap > 1.5 * near)
+    };
+    let first = (0..own).rev().find(|i| is_end(*i)).map_or(0, |i| i + 1);
+    let last = (own..gaps.len()).find(|i| is_end(*i)).unwrap_or(gaps.len());
+    parts.drain(first..=last).collect()
+}
+
+/// The lines of a paragraph or of a single item of a list, without its bullet
+/// if that is a text of its own.
+pub fn piece(scene: &Scene, line: usize) -> Vec<usize> {
+    let around = |l: usize| Some(Flow::of(scene, Flow::of(scene, l).first).lines).filter(|lines| lines.contains(&line));
+    let own = around(line).unwrap_or(vec![line]);
+    if own.len() > 1 {
+        return own;
+    }
+    // The last line can be closer to what follows than to its own paragraph.
+    line_above(scene, line).and_then(around).unwrap_or(own)
+}
+
+/// The closest line above in the same column.
+fn line_above(scene: &Scene, line: usize) -> Option<usize> {
+    let own = &scene.lines[line];
+    let inverse = own.frame.invert()?;
+    let (left, right) = own.extent(&visible_units(own));
+    let height = |l: &Line| {
+        let (x, y) = inverse.apply((l.frame.e, l.frame.f));
+        let (a, b) = l.extent(&visible_units(l));
+        let is_near = (0.4 * own.size..FAR * own.size).contains(&y) && x + a < right && x + b > left;
+        is_near.then_some(y)
+    };
+    let above = scene.lines.iter().enumerate().filter_map(|(i, l)| Some((i, height(l)?)));
+    above.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+/// Of some selected text, the part that shows how it looks: not the bullet.
+pub fn sample(scene: &Scene, parts: &[(usize, Range<usize>)]) -> Option<(usize, Range<usize>)> {
+    let (line, units) = parts.first()?;
+    let is_whole = units.len() == scene.lines[*line].units.len();
+    let words = word_ranges(&scene.lines[*line]);
+    match parts.get(1) {
+        Some(below) if words.len() == 1 && is_mark(scene, *line) => Some(below.clone()),
+        _ if is_whole && starts_item(scene, *line) => Some((*line, words[1].start..units.end)),
+        _ => Some((*line, units.clone())),
+    }
+}
+
+/// Number of characters in front of the text of an item.
+pub fn chars_before_text(text: &str) -> usize {
+    let bullet = text.split_whitespace().next().filter(|w| is_bullet(w));
+    let Some(bullet) = bullet else { return 0 };
+    let rest = &text[text.find(bullet).unwrap_or(0) + bullet.len()..];
+    let blank = rest.chars().take_while(|c| c.is_whitespace()).count();
+    if blank < rest.chars().count() { text.chars().count() - rest.chars().count() + blank } else { 0 }
 }
 
 /// The text of whole lines for the clipboard. What does not belong to the same
@@ -290,8 +638,209 @@ fn page_extent(scene: &Scene, frame: &Affine) -> (f64, f64) {
 }
 
 impl Flow {
-    /// For editing all of these lines, which are a paragraph.
+    /// For editing all of these lines, which are a paragraph or a list.
     pub fn whole(scene: &Scene, lines: &[usize]) -> Flow {
+        let mut parts = list(scene, lines[0]);
+        let first = parts.iter().position(|p| p.lines().next() == Some(lines[0]));
+        parts.drain(..first.unwrap_or(parts.len()));
+        // Only what was asked for.
+        let mut rest = lines;
+        for p in &mut parts {
+            let count = p.lines().zip(rest).take_while(|(a, b)| a == *b).count();
+            rest = if count == p.lines().count() { &rest[count..] } else { &[] };
+            p.lines.truncate(count.saturating_sub(p.mark.is_some() as usize));
+        }
+        parts.retain(|p| !p.lines.is_empty());
+        match &parts[..] {
+            [] => Flow::of_paragraph(scene, lines),
+            // A single number is more likely that of a heading.
+            [Part { mark: None, bullet, .. }] if *bullet != Some(Bullet::Symbol) => Flow::of_paragraph(scene, lines),
+            _ => Flow::of_list(scene, &parts),
+        }
+    }
+
+    fn of_list(scene: &Scene, parts: &[Part]) -> Flow {
+        let first = parts[0].mark.unwrap_or(parts[0].lines[0]);
+        let inverse = scene.lines[first].frame.invert().unwrap_or(Affine::IDENTITY);
+        let place = |line: usize| inverse.apply((scene.lines[line].frame.e, scene.lines[line].frame.f));
+        let mut blocks: Vec<Block> = vec![];
+        for p in parts {
+            let mut flow = Flow::of_paragraph(scene, &p.lines);
+            let (x, y) = place(p.lines[0]);
+            flow.rows.iter_mut().for_each(|r| *r += y);
+            flow.starts.iter_mut().chain([&mut flow.left, &mut flow.limit]).for_each(|v| *v += x);
+            if let Some(m) = p.mark {
+                flow.starts[0] = place(m).0;
+            }
+            let start = blocks.last().map_or(0, |b| b.lines.end);
+            let first = p.mark.unwrap_or(p.lines[0]);
+            let word = word_ranges(&scene.lines[first]).first().map(|w| scene.text(first, w.clone()));
+            let bullet = word.filter(|_| p.bullet.is_some());
+            let own = &scene.lines[p.lines[0]];
+            let text = word_ranges(own).get(p.mark.is_none() as usize).map_or(flow.left, |w| x + own.units[w.start].x0);
+            blocks.push(Block { lines: start..start + p.lines().count(), has_mark: p.mark.is_some(), bullet, text, flow });
+        }
+
+        // An item of one line does not show how the others are broken.
+        let size = blocks[0].flow.size;
+        let long: Vec<&Flow> = blocks.iter().map(|b| &b.flow).filter(|f| f.lines.len() > 1).collect();
+        let gaps = blocks.windows(2).map(|w| w[0].flow.rows[w[0].flow.rows.len() - 1] - w[1].flow.rows[0]);
+        let leading = match long.iter().map(|f| f.leading).reduce(f64::min) {
+            Some(leading) => leading,
+            None => gaps.reduce(f64::min).filter(|g| *g < 1.35 * size).unwrap_or(SINGLE * size),
+        };
+        let limit = match long.iter().map(|f| f.limit).reduce(f64::max) {
+            Some(limit) => limit,
+            None => blocks.iter().map(|b| b.flow.limit).fold(f64::MAX, f64::min),
+        };
+        let right = |l: usize| place(l).0 + scene.lines[l].extent(&visible_units(&scene.lines[l])).1;
+        let limit = parts.iter().flat_map(Part::lines).map(right).fold(limit, f64::max);
+        let justified = long.iter().any(|f| f.justified);
+        for b in &mut blocks {
+            (b.flow.leading, b.flow.limit, b.flow.justified) = (leading, limit, justified);
+        }
+
+        let mut out = Flow { first, lines: vec![], joins: vec![], rows: vec![], starts: vec![], ..blocks[0].flow.clone() };
+        for (p, b) in parts.iter().zip(&blocks) {
+            if !out.lines.is_empty() {
+                out.joins.push(Join::Broken(p.lines().map(|l| scene.breaks(l)).next().unwrap_or(0).max(1)));
+            }
+            if p.mark.is_some() {
+                out.joins.push(Join::Space);
+                out.rows.push(b.flow.rows[0]);
+                out.starts.push(b.flow.starts[0]);
+            }
+            out.lines.extend(p.lines());
+            out.joins.extend(&b.flow.joins);
+            out.rows.extend(&b.flow.rows);
+            out.starts.extend(&b.flow.starts);
+        }
+        Flow { blocks, ..out }
+    }
+
+    fn block(&self, nth: usize) -> Option<&Block> {
+        self.blocks.iter().find(|b| b.lines.contains(&nth))
+    }
+
+    /// The line and the word that show how the bullet of an item looks.
+    pub fn bullet_of(&self, nth: usize) -> Option<(usize, &str)> {
+        let block = self.block(nth)?;
+        Some((self.lines[block.lines.start], block.bullet.as_deref()?))
+    }
+
+    /// Whether a word behind a line break begins a new item in a line.
+    pub fn is_bullet(&self, nth: usize, word: &str) -> bool {
+        self.block(nth).and_then(|b| b.bullet.as_deref()).is_some_and(|b| Flow::is_like(b, word))
+    }
+
+    /// Whether two bullets could be in one list: the same, or both numbers.
+    pub fn is_like(a: &str, b: &str) -> bool {
+        a == b || Number::is_same_kind(a, b)
+    }
+
+    /// Whether an item starts with this line.
+    pub fn starts_block(&self, nth: usize) -> bool {
+        self.blocks.iter().any(|b| b.lines.start == nth)
+    }
+
+    /// The bullet of a line of the text, and where the text behind it starts
+    /// (characters).
+    fn bullet_in(&self, line: &[char]) -> Option<(String, usize)> {
+        let word: String = line.iter().take_while(|c| !c.is_whitespace()).collect();
+        let len = word.chars().count();
+        let is_known = |b: &str| Flow::is_like(b, &word);
+        let is_bullet = self.blocks.iter().filter_map(|b| b.bullet.as_deref()).any(is_known);
+        (is_bullet && line.get(len).is_some_and(|c| c.is_whitespace())).then_some((word, len + 1))
+    }
+
+    /// Where a line of the text starts, and where it ends.
+    fn line_at(text: &[char], at: usize) -> Range<usize> {
+        let start = text[..at].iter().rposition(|c| *c == BREAK).map_or(0, |i| i + 1);
+        let end = text[at..].iter().position(|c| *c == BREAK).map_or(text.len(), |i| at + i);
+        start..end
+    }
+
+    /// The bullet right in front of a position, which goes with one key press.
+    pub fn bullet_before(&self, text: &str, at: usize) -> Option<Range<usize>> {
+        let text: Vec<char> = text.chars().collect();
+        let line = Flow::line_at(&text, at.min(text.len()));
+        let (_, len) = self.bullet_in(&text[line.clone()])?;
+        (line.start + len == at).then_some(line.start..at)
+    }
+
+    /// Turn a line break that was just typed in front of `at` into a new item.
+    /// Returns the texts on the way there, the last of which is the result, and
+    /// where the cursor goes.
+    pub fn new_item(&self, text: &str, at: usize) -> Option<(Vec<String>, usize)> {
+        let mut text: Vec<char> = text.chars().collect();
+        let above = Flow::line_at(&text, at.checked_sub(1)?);
+        // Without a text, the item was one too many.
+        let own = self.bullet_in(&text[above.clone()]);
+        let is_last = text.get(at).is_none_or(|c| *c == BREAK);
+        if let Some((_, len)) = own
+            && above.len() <= len
+            && is_last
+        {
+            text.drain(above.start..at);
+            return Some((vec![text.into_iter().collect()], above.start));
+        }
+        // The cursor was in front of the bullet.
+        if self.bullet_in(&text[at..Flow::line_at(&text, at).end]).is_some() {
+            return None;
+        }
+        // The line above may be one that was typed in an item.
+        let mut line = above;
+        let mut bullet = loop {
+            if let Some((bullet, _)) = self.bullet_in(&text[line.clone()]) {
+                break bullet;
+            }
+            line = Flow::line_at(&text, line.start.checked_sub(1)?);
+        };
+        let mut steps = vec![];
+        let mut start = at;
+        let mut cursor = None;
+        // Numbers go on, also those of the items below.
+        loop {
+            let next = Number::of(&bullet).map(|n| n.next());
+            let new = match next {
+                Some(next) => next?,
+                None if cursor.is_some() => break,
+                None => bullet.clone(),
+            };
+            let old = if cursor.is_some() { bullet.chars().count() } else { 0 };
+            if cursor.is_none() {
+                text.splice(at..at, new.chars().chain([' ']));
+                cursor = Some(at + new.chars().count() + 1);
+            } else {
+                text.splice(start..start + old, new.chars());
+            }
+            steps.push(text.iter().collect());
+            // The next item with the number that was just given.
+            let mut end = Flow::line_at(&text, start).end;
+            let below = loop {
+                if end >= text.len() {
+                    break None;
+                }
+                let line = Flow::line_at(&text, end + 1);
+                match self.bullet_in(&text[line.clone()]) {
+                    Some((b, _)) if b == new => break Some(line.start),
+                    // Items of an item, and lines without a bullet.
+                    Some((b, _)) if Number::is_same_kind(&b, &new) => break None,
+                    _ => end = line.end,
+                }
+            };
+            let Some(below) = below.filter(|_| Number::of(&new).is_some()) else { break };
+            (bullet, start) = (new, below);
+        }
+        Some((steps, cursor?))
+    }
+
+    /// Whether a line is only the bullet of the next one.
+    pub fn is_mark(&self, nth: usize) -> bool {
+        self.blocks.iter().any(|b| b.has_mark && b.lines.start == nth)
+    }
+
+    fn of_paragraph(scene: &Scene, lines: &[usize]) -> Flow {
         let mut flow = Flow { whole: true, ..Flow::of(scene, lines[0]) };
         let count = flow.lines.iter().zip(lines).take_while(|(a, b)| a == b).count();
         flow.lines.truncate(count);
@@ -304,34 +853,8 @@ impl Flow {
     /// For editing one line.
     pub fn of(scene: &Scene, line: usize) -> Flow {
         let own = &scene.lines[line];
-        let size = own.size;
-        let stream = scene.runs[own.runs[0]].stream;
-        let inverse = own.frame.invert().unwrap_or(Affine::IDENTITY);
-        let seen: Vec<Seen> = scene
-            .lines
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| {
-                let (f, g) = (&l.frame, &own.frame);
-                if f.a * g.a + f.b * g.b < 0.9999 || f.det() * g.det() < 0.0 {
-                    return None;
-                }
-                let words = word_ranges(l);
-                let (first, last) = (words.first()?.clone(), words.last()?.clone());
-                let (x, y) = inverse.apply((f.e, f.f));
-                let (a, b) = l.extent(&first);
-                Some(Seen {
-                    line: i,
-                    left: x + a,
-                    right: x + l.extent(&last).1,
-                    y,
-                    size: l.size,
-                    first_word: b - a,
-                    breaks: scene.breaks(i),
-                    alike: (l.size / size - 1.0).abs() < 0.08 && scene.runs[l.runs[0]].stream == stream,
-                })
-            })
-            .collect();
+        let size = text_size(scene, own);
+        let seen = seen_from(scene, line);
         let space = space_width(scene, own);
         let me = seen.iter().position(|s| s.line == line);
         let mut flow = Flow {
@@ -347,37 +870,77 @@ impl Flow {
             justified: false,
             space: space.unwrap_or(0.26 * size),
             size,
+            blocks: vec![],
         };
         let Some(me) = me else { return flow };
         let own = &seen[me];
         flow.left = own.left;
         flow.starts = vec![own.left];
 
-        let (block, leading) = block(&seen, me, size);
+        let starts_lower = |l: &Seen| {
+            let first = scene.lines[l.line].units.iter().find(|u| !u.is_space());
+            first.is_some_and(|u| u.text.starts_with(char::is_lowercase))
+        };
+        let ends_sentence =
+            |l: &Seen| scene.text(l.line, visible_units(&scene.lines[l.line])).ends_with(['.', ':', ';', '!', '?']);
+        let (mut block, mut leading) = lines_around(&seen, me, size, false);
+        // The text above an item can be closer than its own second line.
+        if own.bullet.is_some() && block.len() == 1 {
+            let (lines, gap) = lines_around(&seen, me, size, true);
+            if lines.get(1).is_some_and(|k| starts_lower(&seen[*k]) && !ends_sentence(own)) {
+                (block, leading) = (lines, gap);
+            }
+        }
         let is_far = leading.is_some_and(|l| l > CLOSE * size);
         // The next word did not fit any more: that is where text was wrapped.
         let widest = block.iter().map(|i| seen[*i].right).fold(f64::MIN, f64::max);
         let left = block.iter().map(|i| seen[*i].left).fold(f64::MAX, f64::min);
+        // Numbers in a narrow column are cells of a table.
+        let is_wide = widest - left > 12.0 * size;
+        let has_letters = |l: &Seen| scene.lines[l.line].units.iter().any(|u| u.text.contains(char::is_alphabetic));
+        let can_be_text = |l: &Seen| is_wide || has_letters(l);
         let wraps = |a: &Seen, b: &Seen| {
             let is_full = a.right + flow.space + b.first_word > widest - 0.05 * size;
-            is_full && b.breaks == 0 && !starts_item(scene, b.line)
+            is_full && b.breaks == 0 && can_be_text(a) && can_be_text(b) && b.bullet.is_none()
         };
+        let is_alone = |l: &Seen| is_alone(scene, &seen, l);
+        // Or a sentence clearly goes on, although the line is not quite full.
+        let goes_on = |a: &Seen, b: &Seen| {
+            let is_long = is_wide && a.right - left > 0.7 * (widest - left);
+            is_long && starts_lower(b) && !ends_sentence(a) && b.breaks == 0 && b.bullet.is_none() && is_alone(a) && is_alone(b)
+        };
+        let wraps = |a: &Seen, b: &Seen| wraps(a, b) || goes_on(a, b);
         // In a list of short entries that would be true for the widest one, too.
         let is_paragraph = block.windows(2).any(|w| {
             let (a, b) = (&seen[w[0]], &seen[w[1]]);
             let em = (widest - left) / size;
-            let lower = scene.lines[b.line].units.iter().find(|u| !u.is_space());
-            let lower = lower.is_some_and(|u| u.text.starts_with(char::is_lowercase));
+            let lower = starts_lower(b);
             let goes_on = !scene.text(a.line, 0..scene.lines[a.line].units.len()).trim_end().ends_with(['.', ':', '!', '?']);
             if is_far {
                 return wraps(a, b) && (lower || em > 22.0 && goes_on);
             }
             wraps(a, b) && (lower || em > 22.0 || em > 12.0 && a.right < widest - 0.05 * size)
         });
+        // A paragraph can have lines that end early. The next one belongs to it if
+        // it looks the same and nothing sets it apart: no larger gap, no indent,
+        // no bullet.
+        let is_broken = |a: &Seen, b: &Seen| {
+            let is_next = leading.is_some_and(|l| a.y - b.y < 1.04 * l) && (a.left - b.left).abs() < 0.1 * size;
+            let is_title = seen[block[0]].line == a.line && a.right - left < 0.6 * (widest - left);
+            // Text below a bullet that is in the line has another left edge, so
+            // what comes after a complete item is something else.
+            let is_next = is_next && (a.bullet.is_none_or(|x| x < a.left) || !ends_sentence(a));
+            is_next && is_wide && !is_far && !is_title && b.bullet.is_none() && is_alone(a) && is_alone(b)
+                && looks_alike(scene, a.line, b.line)
+        };
+        // A sentence that goes on was only wrapped a little early.
+        let ends_early = |a: &Seen, b: &Seen| {
+            !wraps(a, b) && (ends_sentence(a) || a.right - left < 0.7 * (widest - left))
+        };
         // Lines that were typed below each other also belong together.
         let goes_on = |w: &&[usize]| {
             let (a, b) = (&seen[w[0]], &seen[w[1]]);
-            b.breaks > 0 || is_paragraph && wraps(a, b)
+            b.breaks > 0 || is_paragraph && (wraps(a, b) || is_broken(a, b))
         };
         let at = block.iter().position(|i| *i == me).unwrap();
         for w in block[at..].windows(2).take_while(goes_on) {
@@ -386,8 +949,8 @@ impl Flow {
             flow.rows.push(below.y);
             flow.starts.push(below.left);
             flow.joins.push(match below.breaks {
-                0 => join(scene, seen[w[0]].line, below.line),
-                n => Join::Broken(n),
+                0 if !ends_early(&seen[w[0]], below) => join(scene, seen[w[0]].line, below.line),
+                n => Join::Broken(n.max(1)),
             });
             flow.left = below.left;
         }
@@ -442,13 +1005,20 @@ impl Flow {
         word_ranges(l).iter().map(word).collect()
     }
 
+    /// Number of line breaks on purpose in front of a line.
+    pub fn breaks(&self, nth: usize) -> usize {
+        match nth.checked_sub(1).and_then(|i| self.joins.get(i)) {
+            Some(Join::Broken(n)) => *n,
+            _ => 0,
+        }
+    }
+
     /// The lines as they are before anything is typed. Many programs write a
     /// space at the end of every line. Nobody can see it, so it is left out.
     pub fn segments(&self, scene: &Scene) -> Vec<Segment> {
         let segment = |(i, l): (usize, &usize)| {
             let text = scene.text(*l, visible_units(&scene.lines[*l]));
-            let breaks = if let Some(Join::Broken(n)) = self.joins.get(i) { *n } else { 0 };
-            Segment { text, space: self.joins.get(i) == Some(&Join::Space), breaks }
+            Segment { text, space: self.joins.get(i) == Some(&Join::Space), breaks: self.breaks(i + 1) }
         };
         self.lines.iter().enumerate().map(segment).collect()
     }
@@ -506,6 +1076,152 @@ impl Flow {
     /// which lines have to be filled again because of a change. Returns how far
     /// each word moves, and the words (line, word) that lose their hyphen.
     pub fn arrange(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
+        if self.blocks.is_empty() { self.arrange_lines(words, changed) } else { self.arrange_list(words, changed) }
+    }
+
+    /// Every item is broken into lines on its own. Those below it only move up
+    /// or down, with the gaps they had.
+    fn arrange_list(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
+        let is_empty = |w: &Word| w.joint.is_break() && w.x1 <= w.x0;
+        let round = |v: f64| (v * 1e6).round() / 1e6;
+        let mut moves: Vec<Vec<Shift>> = words.iter().map(|w| vec![(0.0, 0.0); w.len()]).collect();
+        let mut hidden = vec![];
+        // Where the text so far ends, and where its lines start.
+        let (mut bottom, mut left) = (self.rows[0], self.blocks[0].flow.left);
+        for mut g in self.groups(words, changed) {
+            let head = &self.blocks[g.block];
+            let (mut empty, mut along) = (vec![], vec![]);
+            let drop = if g.is_typed {
+                g.words[0][0].joint = Joint::Space;
+                // The bullet and the text go where those of the other items are.
+                let bullet = g.words[0][0];
+                let start = head.text.max(g.flow.starts[0] + bullet.x1 - bullet.x0 + g.flow.space);
+                let text = g.words[0].get(1).map_or(0.0, |w| w.x0);
+                along = vec![start - text; g.words[0].len()];
+                along[0] = g.flow.starts[0] - bullet.x0;
+                for (w, by) in g.words[0].iter_mut().zip(&along) {
+                    (w.x0, w.x1) = (w.x0 + by, w.x1 + by);
+                }
+                bottom - self.item_gap(g.block) - g.flow.rows[0]
+            } else {
+                // Line breaks in front. All but the last one are empty lines.
+                let mut breaks = 0;
+                if let Some(r) = g.words.iter().position(|w| !w.is_empty()) {
+                    let count = g.words[r].iter().take_while(|w| is_empty(w)).count();
+                    g.words[r].drain(..count);
+                    empty = g.places[r].drain(..count).map(|at| (at, g.heights[r])).collect();
+                    breaks = count;
+                    if let Some(w) = g.words[r].first_mut().filter(|w| w.joint.is_break()) {
+                        w.joint = Joint::Space;
+                        breaks += 1;
+                    }
+                }
+                let (mut gap, mut step) = (breaks as f64 * g.flow.leading, g.flow.leading);
+                if g.block > 0 {
+                    let above = &self.blocks[g.block - 1].flow.rows;
+                    let before = self.breaks(head.lines.start).max(1);
+                    let old = above[above.len() - 1] - head.flow.rows[0];
+                    let one = old / before as f64;
+                    gap = old + (breaks as f64 - before as f64) * if breaks > before { g.flow.leading } else { one };
+                    step = if breaks == before { one } else { step };
+                }
+                for (k, ((l, w), height)) in empty.drain(..).enumerate() {
+                    let y = bottom - (k + 1) as f64 * step;
+                    moves[l][w] = (round(left - words[l][w].x0), round(y - height));
+                }
+                bottom - gap - g.flow.rows[0]
+            };
+            g.flow.rows.iter_mut().for_each(|y| *y += drop);
+
+            let (shifts, gone) = g.flow.arrange_lines(&g.words, &g.changed);
+            hidden.extend(gone.into_iter().map(|(r, w)| g.places[r][w]));
+            let mut lowest = f64::MAX;
+            for (r, row) in shifts.iter().enumerate() {
+                for (i, ((l, w), (x, y))) in g.places[r].iter().zip(row).enumerate() {
+                    lowest = lowest.min(g.flow.rows[r] + y);
+                    let by = along.get(i).filter(|_| r == 0).copied().unwrap_or(0.0);
+                    moves[*l][*w] = (round(x + by), round(g.flow.rows[r] + y - g.heights[r]));
+                }
+            }
+            if lowest < f64::MAX {
+                (bottom, left) = (lowest, g.flow.left);
+            }
+        }
+        (moves, hidden)
+    }
+
+    /// From one item to the next.
+    fn item_gap(&self, block: usize) -> f64 {
+        let gap = |i: usize| {
+            let (above, below) = (&self.blocks[i], &self.blocks[i + 1]);
+            let gap = above.flow.rows[above.flow.rows.len() - 1] - below.flow.rows[0];
+            gap / self.breaks(below.lines.start).max(1) as f64
+        };
+        match block {
+            b if b + 1 < self.blocks.len() => gap(b),
+            0 => self.leading,
+            b => gap(b - 1),
+        }
+    }
+
+    /// The items as they are now, with the new ones.
+    fn groups(&self, words: &[Vec<Word>], changed: &[bool]) -> Vec<Group> {
+        // Without the line break in front, an item goes on with the one above.
+        let mut joined: Vec<Range<usize>> = vec![];
+        for (i, b) in self.blocks.iter().enumerate() {
+            let begins = b.lines.clone().find_map(|l| words[l].first()).is_some_and(|w| w.joint.is_break());
+            match joined.last_mut() {
+                Some(g) if !begins => g.end = i + 1,
+                _ => joined.push(i..i + 1),
+            }
+        }
+        let mut out = vec![];
+        for blocks in joined {
+            let flow = &self.blocks[blocks.start].flow;
+            let flow = Flow { lines: vec![], joins: vec![], rows: vec![], starts: vec![], ..flow.clone() };
+            let (places, words_of) = (vec![], vec![]);
+            let mut g =
+                Group { flow, places, words: words_of, heights: vec![], changed: vec![], block: blocks.start, is_typed: false };
+            for (i, b) in self.blocks[blocks].iter().enumerate() {
+                let is_joined = i > 0;
+                let drop = if is_joined { g.flow.rows[g.flow.rows.len() - 1] - g.flow.leading - b.flow.rows[0] } else { 0.0 };
+                for (n, y) in b.flow.rows.iter().enumerate() {
+                    let line = b.lines.start + b.has_mark as usize + n;
+                    // A bullet together with the text beside it.
+                    let own = if n == 0 { b.lines.start..line + 1 } else { line..line + 1 };
+                    g.changed.push(own.clone().any(|l| changed[l]) || is_joined && n == 0);
+                    let places: Vec<WordAt> = own.flat_map(|l| (0..words[l].len()).map(move |w| (l, w))).collect();
+                    g.words.push(places.iter().map(|(l, w)| words[*l][*w]).collect());
+                    g.places.push(places);
+                    g.heights.push(*y);
+                    g.flow.rows.push(y + drop);
+                    g.flow.starts.push(if is_joined && n == 0 { g.flow.left } else { b.flow.starts[n] });
+                }
+                g.flow.joins.extend(is_joined.then_some(Join::Space));
+                g.flow.joins.extend(&b.flow.joins);
+            }
+            while let Some(below) = g.split() {
+                out.push(std::mem::replace(&mut g, below));
+            }
+            out.push(g);
+        }
+        out
+    }
+
+    /// Whether these words fit in one line only because of their narrow spaces.
+    fn is_squeezed(&self, words: &[Vec<Word>], line: &[WordAt], start: f64) -> bool {
+        let line: Vec<Word> = line.iter().map(|&(s, w)| words[s][w]).collect();
+        let (Some(first), Some(last)) = (line.first(), line.last()) else { return false };
+        if line[1..].iter().any(|w| w.joint.is_break()) || (first.x0 - start).abs() > 1e-6 {
+            return false;
+        }
+        let gaps = line.windows(2).filter(|w| w[1].joint == Joint::Space).map(|w| w[1].x0 - w[0].x1);
+        let missing: f64 = gaps.map(|g| (self.space - g).max(0.0)).sum();
+        let slack = 0.05 * self.size;
+        last.x1 <= self.limit + slack && last.x1 + missing > self.limit + slack
+    }
+
+    fn arrange_lines(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
         let mut moves: Vec<Vec<Shift>> = words.iter().map(|w| vec![(0.0, 0.0); w.len()]).collect();
         let mut hidden = vec![];
         let slack = 0.05 * self.size;
@@ -516,14 +1232,14 @@ impl Flow {
         let mut rows: Vec<(f64, f64, bool)> = vec![];
         let mut row_of: Vec<usize> = vec![];
         for (s, (y, start)) in self.rows.iter().zip(&self.starts).enumerate() {
-            let breaks = if let Some(Join::Broken(n)) = s.checked_sub(1).and_then(|i| self.joins.get(i)) { *n } else { 1 };
+            let breaks = self.breaks(s).max(1);
             for k in 1..breaks {
                 let above = self.rows[s - 1];
                 let y = above + (y - above) * k as f64 / breaks as f64;
                 rows.push((y, *start, changed[s - 1] || changed[s]));
             }
             // Empty words in front belong to the empty lines.
-            let is_empty = |w: &Word| w.joint == Joint::Break && w.x1 <= w.x0;
+            let is_empty = |w: &Word| w.joint.is_break() && w.x1 <= w.x0;
             let empty = words[s].iter().position(|w| !is_empty(w)).unwrap_or(words[s].len());
             row_of.extend((0..words[s].len()).map(|w| rows.len() - empty.saturating_sub(w).min(breaks - 1)));
             rows.push((*y, *start, changed[s]));
@@ -539,7 +1255,7 @@ impl Flow {
             if next == all.len() {
                 break;
             }
-            let is_break = |i: usize| all.get(i).is_some_and(|&(s, w)| words[s][w].joint == Joint::Break);
+            let is_break = |i: usize| all.get(i).is_some_and(|&(s, w)| words[s][w].joint.is_break());
             // The text begins with an empty line.
             if r == 0 && is_break(0) {
                 continue;
@@ -558,6 +1274,12 @@ impl Flow {
             }
             let start = rows.get(r).map_or(self.left, |row| row.1);
             let start = if r == 0 { words[0].first().map_or(start, |w| w.x0) } else { start };
+            // In justified text, a line can be so full that its spaces got
+            // narrower. It stays like that as long as it fits.
+            if in_place && self.justified && self.is_squeezed(words, &all[next..own.end], start) {
+                next = own.end;
+                continue;
+            }
             // (position, whether the gap in front may be stretched)
             let mut row: Vec<(f64, bool)> = vec![];
             let mut end = start;
@@ -566,17 +1288,19 @@ impl Flow {
             for &(s, w) in &all[next..stop] {
                 let word = words[s][w];
                 let joint = if row.is_empty() { Joint::Glued } else { word.joint };
-                if joint == Joint::Break {
+                if joint.is_break() {
                     break;
                 }
                 let gap = match joint {
-                    Joint::Glued | Joint::Break => 0.0,
+                    Joint::Glued | Joint::Break | Joint::Item => 0.0,
                     Joint::Hyphen(width) => -width,
                     Joint::Space if w == 0 => self.space,
                     Joint::Space => word.x0 - words[s][w - 1].x1,
                 };
-                // Wider gaps are tabs or columns.
-                let normal = joint == Joint::Space && gap < 3.0 * self.space.max(0.2 * self.size);
+                // Wider gaps are tabs or columns. The place of a text behind a
+                // bullet is fixed as well.
+                let is_place = word.x1 <= word.x0;
+                let normal = joint == Joint::Space && !is_place && gap < 3.0 * self.space.max(0.2 * self.size);
                 let gap = if self.justified && normal { self.space } else { gap };
                 if joint != Joint::Glued {
                     fits = (row.len(), end);
@@ -621,6 +1345,53 @@ impl Flow {
     }
 }
 
+/// The number of a footnote, "™" and the like.
+fn is_raised(l: &Seen, size: f64) -> bool {
+    l.size < 0.8 * size && l.right - l.left < 2.0 * size
+}
+
+/// Whether a line is the bullet of another one. It often is a text of its own.
+fn is_bullet_of(scene: &Scene, bullet: &Seen, line: &Seen) -> bool {
+    let gap = (line.left - bullet.right) / line.size;
+    let is_beside = (bullet.y - line.y).abs() < 0.5 * line.size && (0.0..5.0).contains(&gap);
+    let text = || scene.text(bullet.line, 0..scene.lines[bullet.line].units.len());
+    // Fonts with symbols can have any letter for it.
+    is_beside && (is_bullet(text().trim()) || text().trim().chars().count() == 1)
+}
+
+/// Whether a line is nothing but a bullet, and not just any single letter.
+fn is_mark(scene: &Scene, line: usize) -> bool {
+    let text = scene.text(line, 0..scene.lines[line].units.len());
+    let font = &scene.fonts[scene.run_of(line, &(0..1)).font].name;
+    let has_symbols = ["Symbol", "Wingdings", "Webdings", "Dingbats"].iter().any(|n| font.contains(n));
+    // Word uses an "o" for the second level.
+    is_bullet(text.trim()) || text.trim().chars().count() == 1 && (has_symbols || ["o", UNKNOWN].contains(&text.trim()))
+}
+
+/// Whether a line begins with the font and color the one above ends with.
+fn looks_alike(scene: &Scene, upper: usize, lower: usize) -> bool {
+    let ends = |line: usize| {
+        let mut letters = scene.lines[line].units.iter().enumerate().filter(|(_, u)| !u.is_space()).map(|(i, _)| i);
+        letters.next().map(|first| (first, letters.next_back().unwrap_or(first)))
+    };
+    let (Some((_, last)), Some((first, _))) = (ends(upper), ends(lower)) else { return false };
+    let (a, b) = (scene.run_of(upper, &(last..last + 1)), scene.run_of(lower, &(first..first + 1)));
+    a.color == b.color && scene.fonts[a.font].name == scene.fonts[b.font].name
+}
+
+/// Size of most of the text. The number of an item can be larger or smaller.
+fn text_size(scene: &Scene, line: &Line) -> f64 {
+    let measure = |r: &usize| {
+        let run = &scene.runs[*r];
+        let m = run.matrix_at(0.0);
+        let stretch = m.a.hypot(m.b);
+        (run.width * stretch, (m.det() / stretch * run.size).abs())
+    };
+    let runs: Vec<(f64, f64)> = line.runs.iter().map(measure).collect();
+    let width_of = |size: f64| runs.iter().filter(|r| (r.1 - size).abs() < 0.1).map(|r| r.0).sum::<f64>();
+    runs.iter().map(|r| r.1).max_by(|a, b| width_of(*a).total_cmp(&width_of(*b))).unwrap_or(line.size)
+}
+
 fn starts_item(scene: &Scene, line: usize) -> bool {
     let l = &scene.lines[line];
     let words = word_ranges(l);
@@ -628,11 +1399,12 @@ fn starts_item(scene: &Scene, line: usize) -> bool {
 }
 
 /// Lines with the same left edge and spacing around `me`, from top to bottom,
-/// and the distance between them.
-fn block(seen: &[Seen], me: usize, size: f64) -> (Vec<usize>, Option<f64>) {
+/// and the distance between them. With `is_first`, nothing above counts.
+fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usize>, Option<f64>) {
+    let is_mark = |l: &Seen| seen.iter().any(|o| o.mark == Some(l.line));
     let closest = |i: usize, up: f64, aside: f64, fits: &dyn Fn(usize) -> bool| {
         let a = &seen[i];
-        let shares_column = |b: &Seen| b.left < a.right + aside && b.right > a.left - aside;
+        let shares_column = |b: &Seen| b.left < a.right + aside && b.right > a.left - aside && !is_raised(b, size) && !is_mark(b);
         let near = seen.iter().enumerate().filter(|(k, b)| shares_column(b) && fits(*k));
         let near = near.map(|(k, b)| (k, (b.y - a.y) * up)).filter(|(_, d)| *d > 0.4 * size);
         near.min_by(|a, b| a.1.total_cmp(&b.1))
@@ -662,6 +1434,7 @@ fn block(seen: &[Seen], me: usize, size: f64) -> (Vec<usize>, Option<f64>) {
         (b.alike && d < FAR * size.max(b.size) && (-3.0..4.0).contains(&indent)).then_some((k, d))
     };
     let (above, below) = (neighbor(me, 1.0), neighbor(me, -1.0));
+    let above = above.filter(|_| !is_first);
     let Some(leading) = [above, below].iter().flatten().map(|(_, d)| *d).reduce(f64::min) else {
         return (vec![me], None);
     };
@@ -670,7 +1443,20 @@ fn block(seen: &[Seen], me: usize, size: f64) -> (Vec<usize>, Option<f64>) {
         let mut at = me;
         while let Some((k, d)) = neighbor(at, up).filter(|(_, d)| *d < 1.15 * leading) {
             let (upper, lower) = if up > 0.0 { (k, at) } else { (at, k) };
-            let aligned = seen[lower].breaks > 0 || (seen[upper].left - seen[lower].left).abs() < 0.6 * size;
+            // Every item of a list is a block of its own.
+            if seen[lower].bullet.is_some() {
+                break;
+            }
+            let is_aligned = |a: usize, b: usize| (seen[a].left - seen[b].left).abs() < 0.6 * size;
+            let aligned = seen[lower].breaks > 0 || is_aligned(upper, lower);
+            // Text to the left of a bullet does not go on with the item, nor does
+            // it with indented lines. Only a first line is indented alone.
+            let is_indented = !aligned && seen[upper].left > seen[lower].left;
+            let is_outside = seen[upper].bullet.is_some_and(|x| x - seen[lower].left > 0.6 * size);
+            let has_more = || neighbor(upper, 1.0).is_some_and(|(k, d)| d < 1.15 * leading && is_aligned(k, upper));
+            if is_indented && (is_outside || has_more()) {
+                break;
+            }
             debug_assert!(d > 0.0 && !out.contains(&k));
             if up > 0.0 {
                 out.insert(0, k);
@@ -695,7 +1481,7 @@ fn block(seen: &[Seen], me: usize, size: f64) -> (Vec<usize>, Option<f64>) {
 pub fn word_of(words: &[Word], x: f64) -> usize {
     // A little in front of the word, so that rounding cannot tear it apart.
     let start = |i: usize| match words[i].joint {
-        Joint::Break => words[i].x0 - 0.01,
+        Joint::Break | Joint::Item => words[i].x0 - 0.01,
         _ => words[i].x0 - ((words[i].x0 - words[i - 1].x1) / 2.0).min(0.01),
     };
     (1..words.len()).rev().find(|i| x >= start(*i)).unwrap_or(0)
@@ -728,7 +1514,7 @@ mod tests {
         let (joins, starts) = (vec![Join::Space; rows.len() - 1], vec![0.0; rows.len()]);
         let rows = rows.into();
         let (whole, first) = (false, 0);
-        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0 }
+        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0, blocks: vec![] }
     }
 
     /// Change the first line only.
@@ -772,9 +1558,28 @@ mod tests {
     }
 
     #[test]
+    fn a_squeezed_line_stays_as_long_as_it_fits() {
+        // With normal spaces it would be 66 wide.
+        let mut w = vec![words(&[20.0, 20.0, 20.0]), words(&[10.0])];
+        for (i, word) in w[0].iter_mut().enumerate() {
+            (word.x0, word.x1) = (word.x0 - i as f64, word.x1 - i as f64);
+        }
+        assert_eq!(arrange(flow(&[0.0, -12.0], 64.0, true), &w), [vec![(0.0, 0.0); 3], vec![(0.0, 0.0)]]);
+        // Now it does not fit any more.
+        assert_eq!(arrange(flow(&[0.0, -12.0], 60.0, true), &w)[0][2].1, -12.0);
+    }
+
+    #[test]
+    fn numbers_of_items_go_on() {
+        let next = |s: &str| Number::of(s).and_then(|n| n.next());
+        assert_eq!(["1.", "(9)", "b)", "C."].map(|s| next(s).unwrap()), ["2.", "(10)", "c)", "D."]);
+        assert_eq!(["z.", "-", "•"].map(next), [None, None, None]);
+    }
+
+    #[test]
     fn list_marks_are_recognized() {
-        assert!(["•", "–", "3.", "12)", "a)", "(b)"].iter().all(|w| is_bullet(w)));
-        assert!(!["A", "I", "Hello.", "2026.", "the", "42"].iter().any(|w| is_bullet(w)));
+        assert!(["•", "–", "▪", "➢", "\u{f0d8}", "3.", "12)", "a)", "(b)"].iter().all(|w| is_bullet(w)));
+        assert!(!["A", "I", "Hello.", "2026.", "the", "42", "(a", "€", "&"].iter().any(|w| is_bullet(w)));
     }
 
     #[test]
