@@ -3,6 +3,7 @@
 use super::{ACCENT, App, adjust::Placement};
 use crate::geom::{Affine, Quad};
 use crate::scene::Selection;
+use crate::shape::{Kind, Shape, stretch};
 use eframe::egui::{self, Align, Color32, DragValue, Id, Layout, Rect, Response, Ui};
 
 const ENTER_WIDTH: f32 = 38.0;
@@ -66,6 +67,7 @@ impl App {
                         Selection::Text { .. } => "Text",
                         Selection::Paragraph(_) => "Paragraph",
                         Selection::Picture(_) => "Picture",
+                        Selection::Drawing(_) => self.shape().map_or("Shape", |s| s.name()),
                     };
                     self.header(ui, title);
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -77,7 +79,7 @@ impl App {
                 }
                 _ => {
                     self.header(ui, "Nothing selected");
-                    ui.label("Click text or a picture on the page. Click text twice to type in it.");
+                    ui.label("Click text, a picture, a line or a box on the page. Click text twice to type in it.");
                 }
             }
         });
@@ -217,12 +219,74 @@ impl App {
         Some((color, scene.fonts[run.font].name.clone()))
     }
 
+    /// Size and colors of a line, box or other shape.
+    fn shape_fields(&mut self, ui: &mut Ui, shape: &Shape) {
+        let is_line = shape.kind == Kind::Line;
+        ui.add_space(6.0);
+        ui.strong(if is_line { "Length (pt)" } else { "Size (pt)" });
+        let (mut width, mut height) = (shape.width, shape.height);
+        ui.horizontal(|ui| {
+            let field = pair_width(ui);
+            let label = |ui: &mut Ui, text| {
+                if !is_line {
+                    ui.add_sized([LABEL_WIDTH, FIELD_HEIGHT], egui::Label::new(text));
+                }
+            };
+            label(ui, "W");
+            let mut fields = vec![self.number(ui, field, points(&mut width).range(1.0..=20000.0))];
+            if !is_line {
+                label(ui, "H");
+                fields.push(self.number(ui, field, points(&mut height).range(1.0..=20000.0)));
+            }
+            if fields.iter().any(Response::changed) {
+                let factors = (width / shape.width.max(1e-6), if is_line { 1.0 } else { height / shape.height.max(1e-6) });
+                // The upper left corner stays, as with the position.
+                self.apply("Resize", stretch(&shape.quad(), factors, (0.0, 1.0)));
+            }
+            fields.iter().for_each(|r| self.finish_typed(r));
+        });
+        if let Some(old) = shape.thickness {
+            ui.add_space(6.0);
+            ui.strong(if is_line { "Thickness (pt)" } else { "Line thickness (pt)" });
+            let mut new = old;
+            let r = self.number(ui, pair_width(ui), points(&mut new).range(0.1..=100.0).speed(0.05));
+            if r.changed() {
+                self.set_style("Thickness", |s| s.thickness = Some(new));
+            }
+            self.finish_typed(&r);
+        }
+        // Lines are often thin boxes that are filled. Nobody needs to know.
+        let is_area = shape.kind == Kind::Area;
+        let colors = [(shape.fill, if is_area { "Fill color" } else { "Color" }), (shape.stroke, if is_area { "Line color" } else { "Color" })];
+        for (i, (color, title)) in colors.into_iter().enumerate() {
+            let Some(mut color) = color else { continue };
+            if !is_area && i == 1 && shape.fill.is_some() {
+                continue;
+            }
+            ui.add_space(6.0);
+            ui.strong(title);
+            ui.push_id(title, |ui| {
+                if color_button(ui, &mut color) {
+                    self.set_style("Change color", |s| {
+                        if i == 0 || !is_area {
+                            s.fill = Some(color);
+                        }
+                        if i == 1 || !is_area {
+                            s.stroke = Some(color);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
     fn properties(&mut self, ui: &mut Ui, sel: &Selection, p: Placement) {
         let Some(open) = &self.open else { return };
         let Some(page) = self.selected.as_ref().map(|s| s.page) else { return };
         let view = open.pdf.page_box(page).to_view();
         let Some(back) = view.invert() else { return };
-        let is_text = !matches!(sel, Selection::Picture(_));
+        let is_text = sel.is_text();
+        let shape = self.shape();
 
         ui.scope(|ui| {
             ui.add_space(6.0);
@@ -276,6 +340,15 @@ impl App {
                 self.finish_typed(&rx);
                 self.finish_typed(&ry);
             });
+
+            if let Some(shape) = shape {
+                self.shape_fields(ui, &shape);
+                ui.add_space(10.0);
+                if ui.button("Delete").clicked() {
+                    self.delete_selected();
+                }
+                return;
+            }
 
             ui.add_space(6.0);
             ui.strong(if is_text { "Font size (pt)" } else { "Size (pt)" });

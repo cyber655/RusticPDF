@@ -7,6 +7,7 @@ use crate::flow;
 use crate::geom::{Affine, Quad, quad_center, quad_of};
 use crate::room::Room;
 use crate::scene::{Bounds, Scene, Selection};
+use crate::shape::{Shape, Style};
 use std::rc::Rc;
 
 pub struct Adjust {
@@ -16,6 +17,8 @@ pub struct Adjust {
     /// Total change so far, in page space.
     pub m: Affine,
     color: Option<[f32; 3]>,
+    /// For lines, boxes and other shapes.
+    style: Style,
     /// New line spacing, and what makes way for it.
     spacing: Option<(f64, Option<Room>)>,
     spaced: Spaced,
@@ -91,6 +94,15 @@ impl App {
             // The line on the page no longer matches the selection.
             return Some(e.placement());
         }
+        if let Some(shape) = self.shape() {
+            return Some(Placement {
+                quad: shape.quad(),
+                center: quad_center(&shape.quad()),
+                angle: normalize_angle(self.selection_scene()?.page_box.rotate as f64 - shape.frame.angle_deg()),
+                size: shape.width,
+                height: shape.height,
+            });
+        }
         let selected = self.selected.clone()?;
         let scene = self.selection_scene()?;
         let m = self.adjust.as_ref().map_or(Affine::IDENTITY, |a| a.m);
@@ -104,7 +116,7 @@ impl App {
         let len = |a: usize, b: usize| (quad[a].0 - quad[b].0).hypot(quad[a].1 - quad[b].1);
         let turn = normalize_angle(m.angle_deg());
         let size = match &selected.sel {
-            Selection::Picture(_) => len(0, 1),
+            Selection::Picture(_) | Selection::Drawing(_) => len(0, 1),
             text => scene.lines[scene.parts(text)[0].0].size * m.det().abs().sqrt(),
         };
         Some(Placement {
@@ -129,6 +141,7 @@ impl App {
                 sel: selected.sel,
                 m: Affine::IDENTITY,
                 color: None,
+                style: Style::default(),
                 spacing: None,
                 spaced: Spaced::default(),
                 label,
@@ -147,6 +160,9 @@ impl App {
             }
             (Selection::Text { .. } | Selection::Paragraph(_), Some(c)) => {
                 edit::set_color(&mut open.pdf, &a.scene, &a.sel, c)
+            }
+            (Selection::Drawing(all), _) if a.m != Affine::IDENTITY || a.style != Style::default() => {
+                edit::reshape(&mut open.pdf, &a.scene, all, &a.m, &a.style)
             }
             (sel, _) if a.m != Affine::IDENTITY => edit::transform(&mut open.pdf, &a.scene, sel, &a.m),
             _ => Ok(()),
@@ -185,6 +201,21 @@ impl App {
             return;
         }
         self.adjust("Change color", |a| a.color = Some(color));
+    }
+
+    /// The selected line, box or other shape as it is now.
+    pub fn shape(&mut self) -> Option<Shape> {
+        let Selection::Drawing(all) = self.selected.as_ref()?.sel.clone() else { return None };
+        let shape = Shape::of(&*self.selection_scene()?, &all)?;
+        let Some(a) = &self.adjust else { return Some(shape) };
+        let mut shape = shape.changed(&a.m, a.style.thickness);
+        shape.fill = shape.fill.map(|c| a.style.fill.unwrap_or(c));
+        shape.stroke = shape.stroke.map(|c| a.style.stroke.unwrap_or(c));
+        Some(shape)
+    }
+
+    pub fn set_style(&mut self, label: &'static str, change: impl FnOnce(&mut Style)) {
+        self.adjust(label, |a| change(&mut a.style));
     }
 
     /// Line spacing of the selected lines, including an unfinished change.

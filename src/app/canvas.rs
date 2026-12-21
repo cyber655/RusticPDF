@@ -8,6 +8,7 @@ use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Quad, quad_center, quad_contains};
 use crate::room::Room;
 use crate::scene::{Granularity, Scene, Selection};
+use crate::shape::{Kind, stretch};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
     Ui, Vec2, vec2,
@@ -93,7 +94,13 @@ enum Drag {
     /// `raw`: angle in page space, before snapping.
     Rotate { center: (f64, f64), raw: f64, before: f64 },
     Scale { anchor: (f64, f64), corner: (f64, f64) },
+    /// Pull at the sides of a shape as it was at the start: -1 is left or down,
+    /// 1 is right or up, 0 stays.
+    Stretch { quad: Quad, sides: (i8, i8), total: (f64, f64) },
 }
+
+/// Shapes are smaller than this only by accident (points).
+const SMALLEST: f64 = 1.0;
 
 /// Typing directly on the page. An invisible text field does the actual text
 /// editing (keyboard, clipboard, accents); the page shows the result.
@@ -574,7 +581,8 @@ impl App {
                 .to_view()
                 .then(&Affine::scale(zoom, zoom))
                 .then(&Affine::translate(rect.min.x as f64, rect.min.y as f64));
-            handles = self.placement().map(|p| (Handles::new(&p.quad, &to_screen), to_screen));
+            let kind = self.shape().map(|s| s.kind);
+            handles = self.placement().map(|p| (Handles::new(&p.quad, &to_screen, kind), to_screen));
         }
 
         // Start a drag: on a handle, on the selection, or on something new.
@@ -622,7 +630,7 @@ impl App {
 
         if bg.clicked() || bg.double_clicked() {
             let hit = pointer.and_then(|p| self.pick(p, on_page(p)));
-            let is_text = hit.as_ref().is_some_and(|h| !matches!(h.sel, Selection::Picture(_)));
+            let is_text = hit.as_ref().is_some_and(|h| h.sel.is_text());
             if is_text && hit == self.selected {
                 // Second click on the same text: start typing right there. A
                 // double-click marks the word.
@@ -660,6 +668,11 @@ impl App {
             match over_handle {
                 Some(Drag::Rotate { .. }) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
                 Some(Drag::Scale { .. }) => ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe),
+                Some(Drag::Stretch { sides, .. }) => {
+                    if let Some((h, _)) = &handles {
+                        ui.ctx().set_cursor_icon(h.cursor(sides));
+                    }
+                }
                 _ => {
                     if let Some(hit) = self.pick(pos, on_page(pos))
                         && let Some(scene) = self.scene(hit.page)
@@ -669,6 +682,8 @@ impl App {
                         let m = scene.page_box.to_view().then(&Affine::scale(zoom, zoom));
                         let quad = scene.quad(&hit.sel).map(|p| m.apply(p));
                         let points = quad.map(|(x, y)| rect.min + vec2(x as f32, y as f32));
+                        // Beside a line instead of on it.
+                        let points = if hit.sel.is_text() { points } else { grown(&points, 2.0) };
                         let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
                         ui.painter().add(Shape::closed_line(points.to_vec(), stroke));
                     }
@@ -679,7 +694,7 @@ impl App {
         if let Some((_, m)) = handles.filter(|_| self.editor.is_none())
             && let Some(p) = self.placement()
         {
-            let h = Handles::new(&p.quad, &m);
+            let h = Handles::new(&p.quad, &m, self.shape().map(|s| s.kind));
             h.paint(ui);
             if matches!(self.canvas.drag, Some(Drag::Rotate { .. })) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -738,6 +753,26 @@ impl App {
                 let k = (current + step * fine).max(0.02);
                 self.apply_total("Resize", Affine::scale(k, k).around(anchor));
             }
+            Drag::Stretch { quad, sides, mut total } => {
+                total.0 += (b.0 - a.0) * fine;
+                total.1 += (b.1 - a.1) * fine;
+                self.canvas.drag = Some(Drag::Stretch { quad, sides, total });
+                // How much longer each side gets.
+                let factor = |to: (f64, f64), side: i8| {
+                    let (dx, dy) = (to.0 - quad[0].0, to.1 - quad[0].1);
+                    let length = dx.hypot(dy).max(1e-6);
+                    let by = (total.0 * dx + total.1 * dy) / length * side as f64;
+                    if side == 0 { 1.0 } else { ((length + by) / length).max(SMALLEST.min(length) / length) }
+                };
+                let mut k = (factor(quad[1], sides.0), factor(quad[3], sides.1));
+                // Shift keeps the proportions.
+                if mods.shift && sides.0 != 0 && sides.1 != 0 {
+                    let larger = if (k.0 - 1.0).abs() > (k.1 - 1.0).abs() { k.0 } else { k.1 };
+                    k = (larger, larger);
+                }
+                let fixed = |side: i8| if side < 0 { 1.0 } else { 0.0 };
+                self.apply_total("Resize", stretch(&quad, k, (fixed(sides.0), fixed(sides.1))));
+            }
         }
     }
 
@@ -763,7 +798,7 @@ impl App {
             Selection::Paragraph(lines) => {
                 (lines[0], 0..scene.lines[lines[0]].units.len(), Flow::whole(&scene, &lines))
             }
-            Selection::Picture(_) => return,
+            Selection::Picture(_) | Selection::Drawing(_) => return,
         };
         let edited = if flow.whole { &flow.lines[..] } else { &[line] };
         if !edited.iter().all(|l| scene.is_readable(*l)) {
@@ -831,7 +866,7 @@ impl App {
     pub(super) fn type_at(&mut self, pos: Pos2, (page, rect): (ObjectId, Rect)) -> bool {
         self.finish_edits();
         self.selected = self.pick(pos, Some((page, rect)));
-        if self.selected.as_ref().is_none_or(|s| matches!(s.sel, Selection::Picture(_))) {
+        if self.selected.as_ref().is_none_or(|s| !s.sel.is_text()) {
             return false;
         }
         self.edit_text_at(Some((pos, rect)));
@@ -1287,10 +1322,17 @@ struct Handles {
     top: Pos2,
     knob: Pos2,
     quad: Quad,
+    kind: Option<Kind>,
+}
+
+/// Corners further away from their center.
+fn grown(corners: &[Pos2; 4], by: f32) -> [Pos2; 4] {
+    let (right, up) = ((corners[1] - corners[0]).normalized() * by, (corners[3] - corners[0]).normalized() * by);
+    [corners[0] - right - up, corners[1] + right - up, corners[2] + right + up, corners[3] - right + up]
 }
 
 impl Handles {
-    fn new(quad: &Quad, m: &Affine) -> Self {
+    fn new(quad: &Quad, m: &Affine, kind: Option<Kind>) -> Self {
         let corners = quad.map(|p| {
             let (x, y) = m.apply(p);
             Pos2::new(x as f32, y as f32)
@@ -1299,13 +1341,54 @@ impl Handles {
         let bottom = corners[0] + (corners[1] - corners[0]) / 2.0;
         let up = (top - bottom).normalized();
         let up = if up.length() > 0.5 { up } else { vec2(0.0, -1.0) };
-        Self { corners, top, knob: top + up * KNOB_DISTANCE, quad: *quad }
+        Self { corners, top, knob: top + up * KNOB_DISTANCE, quad: *quad, kind }
+    }
+
+    /// Where a shape can be pulled, and which of its sides follow.
+    fn grips(&self) -> Vec<(Pos2, (i8, i8))> {
+        let c = &self.corners;
+        let middle = |a: usize, b: usize| c[a] + (c[b] - c[a]) / 2.0;
+        let ends = vec![(middle(0, 3), (-1, 0)), (middle(1, 2), (1, 0))];
+        if self.kind == Some(Kind::Line) {
+            return ends;
+        }
+        let mut out = vec![(c[0], (-1, -1)), (c[1], (1, -1)), (c[2], (1, 1)), (c[3], (-1, 1))];
+        // Those in the middle need some space between the corners.
+        if c[0].distance(c[3]) > 40.0 {
+            out.extend(ends);
+        }
+        if c[0].distance(c[1]) > 40.0 {
+            out.extend([(middle(0, 1), (0, -1)), (middle(3, 2), (0, 1))]);
+        }
+        out
+    }
+
+    fn cursor(&self, sides: (i8, i8)) -> CursorIcon {
+        let along = (self.corners[1] - self.corners[0]).normalized() * sides.0 as f32;
+        let up = (self.corners[3] - self.corners[0]).normalized() * sides.1 as f32;
+        // The y axis of the screen points down.
+        match (along + up).angle().to_degrees().rem_euclid(180.0) {
+            a if !(22.5..157.5).contains(&a) => CursorIcon::ResizeHorizontal,
+            a if a < 67.5 => CursorIcon::ResizeNwSe,
+            a if a < 112.5 => CursorIcon::ResizeVertical,
+            _ => CursorIcon::ResizeNeSw,
+        }
     }
 
     fn grab(&self, p: Pos2, m: &Affine) -> Option<Drag> {
         let reach = KNOB + 4.0;
         if p.distance(self.knob) < reach + 2.0 {
             return Some(Drag::Rotate { center: quad_center(&self.quad), raw: 0.0, before: 0.0 });
+        }
+        if self.kind.is_some() {
+            let grips = self.grips();
+            let near = grips.iter().min_by(|a, b| p.distance(a.0).total_cmp(&p.distance(b.0)));
+            if let Some((_, sides)) = near.filter(|(at, _)| p.distance(*at) < reach) {
+                return Some(Drag::Stretch { quad: self.quad, sides: *sides, total: (0.0, 0.0) });
+            }
+            // Anything else is decided by what is under the mouse: a box must not
+            // hide the text in it.
+            return None;
         }
         for i in 0..4 {
             if p.distance(self.corners[i]) < reach {
@@ -1319,10 +1402,14 @@ impl Handles {
     fn paint(&self, ui: &Ui) {
         let line = Stroke::new(1.5, ACCENT);
         let p = ui.painter();
-        p.add(Shape::closed_line(self.corners.to_vec(), line));
+        let is_line = self.kind == Some(Kind::Line);
+        let border = if is_line { grown(&self.corners, 3.0) } else { self.corners };
+        let border_line = if is_line { Stroke::new(1.0, ACCENT.gamma_multiply(0.6)) } else { line };
+        p.add(Shape::closed_line(border.to_vec(), border_line));
         p.line_segment([self.top, self.knob], line);
         p.circle(self.knob, KNOB, Color32::WHITE, line);
-        for c in self.corners {
+        let grips = if self.kind.is_some() { self.grips().into_iter().map(|g| g.0).collect() } else { self.corners.to_vec() };
+        for c in grips {
             p.rect(
                 Rect::from_center_size(c, Vec2::splat(8.0)),
                 1,

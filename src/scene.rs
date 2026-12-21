@@ -7,6 +7,7 @@ use crate::font::{Code, Font, UNKNOWN};
 use crate::geom::{Affine, Quad, quad_center, quad_contains, quad_of};
 use crate::lexer::{Op, Token, parse};
 use crate::pdfium::StdWidths;
+use crate::shape::{self, Shape};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -126,8 +127,7 @@ pub struct Picture {
     pub matrix: Affine,
 }
 
-/// Lines, boxes and other shapes. They cannot be selected, but have to move
-/// along with the text around them.
+/// Lines, boxes and other shapes, or pieces of them, see [`Shape`].
 pub struct Drawing {
     pub stream: usize,
     /// The operators from the start of the path to the one that paints it.
@@ -136,6 +136,27 @@ pub struct Drawing {
     pub area: Bounds,
     /// A white area, which usually nobody can see.
     pub is_white: bool,
+    /// How the path is painted. `None` for what has no path.
+    pub paint: Option<Paint>,
+}
+
+impl Drawing {
+    /// Whether anything of it is on the page and not clipped away.
+    pub fn is_visible(&self) -> bool {
+        self.area.x1 > self.area.x0 && self.area.y1 > self.area.y0
+    }
+}
+
+pub struct Paint {
+    /// Coordinates of the path → page.
+    pub ctm: Affine,
+    /// Extent of the path in page space, also where it is clipped.
+    pub extent: Bounds,
+    /// Black if the color is unknown.
+    pub fill: Option<[f32; 3]>,
+    pub stroke: Option<[f32; 3]>,
+    /// Of the stroke, in page space.
+    pub thickness: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +165,14 @@ pub enum Selection {
     /// Whole lines that belong together, from top to bottom.
     Paragraph(Vec<usize>),
     Picture(usize),
+    /// The pieces of a line, box or other shape.
+    Drawing(Vec<usize>),
+}
+
+impl Selection {
+    pub fn is_text(&self) -> bool {
+        matches!(self, Selection::Text { .. } | Selection::Paragraph(_))
+    }
 }
 
 /// How much text one click selects.
@@ -185,6 +214,10 @@ struct Gfx {
     ctm: Affine,
     text: TextState,
     color: Option<[f32; 3]>,
+    stroke: Option<[f32; 3]>,
+    /// Whether the numbers of the two colors are amounts of a special ink.
+    is_ink: (bool, bool),
+    line_width: f64,
     /// Rough visible area in page space; content outside cannot be selected.
     clip: Bounds,
 }
@@ -277,6 +310,9 @@ impl Scene {
                 mode: 0,
             },
             color: Some([0.0; 3]),
+            stroke: Some([0.0; 3]),
+            is_ink: (false, false),
+            line_width: 1.0,
             clip: Bounds {
                 x0: b.scene.page_box.x0,
                 y0: b.scene.page_box.y0,
@@ -319,7 +355,7 @@ impl Scene {
         match sel {
             Selection::Text { line, units } => vec![(*line, units.clone())],
             Selection::Paragraph(lines) => lines.iter().map(|l| (*l, 0..self.lines[*l].units.len())).collect(),
-            Selection::Picture(_) => vec![],
+            Selection::Picture(_) | Selection::Drawing(_) => vec![],
         }
     }
 
@@ -335,6 +371,9 @@ impl Scene {
                 quad_of(frame, b.x0, b.y0, b.x1, b.y1)
             }
             Selection::Picture(i) => quad_of(&self.pictures[*i].matrix, 0.0, 0.0, 1.0, 1.0),
+            Selection::Drawing(all) => {
+                Shape::of(self, all).map_or_else(|| self.drawings[all[0]].area.corners(), |s| s.quad())
+            }
             Selection::Text { line, units } => {
                 let l = &self.lines[*line];
                 let (x0, x1) = l.extent(units);
@@ -346,6 +385,9 @@ impl Scene {
     pub fn is_valid(&self, sel: &Selection) -> bool {
         match sel {
             Selection::Picture(i) => *i < self.pictures.len(),
+            Selection::Drawing(all) => {
+                !all.is_empty() && all.iter().all(|i| self.drawings.get(*i).is_some_and(|d| d.paint.is_some()))
+            }
             Selection::Paragraph(lines) => !lines.is_empty() && lines.iter().all(|l| *l < self.lines.len()),
             Selection::Text { line, units } => {
                 units.start < units.end && self.lines.get(*line).is_some_and(|l| units.end <= l.units.len())
@@ -353,8 +395,8 @@ impl Scene {
         }
     }
 
-    /// What is under a point (page space)? Text wins over the pictures behind
-    /// it; among pictures the topmost wins.
+    /// What is under a point (page space)? Text wins over the pictures and
+    /// shapes behind it; among those the topmost wins.
     pub fn hit(&self, p: (f64, f64), g: Granularity, slack: f64) -> Option<Selection> {
         for (i, l) in self.lines.iter().enumerate().rev() {
             let all = Selection::Text { line: i, units: 0..l.units.len() };
@@ -371,10 +413,7 @@ impl Scene {
             };
             return Some(Selection::Text { line: i, units });
         }
-        (0..self.pictures.len())
-            .rev()
-            .map(Selection::Picture)
-            .find(|s| quad_contains(&self.quad(s), p, slack))
+        shape::hit(self, p, slack)
     }
 
     /// Find an element again after it was transformed and the page rebuilt.
@@ -396,8 +435,11 @@ impl Scene {
     pub fn find_near(&self, old: &Selection, quad: &Quad) -> Option<Selection> {
         let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
         match old {
-            // Editing never changes the order of pictures.
+            // Editing never changes the order of pictures and shapes.
             Selection::Picture(_) => self.is_valid(old).then(|| old.clone()),
+            Selection::Drawing(all) => {
+                (self.is_valid(old) && shape::is_at(self, all, quad)).then(|| old.clone())
+            }
             _ => {
                 let mut best: Option<(f64, Selection)> = None;
                 for (i, l) in self.lines.iter().enumerate() {
@@ -431,9 +473,10 @@ impl Scene {
     /// Current rotation as seen on screen: degrees, counter-clockwise.
     pub fn angle(&self, sel: &Selection) -> f64 {
         let m = match sel {
-            Selection::Picture(i) => &self.pictures[*i].matrix,
-            Selection::Text { line, .. } => &self.lines[*line].frame,
-            Selection::Paragraph(lines) => &self.lines[lines[0]].frame,
+            Selection::Picture(i) => self.pictures[*i].matrix,
+            Selection::Text { line, .. } => self.lines[*line].frame,
+            Selection::Paragraph(lines) => self.lines[lines[0]].frame,
+            Selection::Drawing(all) => Shape::of(self, all).map_or(Affine::IDENTITY, |s| s.frame),
         };
         let a = m.angle_deg() - self.page_box.rotate as f64;
         // Keep the value in (-180, 180] and hide float noise.
@@ -658,8 +701,17 @@ impl Builder<'_> {
                     if std::mem::take(&mut is_clip) {
                         g.clip = g.clip.intersect(&path);
                     } else if let Some(start) = start.filter(|_| op.name != b"n") {
-                        let fills = matches!(&op.name[..], b"f" | b"F" | b"f*");
-                        self.drawing(me, start..oi + 1, &path, &g, fills && g.color == Some([1.0; 3]));
+                        let fills = !matches!(&op.name[..], b"S" | b"s");
+                        let strokes = !matches!(&op.name[..], b"f" | b"F" | b"f*");
+                        let paint = Paint {
+                            ctm: g.ctm,
+                            extent: path,
+                            fill: fills.then(|| g.color.unwrap_or_default()),
+                            stroke: strokes.then(|| g.stroke.unwrap_or_default()),
+                            // A line of width 0 is as thin as the screen allows.
+                            thickness: (g.line_width * g.ctm.det().abs().sqrt()).max(0.1),
+                        };
+                        self.drawing(me, start..oi + 1, Some(paint), &g);
                     }
                     path = Bounds::EMPTY;
                 }
@@ -689,6 +741,14 @@ impl Builder<'_> {
                     if sets_font {
                         // Nameless font: rare enough to simply leave alone.
                         g.text.font = None;
+                    }
+                    let state = doc
+                        .look(&self.scene.streams[me].resources, b"ExtGState")
+                        .and_then(|o| doc.dict(o))
+                        .and_then(|d| doc.look(d, op.name_arg()?))
+                        .and_then(|o| doc.dict(o));
+                    if let Some(width) = state.and_then(|d| num_of(doc.look(d, b"LW"))) {
+                        g.line_width = width;
                     }
                 }
                 b"Td" => {
@@ -730,23 +790,14 @@ impl Builder<'_> {
                     let count = count.and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
                     mark = count.filter(|n| (1..100).contains(n)).map(|n: usize| (oi, n));
                 }
-                b"g" => g.color = op.nums::<1>().map(|n| [n[0] as f32; 3]),
-                b"rg" => g.color = op.nums::<3>().map(|n| n.map(|v| v as f32)),
-                b"k" => g.color = op.nums::<4>().map(cmyk),
-                b"cs" => {
-                    let device = matches!(op.name_arg(), Some(b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"));
-                    g.color = device.then_some([0.0; 3]);
-                }
-                b"sc" | b"scn" => {
-                    let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
-                    g.color = match n[..] {
-                        [v] => Some([v as f32; 3]),
-                        [r, g, b] => Some([r as f32, g as f32, b as f32]),
-                        [c, m, y, k] => Some(cmyk([c, m, y, k])),
-                        _ => None,
-                    };
-                }
-                b"sh" => self.drawing(me, oi..oi + 1, &g.clip, &g, false),
+                b"w" => g.line_width = op.nums::<1>().map_or(1.0, |n| n[0]),
+                b"g" | b"rg" | b"k" => (g.color, g.is_ink.0) = (color_of(op, false), false),
+                b"G" | b"RG" | b"K" => (g.stroke, g.is_ink.1) = (color_of(op, false), false),
+                b"cs" => (g.color, g.is_ink.0) = self.color_space(me, op),
+                b"CS" => (g.stroke, g.is_ink.1) = self.color_space(me, op),
+                b"sc" | b"scn" => g.color = color_of(op, g.is_ink.0),
+                b"SC" | b"SCN" => g.stroke = color_of(op, g.is_ink.1),
+                b"sh" => self.drawing(me, oi..oi + 1, None, &g),
                 b"BI" => self.picture(me, oi, &g),
                 b"Do" => self.x_object(me, oi, op, &g, depth),
                 _ => {}
@@ -820,14 +871,29 @@ impl Builder<'_> {
         }
     }
 
-    fn drawing(&mut self, stream: usize, ops: Range<usize>, extent: &Bounds, g: &Gfx, is_white: bool) {
+    /// The color after choosing a color space, and whether that is a special ink.
+    fn color_space(&self, stream: usize, op: &Op) -> (Option<[f32; 3]>, bool) {
+        let name = op.name_arg().unwrap_or_default();
+        if matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") {
+            return (Some([0.0; 3]), false);
+        }
+        let spaces = self.doc.look(&self.scene.streams[stream].resources, b"ColorSpace").and_then(|o| self.doc.dict(o));
+        let kind = match spaces.and_then(|d| self.doc.look(d, name)) {
+            Some(Object::Array(a)) => name_of(a.first().map(|o| self.doc.deref(o))),
+            _ => None,
+        };
+        (None, kind.as_deref() == Some("Separation"))
+    }
+
+    fn drawing(&mut self, stream: usize, ops: Range<usize>, paint: Option<Paint>, g: &Gfx) {
+        let extent = paint.as_ref().map_or(g.clip, |p| p.extent);
+        let is_white = paint.as_ref().is_some_and(|p| p.stroke.is_none() && p.fill == Some([1.0; 3]));
         // Lines have a width, even if their path has none.
         const HALF: f64 = 0.25;
         let e = Bounds { x0: extent.x0 - HALF, y0: extent.y0 - HALF, x1: extent.x1 + HALF, y1: extent.y1 + HALF };
-        let area = e.intersect(&g.clip);
-        if area.x1 > area.x0 && area.y1 > area.y0 {
-            self.scene.drawings.push(Drawing { stream, ops, area, is_white });
-        }
+        // Also what cannot be seen, so that the order stays the same when a
+        // piece of a shape gets moved off the page.
+        self.scene.drawings.push(Drawing { stream, ops, area: e.intersect(&g.clip), is_white, paint });
     }
 
     fn x_object(&mut self, me: usize, oi: usize, op: &Op, g: &Gfx, depth: usize) {
@@ -869,6 +935,18 @@ impl Builder<'_> {
             }
             _ => {}
         }
+    }
+}
+
+/// The color an operator sets. More of an ink is darker, more light is not.
+fn color_of(op: &Op, is_ink: bool) -> Option<[f32; 3]> {
+    let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
+    match n[..] {
+        [v] if is_ink => Some([1.0 - v as f32; 3]),
+        [v] => Some([v as f32; 3]),
+        [r, g, b] => Some([r as f32, g as f32, b as f32]),
+        [c, m, y, k] => Some(cmyk([c, m, y, k])),
+        _ => None,
     }
 }
 

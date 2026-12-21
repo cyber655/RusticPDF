@@ -8,6 +8,7 @@ use pdf_editor::app::{App, Settings};
 use pdf_editor::document::Pdf;
 use pdf_editor::pdfium::Engine;
 use pdf_editor::scene::{Granularity, Scene, Selection};
+use pdf_editor::shape::{Kind, Shape};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -1159,6 +1160,10 @@ fn text_page(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> PathBu
     for (x, y, size, text) in texts {
         content += &format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n");
     }
+    content_page(name, rotate, &content)
+}
+
+fn content_page(name: &str, rotate: i32, content: &str) -> PathBuf {
     let objects = [
         "<</Type /Catalog /Pages 2 0 R>>".to_string(),
         "<</Type /Pages /Kids [3 0 R] /Count 1>>".into(),
@@ -1180,7 +1185,11 @@ fn text_page(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> PathBu
 }
 
 fn open_texts<'a>(name: &str, rotate: i32, texts: &[(f64, f64, f64, &str)]) -> Ui<'a> {
-    let path = text_page(name, rotate, texts);
+    open_page(text_page(name, rotate, texts))
+}
+
+/// Opens a file that is only made for the test.
+fn open_page<'a>(path: PathBuf) -> Ui<'a> {
     let mut h = start(None);
     app(&mut h).open_path(&path);
     std::fs::remove_file(path).unwrap();
@@ -2880,4 +2889,164 @@ fn updates_are_searched_once_a_day_and_never_if_turned_off() {
     assert!(!found(&mut h));
     assert!(!found(&mut open()), "still turned off after a restart");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// A line, a box of four filled lines with text in it, a gray area with text on
+/// it, and a small table.
+const SHAPES: &str = "1 w 1 0 0 RG 100 700 m 300 700 l S\n\
+    0 g 100 500 200 1.5 re f 100 598.5 200 1.5 re f 100 500 1.5 100 re f 298.5 500 1.5 100 re f\n\
+    0.8 g 350 500 150 100 re f 0 g\n\
+    BT /F1 14 Tf 130 545 Td (Inside of a box) Tj ET BT /F1 14 Tf 370 545 Td (On gray) Tj ET\n\
+    100 300 200 1 re f 100 340 200 1 re f 100 380 200 1 re f 100 300 1 81 re f 200 300 1 81 re f 299 300 1 81 re f\n";
+
+fn open_shapes<'a>(name: &str, rotate: i32) -> Ui<'a> {
+    open_page(content_page(&format!("shapes_{name}"), rotate, SHAPES))
+}
+
+fn at(h: &mut Ui, x: f64, y: f64) -> Pos2 {
+    let page = scene(h, 0).page;
+    app(h).screen_pos(page, (x, y)).unwrap()
+}
+
+/// Click a point of the page and get the selected shape.
+fn select_shape(h: &mut Ui, x: f64, y: f64) -> Shape {
+    let p = at(h, x, y);
+    click(h, p);
+    h.run_steps(2);
+    app(h).shape().unwrap_or_else(|| panic!("no shape at {x}, {y}"))
+}
+
+/// Left, bottom, right and top of a drawing.
+fn edges(h: &mut Ui, drawing: usize) -> [f64; 4] {
+    let b = scene(h, 0).drawings[drawing].paint.as_ref().unwrap().extent;
+    [b.x0, b.y0, b.x1, b.y1].map(|v| (v * 100.0).round() / 100.0)
+}
+
+#[test]
+fn text_has_priority_over_shapes() {
+    let mut h = open_shapes("priority", 0);
+    for text in ["Inside", "On"] {
+        let p = word(&mut h, text);
+        click(&mut h, p);
+        assert!(app(&mut h).selected.as_ref().unwrap().sel.is_text(), "{text}");
+    }
+    assert_eq!(select_shape(&mut h, 360.0, 510.0).kind, Kind::Area);
+    // Also while the shape is selected, and when dragging.
+    for (x, y, text) in [(100.5, 520.0, "Inside"), (360.0, 510.0, "On")] {
+        select_shape(&mut h, x, y);
+        let p = word(&mut h, text);
+        drag(&mut h, p, &[p + vec2(10.0, 0.0), p + vec2(20.0, 0.0)]);
+        settle(&mut h);
+        assert!(app(&mut h).selected.as_ref().unwrap().sel.is_text(), "{text}");
+        assert!((word(&mut h, text) - p - vec2(20.0, 0.0)).length() < 0.5, "{text}");
+    }
+    assert_eq!((edges(&mut h, 1), edges(&mut h, 5)), ([100.0, 500.0, 300.0, 501.5], [350.0, 500.0, 500.0, 600.0]));
+    // An empty box is not in the way of what is in it.
+    let p = at(&mut h, 200.0, 520.0);
+    click(&mut h, p);
+    assert!(app(&mut h).selected.is_none());
+}
+
+#[test]
+fn a_line_is_pulled_longer_at_its_end() {
+    for rotate in [0, 90] {
+        let mut h = open_shapes("line", rotate);
+        let line = select_shape(&mut h, 200.0, 701.0);
+        assert_eq!((line.kind, line.thickness), (Kind::Line, Some(1.0)));
+        if rotate == 0 {
+            shot(&mut h, "40_line");
+        }
+        // The other direction is ignored.
+        let (from, to) = (at(&mut h, 300.0, 700.0), at(&mut h, 400.0, 720.0));
+        drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+        settle(&mut h);
+        assert_eq!(edges(&mut h, 0), [100.0, 700.0, 400.0, 700.0], "rotate {rotate}");
+        let line = app(&mut h).shape().unwrap();
+        assert!((line.width - 300.0).abs() < 0.01 && line.thickness == Some(1.0), "{line:?}");
+        let (from, to) = (at(&mut h, 100.0, 700.0), at(&mut h, 150.0, 700.0));
+        drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+        settle(&mut h);
+        assert_eq!(edges(&mut h, 0), [150.0, 700.0, 400.0, 700.0], "rotate {rotate}");
+        app(&mut h).undo();
+        app(&mut h).undo();
+        assert_eq!(edges(&mut h, 0), [100.0, 700.0, 300.0, 700.0]);
+        assert!(!dirty(&mut h));
+    }
+}
+
+#[test]
+fn a_box_of_four_lines_grows_as_a_whole() {
+    let mut h = open_shapes("box", 0);
+    let all = select_shape(&mut h, 100.5, 550.0);
+    assert_eq!((all.kind, all.width, all.height, all.thickness), (Kind::Frame, 200.0, 100.0, Some(1.5)));
+    shot(&mut h, "41_box");
+    let (from, to) = (at(&mut h, 300.0, 500.0), at(&mut h, 330.0, 460.0));
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    settle(&mut h);
+    // Bottom, top, left and right; all as thick as before.
+    let now: Vec<_> = (1..5).map(|i| edges(&mut h, i)).collect();
+    assert_eq!(now[0], [100.0, 460.0, 330.0, 461.5]);
+    assert_eq!(now[1], [100.0, 598.5, 330.0, 600.0]);
+    assert_eq!(now[2], [100.0, 460.0, 101.5, 600.0]);
+    assert_eq!(now[3], [328.5, 460.0, 330.0, 600.0]);
+    shot(&mut h, "42_box_grown");
+    // Moved and deleted as a whole, too.
+    let (from, to) = (at(&mut h, 101.0, 560.0), at(&mut h, 111.0, 565.0));
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    settle(&mut h);
+    assert_eq!(edges(&mut h, 3), [110.0, 465.0, 111.5, 605.0]);
+    keys(&mut h, Key::Delete, 1);
+    settle(&mut h);
+    assert_eq!(scene(&mut h, 0).drawings.len(), 1 + 1 + 6);
+    assert_eq!(lines(&mut h, 0), ["Inside of a box", "On gray"]);
+}
+
+#[test]
+fn lines_of_a_table_are_selected_one_by_one() {
+    let mut h = open_shapes("table", 0);
+    for (x, y, size) in [(150.0, 340.5, 200.0), (200.5, 320.0, 81.0), (100.5, 360.0, 81.0)] {
+        let line = select_shape(&mut h, x, y);
+        assert_eq!(line.kind, Kind::Line);
+        assert!((line.width - size).abs() < 0.01, "{line:?}");
+    }
+}
+
+#[test]
+fn an_area_can_be_stretched_to_one_side() {
+    let mut h = open_shapes("area", 0);
+    select_shape(&mut h, 360.0, 510.0);
+    shot(&mut h, "43_area");
+    // The panel shows the color as it is on the page.
+    let image = h.render().unwrap();
+    let grays = image.enumerate_pixels().filter(|(x, _, p)| *x > 1950 && p.0 == [204, 204, 204, 255]).count();
+    assert!(grays > 1000, "{grays}");
+    let (from, to) = (at(&mut h, 425.0, 600.0), at(&mut h, 440.0, 650.0));
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    settle(&mut h);
+    assert_eq!(edges(&mut h, 5), [350.0, 500.0, 500.0, 650.0]);
+    // Never through itself.
+    let (from, to) = (at(&mut h, 500.0, 575.0), at(&mut h, 200.0, 575.0));
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    settle(&mut h);
+    assert_eq!(edges(&mut h, 5), [350.0, 500.0, 351.0, 650.0]);
+}
+
+#[test]
+fn color_and_thickness_of_a_line_can_be_changed() {
+    let mut h = open_shapes("color", 0);
+    select_shape(&mut h, 200.0, 700.0);
+    app(&mut h).set_style("Thickness", |s| s.thickness = Some(4.0));
+    app(&mut h).set_style("Change color", |s| s.stroke = Some([0.0, 0.0, 1.0]));
+    app(&mut h).finish_adjust();
+    settle(&mut h);
+    let line = app(&mut h).shape().unwrap();
+    assert_eq!((line.thickness, line.stroke), (Some(4.0), Some([0.0, 0.0, 1.0])));
+    assert_eq!(edges(&mut h, 0), [100.0, 700.0, 300.0, 700.0]);
+    shot(&mut h, "44_thick");
+    // What is painted next keeps its own look.
+    let next = select_shape(&mut h, 100.5, 550.0);
+    assert_eq!(next.fill, Some([0.0; 3]));
+    app(&mut h).undo();
+    app(&mut h).undo();
+    assert!(!dirty(&mut h));
 }

@@ -67,7 +67,7 @@ impl App {
         let text = match &selected.sel {
             Selection::Text { line, units } => scene.text(*line, units.clone()).trim().to_string(),
             Selection::Paragraph(lines) => flow::text_of(&scene, lines),
-            Selection::Picture(_) => return self.notify("Only text can be copied"),
+            Selection::Picture(_) | Selection::Drawing(_) => return self.notify("Only text can be copied"),
         };
         if !text.is_empty() {
             self.ctx.copy_text(text);

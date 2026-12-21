@@ -3,6 +3,7 @@
 use super::{ACCENT, App};
 use crate::flow::BREAK;
 use crate::scene::{Scene, Selection};
+use crate::shape::Shape;
 use eframe::egui::{
     self, Align2, Color32, FontId, PopupCloseBehavior, Pos2, Sense, Ui, WidgetInfo, Role, text::LayoutJob,
     text::TextWrapping, vec2,
@@ -15,6 +16,7 @@ const ROW: f32 = 40.0;
 pub fn subject(scene: &Scene, sel: &Selection) -> String {
     match sel {
         Selection::Picture(_) => "Picture".into(),
+        Selection::Drawing(all) => Shape::of(scene, all).map_or("Shape", |s| s.name()).into(),
         _ => {
             let parts = scene.parts(sel);
             let text: Vec<String> = parts.into_iter().map(|(l, units)| scene.text(l, units).trim().to_string()).collect();

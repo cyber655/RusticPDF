@@ -2,9 +2,10 @@
 
 use pdf_editor::document::{Pdf, Resolve};
 use pdf_editor::edit;
-use pdf_editor::geom::{Affine, Quad, quad_contains};
+use pdf_editor::geom::{Affine, Quad, quad_contains, quad_of};
 use pdf_editor::pdfium::{Engine, Image, View};
 use pdf_editor::scene::{Granularity, Scene, Selection};
+use pdf_editor::shape::{Shape, Style, stretch};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -794,4 +795,94 @@ fn damaged_parts_of_a_page_do_not_get_lost() {
     assert!(edit::delete(&mut pdf, &s, &Selection::Picture(0)).is_err());
     pdf.rollback();
     assert_eq!(pdf.to_bytes().unwrap(), before);
+}
+
+/// The shape under a point, and what it consists of.
+fn shape_at(s: &Scene, p: (f64, f64)) -> (Vec<usize>, Shape) {
+    let Some(Selection::Drawing(all)) = s.hit(p, Granularity::Line, 1.0) else { panic!("no shape at {p:?}") };
+    let shape = Shape::of(s, &all).unwrap();
+    (all, shape)
+}
+
+/// Rows and columns that are dark, as first and last point from the lower left.
+fn dark_area(pdf: &Pdf, page: usize) -> [f64; 4] {
+    let i = shot(pdf, page);
+    let w = i.size[0] as usize;
+    let pixels = i.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[0] < 128);
+    let mut out = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (at, _) in pixels {
+        let (x, y) = ((at % w) as f64 / SCALE, 300.0 - (at / w) as f64 / SCALE);
+        out = [out[0].min(x), out[1].min(y - 1.0 / SCALE), out[2].max(x + 1.0 / SCALE), out[3].max(y)];
+    }
+    out
+}
+
+#[test]
+fn stretched_shapes_keep_the_thickness_of_their_lines() {
+    // Drawn in coordinates that are scaled and mirrored, as some programs do.
+    let bytes = build(helvetica(), None, &["q 0.5 0 0 -0.5 0 300 cm 8 w 100 100 200 100 re S Q", "4 w 50 100 m 50 200 l S"]);
+    let mut pdf = open(&bytes);
+    let s = scene(&pdf, 0);
+    let (all, shape) = shape_at(&s, (50.0, 220.0));
+    assert_eq!((shape.width, shape.height, shape.thickness), (100.0, 50.0, Some(4.0)));
+    edit::reshape(&mut pdf, &s, &all, &stretch(&shape.quad(), (2.0, 3.0), (0.0, 1.0)), &Style::default()).unwrap();
+    assert_eq!(dark_area(&pdf, 0), [48.0, 98.0, 252.0, 252.0]);
+    let after = shape_at(&scene(&pdf, 0), (50.0, 220.0)).1;
+    assert!((after.width - 200.0).abs() < 1e-3 && (after.thickness.unwrap() - 4.0).abs() < 1e-3, "{after:?}");
+    // A vertical line is as long as it is high.
+    let s = scene(&pdf, 1);
+    let (all, line) = shape_at(&s, (50.0, 150.0));
+    assert_eq!((line.width, line.thickness), (100.0, Some(4.0)));
+    let style = Style { thickness: Some(10.0), ..Style::default() };
+    edit::reshape(&mut pdf, &s, &all, &stretch(&line.quad(), (1.5, 1.0), (0.0, 0.0)), &style).unwrap();
+    let area = dark_area(&pdf, 1);
+    assert_eq!((area[0], area[2], area[3] - area[1]), (45.0, 55.0, 150.0));
+}
+
+#[test]
+fn shapes_change_with_their_clip_and_only_on_one_page() {
+    // The form is shown on both pages. The lower half of its box is hidden.
+    let page = "q 1 0 0 1 20 0 cm /Logo Do Q 20 20 m 60 20 l S";
+    let bytes = build(helvetica(), Some("q 0 100 300 50 re W n 0.2 g 50 50 100 100 re f Q 0.9 g 0 0 9 9 re f"), &[page, page]);
+    let mut pdf = open(&bytes);
+    let (first, second) = (shot(&pdf, 0), shot(&pdf, 1));
+    let s = scene(&pdf, 0);
+    let (all, shape) = shape_at(&s, (100.0, 125.0));
+    edit::reshape(&mut pdf, &s, &all, &Affine::translate(30.0, 60.0), &Style::default()).unwrap();
+    let new = scene(&pdf, 0);
+    let (a, b) = (s.drawings[all[0]].area, new.drawings[all[0]].area);
+    assert!((b.x0 - a.x0 - 30.0).abs() < 1e-6 && (b.y0 - a.y0 - 60.0).abs() < 1e-6 && (b.y1 - a.y1 - 60.0).abs() < 1e-6, "{b:?}");
+    let moved = shape.quad().map(|p| (p.0 + 30.0, p.1 + 60.0));
+    assert_eq!(diff(&pdf, 0, &first, &shot(&pdf, 0), &[shape.quad(), moved]), 0);
+    assert_eq!(diff(&pdf, 1, &second, &shot(&pdf, 1), &[]), 0);
+    pdf.rollback();
+    edit::delete(&mut pdf, &s, &Selection::Drawing(all)).unwrap();
+    assert_eq!(scene(&pdf, 0).drawings.len(), s.drawings.len() - 1);
+    assert_eq!(diff(&pdf, 0, &first, &shot(&pdf, 0), &[shape.quad()]), 0);
+    assert!(diff(&pdf, 0, &first, &shot(&pdf, 0), &[]) > 0);
+}
+
+#[test]
+fn round_shapes_can_be_turned_and_colored() {
+    let circle = "0.5 g 200 150 m 200 177.6 177.6 200 150 200 c 122.4 200 100 177.6 100 150 c 100 122.4 122.4 100 150 100 c 177.6 100 200 122.4 200 150 c b 0 g 10 10 20 20 re f";
+    let mut pdf = open(&build(helvetica(), None, &[circle]));
+    let s = scene(&pdf, 0);
+    let (all, shape) = shape_at(&s, (150.0, 150.0));
+    assert!((shape.width - 100.0).abs() < 0.5 && (shape.height - 100.0).abs() < 0.5, "{shape:?}");
+    // A corner of its frame is not a part of it.
+    assert_eq!(s.hit((103.0, 103.0), Granularity::Line, 1.0), None);
+    let before = shot(&pdf, 0);
+    edit::reshape(&mut pdf, &s, &all, &Affine::rotate_deg(30.0).around((150.0, 150.0)), &Style::default()).unwrap();
+    let turned = shape_at(&scene(&pdf, 0), (150.0, 150.0)).1;
+    assert!((turned.width - 100.0).abs() < 0.5 && (turned.height - 100.0).abs() < 0.5, "{turned:?}");
+    // Only the edges are smoothed differently.
+    let inner = quad_of(&Affine::IDENTITY, 120.0, 120.0, 180.0, 180.0);
+    let outer = diff(&pdf, 0, &before, &shot(&pdf, 0), &[]);
+    assert!(outer < 600 && outer == diff(&pdf, 0, &before, &shot(&pdf, 0), &[inner]), "{outer}");
+    pdf.rollback();
+    let style = Style { fill: Some([1.0, 0.0, 0.0]), ..Style::default() };
+    edit::reshape(&mut pdf, &s, &all, &Affine::IDENTITY, &style).unwrap();
+    let new = scene(&pdf, 0);
+    let looks: Vec<_> = new.drawings.iter().map(|d| d.paint.as_ref().unwrap()).map(|p| (p.fill, p.stroke)).collect();
+    assert_eq!(looks, [(Some([1.0, 0.0, 0.0]), Some([0.0; 3])), (Some([0.0; 3]), None)]);
 }

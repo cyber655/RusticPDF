@@ -5,10 +5,11 @@ use crate::document::{PageBox, Pdf, Resolve, num_of};
 use crate::flow::{BREAK, Flow, Joint, Segment, Word, WordAt, spread, usual_text, visible_units, word_of};
 use crate::font::{Code, Font, Style};
 use crate::geom::{Affine, Quad, quad_of};
-use crate::lexer::{Op, fmt_num, parse};
+use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BREAK_MARK, Bounds, Item, Line, Place, Run, Scene, Selection, StreamCtx, Unit};
+use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, HashMap};
@@ -66,10 +67,102 @@ pub fn transform(pdf: &mut Pdf, scene: &Scene, sel: &Selection, m: &Affine) -> R
             let bytes = moved_ops(ctx, &state, &(pic.op..pic.op + 1), m)?;
             write_stream(pdf, scene, pic.stream, vec![(pic.op, bytes)], vec![])
         }
+        Selection::Drawing(all) => reshape(pdf, scene, all, m, &Look::default()),
         _ => restyle(pdf, scene, &scene.parts(sel), false, |p| p.transform = Some(*m)),
     }
 }
 
+/// Move, turn or stretch a line, box or other shape, and change its look. Unlike
+/// a picture, its lines keep their thickness.
+pub fn reshape(pdf: &mut Pdf, scene: &Scene, drawings: &[usize], m: &Affine, look: &Look) -> Result<()> {
+    let from = Shape::of(scene, drawings).context(NO_SHAPE)?;
+    let to = from.changed(m, look.thickness);
+    let area = from.transform_to(&to).context(NO_SHAPE)?;
+    let stream = scene.drawings[drawings[0]].stream;
+    let ctx = &scene.streams[stream];
+    let mut walk = Walk::new(ctx, &scene.page_box);
+    let mut ops = vec![];
+    let mut all: Vec<_> = drawings.iter().map(|i| &scene.drawings[*i]).filter(|d| d.stream == stream).collect();
+    all.sort_by_key(|d| d.ops.start);
+    for d in all {
+        let paint = d.paint.as_ref().context(NO_SHAPE)?;
+        let state = walk.to(d.ops.start);
+        let ctm = state.ctm.then(&ctx.base);
+        let mut style = vec![];
+        for (color, op) in [(look.fill.filter(|_| paint.fill.is_some()), "rg"), (look.stroke.filter(|_| paint.stroke.is_some()), "RG")] {
+            if let Some(c) = color {
+                put(&mut style, &c.map(f64::from), op);
+            }
+        }
+        if let (Some(old), Some(new), Some(_)) = (from.thickness, to.thickness, paint.stroke)
+            && (old - new).abs() > 1e-6
+        {
+            put(&mut style, &[new / ctm.det().abs().sqrt().max(1e-9)], "w");
+        }
+        let path = moved_path(&ctx.ops[d.ops.clone()], &ctm, |p| from.follow(&to, p)).context(NO_SHAPE)?;
+        let mut out = vec![];
+        if let Some(level) = state.outermost_clip() {
+            // As with pictures, the clip goes along. The path itself is already
+            // where it should be.
+            let outside = state.levels[level].start.then(&ctx.base);
+            state.leave(&mut out, level);
+            out.extend_from_slice(b"q\n");
+            put_matrix(&mut out, &area.in_space(&outside).context(NO_SHAPE)?, "cm");
+            state.replay(&mut out, ctx, level.., true);
+            put_matrix(&mut out, &area.invert().and_then(|m| m.in_space(&ctm)).context(NO_SHAPE)?, "cm");
+            out.extend(style);
+            out.extend(path);
+            out.extend_from_slice(b"Q\n");
+            state.reenter(&mut out, ctx, level);
+        } else if style.is_empty() {
+            out = path;
+        } else {
+            out.extend_from_slice(b"q\n");
+            out.extend(style);
+            out.extend(path);
+            out.extend_from_slice(b"Q\n");
+        }
+        ops.push((d.ops.start, out));
+        ops.extend((d.ops.start + 1..d.ops.end).map(|o| (o, vec![])));
+    }
+    write_stream(pdf, scene, stream, ops, vec![])
+}
+
+const NO_SHAPE: &str = "This shape cannot be changed";
+
+/// The same path with all its points moved in page space.
+fn moved_path(ops: &[Op], ctm: &Affine, to: impl Fn((f64, f64)) -> (f64, f64)) -> Option<Vec<u8>> {
+    let inverse = ctm.invert()?;
+    let moved = |p| inverse.apply(to(ctm.apply(p)));
+    let mut out = vec![];
+    for op in ops {
+        let name = std::str::from_utf8(&op.name).ok()?;
+        match name {
+            "m" | "l" | "c" | "v" | "y" => {
+                let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
+                let points = n.as_chunks::<2>().0.iter().map(|p| moved((p[0], p[1])));
+                put(&mut out, &points.flat_map(|p| [p.0, p.1]).collect::<Vec<_>>(), name);
+            }
+            "re" => {
+                let [x, y, w, h] = op.nums()?;
+                let q = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(moved);
+                let is_same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+                if is_same(q[0].1, q[1].1) && is_same(q[0].0, q[3].0) {
+                    put(&mut out, &[q[0].0, q[0].1, q[2].0 - q[0].0, q[2].1 - q[0].1], "re");
+                } else {
+                    for (p, op) in q.iter().zip(["m", "l", "l", "l"]) {
+                        put(&mut out, &[p.0, p.1], op);
+                    }
+                    put(&mut out, &[], "h");
+                }
+            }
+            _ => put(&mut out, &[], name),
+        }
+    }
+    Some(out)
+}
+
+/// Only for text; shapes have more than one color, see [`reshape`].
 pub fn set_color(pdf: &mut Pdf, scene: &Scene, sel: &Selection, c: [f32; 3]) -> Result<()> {
     restyle(pdf, scene, &scene.parts(sel), true, |p| p.color = Some(c))
 }
@@ -79,6 +172,12 @@ pub fn delete(pdf: &mut Pdf, scene: &Scene, sel: &Selection) -> Result<()> {
         Selection::Picture(i) => {
             let pic = &scene.pictures[*i];
             write_stream(pdf, scene, pic.stream, vec![(pic.op, vec![])], vec![])
+        }
+        Selection::Drawing(all) => {
+            let Some(stream) = all.first().map(|i| scene.drawings[*i].stream) else { return Ok(()) };
+            let own = all.iter().map(|i| &scene.drawings[*i]).filter(|d| d.stream == stream);
+            let ops = own.flat_map(|d| d.ops.clone()).map(|op| (op, vec![])).collect();
+            write_stream(pdf, scene, stream, ops, vec![])
         }
         Selection::Paragraph(lines) => {
             let runs = lines.iter().flat_map(|l| &scene.lines[*l].runs);

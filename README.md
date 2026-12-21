@@ -23,6 +23,7 @@ By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**: in
 - **Text**: double-click and type. Move, turn, resize, recolor or delete it by paragraph, line, word or single letter.
 - **Room for more**: when text gets longer, everything below moves down, onto a new page if needed.
 - **Pictures**: add, move, turn and resize them, with the mouse or with exact numbers.
+- **Lines and boxes**: pull them longer or larger, move them, change color and thickness, or delete them.
 - **Pages**: drop in other PDFs, drag pages to reorder them, add empty ones, delete what you don't need.
 - **History**: undo everything, or jump back to any of the last 200 changes.
 - **Print**, including changes you have not saved yet.
@@ -51,6 +52,9 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 
 **Pictures.** Drag the round handle to turn, a corner to resize. The panel takes rotations down to 0.01°.
 
+**Lines and boxes.** Click one where there is no text. Pull a line at its ends and a box at its sides or corners; the lines
+keep their thickness. A box made of separate lines is selected as a whole, the lines of a table one by one.
+
 **Pages.** Drop PDFs between the pages in the list on the left to insert them. A right-click adds an empty page or removes one.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
@@ -76,7 +80,7 @@ they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where yo
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing |
 | <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
 | <kbd>Esc</kbd> | Discard what was typed |
-| <kbd>Delete</kbd> | Delete the selected text, picture or pages |
+| <kbd>Delete</kbd> | Delete the selected text, picture, shape or pages |
 | Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
 | <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis |

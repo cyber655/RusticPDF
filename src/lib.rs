@@ -4,7 +4,8 @@
 //!
 //! * `document`  – the open file: pages, undo history, import, save
 //! * `lexer`     – splits a content stream into operators *with byte ranges*
-//! * `scene`     – interprets a page into editable text lines and pictures
+//! * `scene`     – interprets a page into editable text lines, pictures and shapes
+//! * `shape`     – which pieces are one line or box, and how it changes
 //! * `edit`      – rewrites only the bytes that belong to an edited element
 //! * `flow`      – line breaks while typing, and the paragraphs they need
 //! * `room`      – moves what is below a growing text down, or to a new page
@@ -28,6 +29,7 @@ pub mod picture;
 pub mod print;
 pub mod room;
 pub mod scene;
+pub mod shape;
 #[cfg(target_os = "macos")]
 pub mod snap;
 pub mod sysfont;

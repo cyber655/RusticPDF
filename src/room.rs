@@ -203,7 +203,7 @@ impl<'a> Page<'a> {
             let quad = crate::geom::quad_of(&p.matrix, 0.0, 0.0, 1.0, 1.0);
             add(p.stream, Element::Picture(i), seen_from(&self.inverse, &quad));
         }
-        for (i, d) in scene.drawings.iter().enumerate() {
+        for (i, d) in scene.drawings.iter().enumerate().filter(|(_, d)| d.is_visible()) {
             add(d.stream, Element::Drawing(i), seen_from(&self.inverse, &d.area.corners()));
         }
 

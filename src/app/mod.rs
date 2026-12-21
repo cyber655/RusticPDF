@@ -314,7 +314,11 @@ impl App {
         let Some(open) = &mut self.open else { return };
         match edit::delete(&mut open.pdf, &scene, &s.sel) {
             Ok(()) => {
-                let what = if matches!(s.sel, Selection::Picture(_)) { "Delete picture" } else { "Delete text" };
+                let what = match s.sel {
+                    Selection::Picture(_) => "Delete picture",
+                    Selection::Drawing(_) => "Delete shape",
+                    _ => "Delete text",
+                };
                 open.pdf.commit_about(what, history::subject(&scene, &s.sel));
             }
             Err(e) => {
