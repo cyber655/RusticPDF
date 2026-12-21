@@ -1,0 +1,732 @@
+//! The open file. All changes go through [`Pdf::set`], which records what was
+//! there before; that journal gives undo, redo and cheap live previews.
+
+use crate::pdfium::Engine;
+use crate::sysfont::SystemFonts;
+use anyhow::{Context, Result, bail};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// Upper bound for a single decompressed stream (guards against zip bombs).
+const MAX_STREAM: usize = 512 << 20;
+
+/// Lookups that follow references and treat `null` as absent.
+pub trait Resolve {
+    fn deref<'a>(&'a self, o: &'a Object) -> &'a Object;
+    fn look<'a>(&'a self, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object>;
+    fn dict<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary>;
+    fn stream_data(&self, o: &Object) -> Option<Vec<u8>>;
+}
+
+impl Resolve for Document {
+    fn deref<'a>(&'a self, o: &'a Object) -> &'a Object {
+        self.dereference(o).map(|(_, o)| o).unwrap_or(&Object::Null)
+    }
+
+    fn look<'a>(&'a self, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+        d.get(key).ok().map(|o| self.deref(o)).filter(|o| !matches!(o, Object::Null))
+    }
+
+    fn dict<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary> {
+        match self.deref(o) {
+            Object::Dictionary(d) => Some(d),
+            Object::Stream(s) => Some(&s.dict),
+            _ => None,
+        }
+    }
+
+    fn stream_data(&self, o: &Object) -> Option<Vec<u8>> {
+        let Object::Stream(s) = self.deref(o) else { return None };
+        if s.dict.has(b"Filter") {
+            s.decompressed_content_with_limit(MAX_STREAM).ok()
+        } else {
+            Some(s.content.clone())
+        }
+    }
+}
+
+pub fn num_of(o: Option<&Object>) -> Option<f64> {
+    match o? {
+        Object::Integer(i) => Some(*i as f64),
+        Object::Real(r) => Some(*r),
+        _ => None,
+    }
+}
+
+pub fn name_of(o: Option<&Object>) -> Option<String> {
+    match o? {
+        Object::Name(n) => Some(String::from_utf8_lossy(n).into_owned()),
+        _ => None,
+    }
+}
+
+/// Crop box and rotation of a page, in PDF points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    /// Clockwise, one of 0, 90, 180, 270.
+    pub rotate: i64,
+}
+
+impl PageBox {
+    /// Size as displayed.
+    pub fn size(&self) -> (f64, f64) {
+        let (w, h) = (self.x1 - self.x0, self.y1 - self.y0);
+        if self.rotate % 180 == 0 { (w, h) } else { (h, w) }
+    }
+
+    /// Page space → display space (origin top left, y down, unscaled).
+    pub fn to_view(&self) -> crate::geom::Affine {
+        use crate::geom::Affine as A;
+        let (w, h) = (self.x1 - self.x0, self.y1 - self.y0);
+        let m = match self.rotate {
+            90 => A::new(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+            180 => A::new(-1.0, 0.0, 0.0, 1.0, w, 0.0),
+            270 => A::new(0.0, -1.0, -1.0, 0.0, h, w),
+            _ => A::new(1.0, 0.0, 0.0, -1.0, 0.0, h),
+        };
+        A::translate(-self.x0, -self.y0).then(&m)
+    }
+}
+
+#[derive(Default)]
+struct Change {
+    label: String,
+    objects: HashMap<ObjectId, Option<Object>>,
+    pages: Option<Vec<ObjectId>>,
+    touched: HashSet<ObjectId>,
+}
+
+pub struct Pdf {
+    pub doc: Document,
+    pages: Vec<ObjectId>,
+    /// Every page and page-tree node ever seen, including deleted ones.
+    page_nodes: HashSet<ObjectId>,
+    versions: HashMap<ObjectId, u64>,
+    pending: Change,
+    pending_max_id: u32,
+    undo: Vec<(u64, Change)>,
+    redo: Vec<(u64, Change)>,
+    next_revision: u64,
+    saved_revision: u64,
+    pub fonts: SystemFonts,
+    embedded: HashMap<fontdb::ID, [ObjectId; 6]>,
+    /// The file was encrypted (with an empty password); saving drops that.
+    pub was_encrypted: bool,
+}
+
+const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+const MAX_UNDO: usize = 200;
+
+impl Pdf {
+    pub fn open(bytes: &[u8], engine: &Engine) -> Result<Pdf> {
+        let owned = bytes.to_vec();
+        // PDFium goes first: it reports passwords reliably, and its page count
+        // reveals whether the strict parser below missed anything.
+        let expected = match engine.run(move |p| p.page_count(&owned)) {
+            Ok(n) => n,
+            // Badly damaged files: whatever our own parser finds is a bonus.
+            Err(e) => {
+                return match Self::parse(bytes) {
+                    Ok(pdf) if !pdf.pages.is_empty() && !pdf.was_encrypted => Ok(pdf),
+                    _ => Err(e),
+                };
+            }
+        };
+        match Self::parse(bytes) {
+            Ok(pdf) if pdf.pages.len() == expected && expected > 0 => Ok(pdf),
+            _ => {
+                let owned = bytes.to_vec();
+                let mut pdf = Self::parse(&engine.run(move |p| p.repair(&owned))?)?;
+                pdf.was_encrypted = bytes.windows(8).any(|w| w == b"/Encrypt");
+                if pdf.pages.is_empty() {
+                    bail!("the file contains no pages");
+                }
+                Ok(pdf)
+            }
+        }
+    }
+
+    pub fn open_path(path: &Path, engine: &Engine) -> Result<Pdf> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let bytes = std::fs::read(path).with_context(|| format!("Could not read “{name}”"))?;
+        Self::open(&bytes, engine).with_context(|| format!("Could not open “{name}”"))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Pdf> {
+        let mut doc = Document::load_mem(bytes)?;
+        let was_encrypted = doc.is_encrypted() || doc.encryption_state.is_some();
+        if doc.is_encrypted() && doc.encryption_state.is_none() {
+            doc.decrypt("")?;
+        }
+        doc.trailer.remove(b"Encrypt");
+        doc.encryption_state = None;
+        doc.max_id = doc.objects.keys().map(|k| k.0).max().unwrap_or(0).max(doc.max_id);
+
+        let mut pdf = Pdf {
+            pending_max_id: doc.max_id,
+            doc,
+            pages: vec![],
+            page_nodes: HashSet::new(),
+            versions: HashMap::new(),
+            pending: Change::default(),
+            undo: vec![],
+            redo: vec![],
+            next_revision: 1,
+            saved_revision: 0,
+            fonts: SystemFonts::default(),
+            embedded: HashMap::new(),
+            was_encrypted,
+        };
+        pdf.flatten_page_tree()?;
+        pdf.pending_max_id = pdf.doc.max_id;
+        Ok(pdf)
+    }
+
+    /// Turn the page tree into a plain list and copy inherited attributes into
+    /// each page, so pages can be moved around freely.
+    fn flatten_page_tree(&mut self) -> Result<()> {
+        let root = self.doc.catalog()?.get(b"Pages")?.as_reference()?;
+        let mut stack = vec![(root, Dictionary::new())];
+        while let Some((id, mut inherited)) = stack.pop() {
+            let Some(node) = self.doc.objects.get(&id).and_then(|o| o.as_dict().ok()).cloned() else {
+                continue;
+            };
+            let first_visit = self.page_nodes.insert(id);
+            for key in INHERITED {
+                if let Ok(v) = node.get(key) {
+                    inherited.set(key, v.clone());
+                }
+            }
+            if let Some(Object::Array(kids)) = self.doc.look(&node, b"Kids") {
+                if first_visit {
+                    let kids: Vec<_> = kids.iter().filter_map(|k| k.as_reference().ok()).collect();
+                    stack.extend(kids.into_iter().rev().map(|k| (k, inherited.clone())));
+                }
+            } else {
+                let mut page = node;
+                page.set("Type", "Page");
+                for (k, v) in inherited.iter() {
+                    page.set(k.clone(), v.clone());
+                }
+                // A page listed twice must become two pages.
+                let id = if first_visit { id } else { self.doc.new_object_id() };
+                self.page_nodes.insert(id);
+                self.doc.objects.insert(id, page.into());
+                self.pages.push(id);
+            }
+        }
+        Ok(())
+    }
+
+    // ---- reading ---------------------------------------------------------
+
+    pub fn pages(&self) -> &[ObjectId] {
+        &self.pages
+    }
+
+    pub fn page_dict(&self, id: ObjectId) -> &Dictionary {
+        static EMPTY: std::sync::LazyLock<Dictionary> = std::sync::LazyLock::new(Dictionary::new);
+        self.doc.objects.get(&id).and_then(|o| o.as_dict().ok()).unwrap_or(&EMPTY)
+    }
+
+    /// Changes whenever the page needs to be drawn again.
+    pub fn version(&self, page: ObjectId) -> u64 {
+        self.versions.get(&page).copied().unwrap_or(0)
+    }
+
+    pub fn page_box(&self, id: ObjectId) -> PageBox {
+        let page = self.page_dict(id);
+        let rect = |key: &[u8]| -> Option<[f64; 4]> {
+            let Object::Array(a) = self.doc.look(page, key)? else { return None };
+            let v: Vec<f64> = a.iter().filter_map(|o| num_of(Some(self.doc.deref(o)))).collect();
+            let [a, b, c, d] = v[..] else { return None };
+            let r = [a.min(c), b.min(d), a.max(c), b.max(d)];
+            (r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0).then_some(r)
+        };
+        let media = rect(b"MediaBox").unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let crop = rect(b"CropBox")
+            .map(|c| {
+                [c[0].max(media[0]), c[1].max(media[1]), c[2].min(media[2]), c[3].min(media[3])]
+            })
+            .filter(|c| c[2] > c[0] && c[3] > c[1])
+            .unwrap_or(media);
+        let rotate = num_of(self.doc.look(page, b"Rotate")).unwrap_or(0.0) as i64;
+        PageBox {
+            x0: crop[0],
+            y0: crop[1],
+            x1: crop[2],
+            y1: crop[3],
+            rotate: (rotate / 90 * 90).rem_euclid(360),
+        }
+    }
+
+    /// Content streams of a page, joined the way viewers read them.
+    pub fn page_content(&self, id: ObjectId) -> Vec<u8> {
+        let mut out = vec![];
+        let mut add = |o: &Object| {
+            if let Some(d) = self.doc.stream_data(o) {
+                out.extend_from_slice(&d);
+                out.push(b'\n');
+            }
+        };
+        match self.doc.look(self.page_dict(id), b"Contents") {
+            Some(Object::Array(a)) => a.iter().for_each(add),
+            Some(o) => add(o),
+            None => {}
+        }
+        out
+    }
+
+    // ---- journal ---------------------------------------------------------
+
+    pub fn set(&mut self, id: ObjectId, obj: impl Into<Object>) {
+        let old = self.doc.objects.insert(id, obj.into());
+        self.pending.objects.entry(id).or_insert(old);
+    }
+
+    pub fn add(&mut self, obj: impl Into<Object>) -> ObjectId {
+        let id = self.doc.new_object_id();
+        self.set(id, obj);
+        id
+    }
+
+    pub fn touch(&mut self, page: ObjectId) {
+        *self.versions.entry(page).or_default() += 1;
+        self.pending.touched.insert(page);
+    }
+
+    fn set_pages(&mut self, pages: Vec<ObjectId>) {
+        let old = std::mem::replace(&mut self.pages, pages);
+        self.pending.pages.get_or_insert(old);
+    }
+
+    /// Swap the document state with the one stored in `change`.
+    fn swap(&mut self, change: &mut Change) {
+        for (id, slot) in change.objects.iter_mut() {
+            let now = match slot.take() {
+                Some(o) => self.doc.objects.insert(*id, o),
+                None => self.doc.objects.remove(id),
+            };
+            *slot = now;
+        }
+        if let Some(p) = &mut change.pages {
+            std::mem::swap(p, &mut self.pages);
+        }
+        for page in &change.touched {
+            *self.versions.entry(*page).or_default() += 1;
+        }
+    }
+
+    /// Drop everything since the last commit (used for live previews).
+    pub fn rollback(&mut self) {
+        let mut change = std::mem::take(&mut self.pending);
+        self.swap(&mut change);
+        self.doc.max_id = self.pending_max_id;
+    }
+
+    /// Finish an edit as one undo step. Returns false if nothing changed.
+    pub fn commit(&mut self, label: &str) -> bool {
+        if self.pending.objects.is_empty() && self.pending.pages.is_none() {
+            self.pending = Change::default();
+            return false;
+        }
+        let mut change = std::mem::take(&mut self.pending);
+        change.label = label.into();
+        self.undo.push((self.next_revision, change));
+        self.next_revision += 1;
+        self.pending_max_id = self.doc.max_id;
+        self.redo.clear();
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        true
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        self.rollback();
+        let (rev, mut change) = self.undo.pop()?;
+        self.swap(&mut change);
+        let label = change.label.clone();
+        self.redo.push((rev, change));
+        Some(label)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        self.rollback();
+        let (rev, mut change) = self.redo.pop()?;
+        self.swap(&mut change);
+        let label = change.label.clone();
+        self.undo.push((rev, change));
+        Some(label)
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|(_, c)| &c.label[..])
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|(_, c)| &c.label[..])
+    }
+
+    fn revision(&self) -> u64 {
+        self.undo.last().map_or(0, |(r, _)| *r)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision() != self.saved_revision
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision();
+    }
+
+    // ---- pages -----------------------------------------------------------
+
+    pub fn delete_pages(&mut self, ids: &HashSet<ObjectId>) -> Result<()> {
+        let left: Vec<_> = self.pages.iter().copied().filter(|p| !ids.contains(p)).collect();
+        if left.is_empty() {
+            bail!("A PDF needs at least one page.");
+        }
+        self.set_pages(left);
+        Ok(())
+    }
+
+    /// Move pages so that they end up in front of the page now at `at`.
+    pub fn move_pages(&mut self, ids: &HashSet<ObjectId>, at: usize) {
+        let at = at.min(self.pages.len());
+        let pick = |s: &[ObjectId], want: bool| -> Vec<ObjectId> {
+            s.iter().copied().filter(|p| ids.contains(p) == want).collect()
+        };
+        let (head, tail) = self.pages.split_at(at);
+        let new = [pick(head, false), pick(&self.pages, true), pick(tail, false)].concat();
+        if new != self.pages {
+            self.set_pages(new);
+        }
+    }
+
+    /// Insert all pages of another document. Returns the new page ids.
+    pub fn insert_document(&mut self, other: &Pdf, at: usize) -> Vec<ObjectId> {
+        let mut copy = Copier::new(&other.doc, &other.page_nodes);
+        copy.next_id = Some(self.doc.max_id + 1);
+        let new_pages: Vec<_> = other.pages.iter().map(|p| copy.allow_page(*p)).collect();
+        // Form fields live outside the page; bring them along so they stay fillable.
+        let form = other.doc.catalog().ok().and_then(|c| other.doc.look(c, b"AcroForm")).cloned();
+        let form = form.map(|f| copy.map_object(&f));
+        copy.run();
+        let (objects, next_id) = (copy.out, copy.next_id.unwrap());
+        self.doc.max_id = next_id - 1;
+        for (id, obj) in objects {
+            self.set(id, obj);
+        }
+        for id in &new_pages {
+            let mut page = self.page_dict(*id).clone();
+            // Refers to the other document's structure tree.
+            page.remove(b"StructParents");
+            self.set(*id, page);
+            self.page_nodes.insert(*id);
+        }
+        if let Some(Object::Dictionary(form)) = form {
+            self.merge_form(form);
+        }
+        let mut pages = self.pages.clone();
+        let at = at.min(pages.len());
+        pages.splice(at..at, new_pages.iter().copied());
+        self.set_pages(pages);
+        new_pages
+    }
+
+    fn merge_form(&mut self, theirs: Dictionary) {
+        let Ok(root) = self.doc.trailer.get(b"Root").and_then(|r| r.as_reference()) else { return };
+        let Ok(mut catalog) = self.doc.catalog().cloned() else { return };
+        let mut form = match self.doc.look(&catalog, b"AcroForm") {
+            Some(Object::Dictionary(d)) => d.clone(),
+            _ => Dictionary::new(),
+        };
+        let fields = |doc: &Document, d: &Dictionary| match doc.look(d, b"Fields") {
+            Some(Object::Array(a)) => a.clone(),
+            _ => vec![],
+        };
+        let all = [fields(&self.doc, &form), fields(&self.doc, &theirs)].concat();
+        if all.is_empty() {
+            return;
+        }
+        for (k, v) in theirs.iter() {
+            // Signature flags and XFA describe the other file as a whole.
+            if !form.has(k) && k != b"SigFlags" && k != b"XFA" {
+                form.set(k.clone(), v.clone());
+            }
+        }
+        form.set("Fields", all);
+        catalog.set("AcroForm", form);
+        self.set(root, catalog);
+    }
+
+    // ---- embedding fonts -------------------------------------------------
+
+    /// Write the current subset of a system font; returns its font object.
+    pub fn embed_font(&mut self, id: fontdb::ID) -> Option<ObjectId> {
+        let s = self.fonts.face(id)?.subset()?;
+        let ids = match self.embedded.get(&id) {
+            Some(ids) => *ids,
+            None => {
+                let ids = std::array::from_fn(|_| self.doc.new_object_id());
+                // Reserve these numbers for good, even if this edit is rolled back.
+                self.pending_max_id = self.doc.max_id;
+                self.embedded.insert(id, ids);
+                ids
+            }
+        };
+        let [font, cid_font, descriptor, file, map, unicode] = ids;
+        let deflate = |dict: Dictionary, data: Vec<u8>| {
+            let mut st = Stream::new(dict, data);
+            let _ = st.compress();
+            st
+        };
+        self.set(
+            font,
+            dictionary! {
+                "Type" => "Font", "Subtype" => "Type0", "BaseFont" => s.base_font.clone(),
+                "Encoding" => "Identity-H", "DescendantFonts" => vec![cid_font.into()],
+                "ToUnicode" => unicode,
+            },
+        );
+        let widths: Vec<Object> =
+            s.widths.iter().flat_map(|(c, w)| [(*c as i64).into(), Object::Array(vec![(*w).into()])]).collect();
+        self.set(
+            cid_font,
+            dictionary! {
+                "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => s.base_font.clone(),
+                "CIDSystemInfo" => dictionary! {
+                    "Registry" => Object::String(b"Adobe".to_vec(), StringFormat::Literal),
+                    "Ordering" => Object::String(b"Identity".to_vec(), StringFormat::Literal),
+                    "Supplement" => 0,
+                },
+                "FontDescriptor" => descriptor, "DW" => 1000, "W" => widths, "CIDToGIDMap" => map,
+            },
+        );
+        self.set(
+            descriptor,
+            dictionary! {
+                "Type" => "FontDescriptor", "FontName" => s.base_font, "Flags" => s.flags,
+                "FontBBox" => s.bbox.map(Object::from).to_vec(), "ItalicAngle" => s.italic_angle,
+                "Ascent" => s.ascent, "Descent" => s.descent, "CapHeight" => s.ascent * 0.8,
+                "StemV" => 80, "FontFile2" => file,
+            },
+        );
+        let len = s.file.len() as i64;
+        self.set(file, deflate(dictionary! { "Length1" => len }, s.file));
+        self.set(map, deflate(Dictionary::new(), s.cid_to_gid));
+        self.set(unicode, deflate(Dictionary::new(), s.to_unicode));
+        Some(font)
+    }
+
+    // ---- output ----------------------------------------------------------
+
+    /// A one-page PDF for the renderer: small, whatever the document's size.
+    pub fn single_page(&self, id: ObjectId) -> Vec<u8> {
+        let mut copy = Copier::new(&self.doc, &self.page_nodes);
+        copy.for_display = true;
+        copy.allow_page(id);
+        let layers =
+            self.doc.catalog().ok().and_then(|c| c.get(b"OCProperties").ok()).map(|o| copy.map_object(o));
+        copy.run();
+        let max_id = copy.out.iter().map(|(i, _)| i.0).max().unwrap_or(0).max(id.0);
+        let mut catalog = dictionary! { "Type" => "Catalog" };
+        if let Some(l) = layers {
+            catalog.set("OCProperties", l);
+        }
+        assemble(copy.out, &[id], catalog, None, max_id, "1.7")
+    }
+
+    /// The finished file. Contains only what is still in use, so deleted pages
+    /// and replaced text are really gone.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut copy = Copier::new(&self.doc, &self.page_nodes);
+        for p in &self.pages {
+            copy.allow_page(*p);
+        }
+        let mut catalog = self.doc.catalog()?.clone();
+        catalog.remove(b"Pages");
+        let Object::Dictionary(catalog) = copy.map_object(&catalog.into()) else { unreachable!() };
+        let info = self.doc.trailer.get(b"Info").ok().map(|i| copy.map_object(i));
+        copy.run();
+        // 2.0 files keep their version; older ones may now use 1.7 features.
+        let version = if self.doc.version.as_str() > "1.7" { &self.doc.version[..] } else { "1.7" };
+        Ok(assemble(copy.out, &self.pages, catalog, info, self.doc.max_id, version))
+    }
+
+    /// Save via a temporary file, so a crash or full disk cannot destroy the
+    /// original. The result is checked with PDFium before it replaces anything.
+    pub fn save(&mut self, path: &Path, engine: &Engine) -> Result<()> {
+        use std::io::Write;
+        let bytes = self.to_bytes()?;
+        let (check, expected) = (bytes.clone(), self.pages.len());
+        let found = engine.run(move |p| p.page_count(&check)).context("Saving was stopped")?;
+        if found != expected {
+            bail!("Saving was stopped: the new file would have {found} instead of {expected} pages");
+        }
+        // Follow links, so that the link itself is not replaced by a file.
+        let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mut name = std::ffi::OsString::from(".");
+        name.push(target.file_name().context("No file name")?);
+        name.push(format!(".{}.tmp", std::process::id()));
+        let tmp = target.with_file_name(name);
+        let result = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            if let Ok(meta) = std::fs::metadata(&target) {
+                std::fs::set_permissions(&tmp, meta.permissions())?;
+            }
+            std::fs::rename(&tmp, &target)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result.with_context(|| format!("Could not write “{}”", target.display()))?;
+        self.mark_saved();
+        Ok(())
+    }
+}
+
+/// Write a complete file with a flat page tree.
+fn assemble(
+    objects: Vec<(ObjectId, Object)>,
+    pages: &[ObjectId],
+    mut catalog: Dictionary,
+    info: Option<Object>,
+    max_id: u32,
+    version: &str,
+) -> Vec<u8> {
+    let mut out = Document::with_version(version);
+    out.objects.extend(objects);
+    out.max_id = max_id;
+    let tree = out.new_object_id();
+    for p in pages {
+        if let Some(Object::Dictionary(d)) = out.objects.get_mut(p) {
+            d.set("Parent", tree);
+        }
+    }
+    let kids: Vec<Object> = pages.iter().map(|p| (*p).into()).collect();
+    out.objects.insert(
+        tree,
+        dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }.into(),
+    );
+    catalog.set("Pages", tree);
+    let root = out.add_object(catalog);
+    out.trailer.set("Root", root);
+    if let Some(i) = info {
+        out.trailer.set("Info", i);
+    }
+    let mut bytes = vec![];
+    out.save_to(&mut bytes).expect("writing to memory cannot fail");
+    bytes
+}
+
+/// Copies objects and everything they refer to, but only the allowed pages:
+/// links to any other page become `null` instead of dragging that page along.
+struct Copier<'a> {
+    src: &'a Document,
+    page_nodes: &'a HashSet<ObjectId>,
+    map: HashMap<ObjectId, ObjectId>,
+    queue: Vec<ObjectId>,
+    /// Give copies new numbers starting here; `None` keeps the old ones.
+    next_id: Option<u32>,
+    /// Leave out what has no influence on how the page looks.
+    for_display: bool,
+    out: Vec<(ObjectId, Object)>,
+}
+
+impl<'a> Copier<'a> {
+    fn new(src: &'a Document, page_nodes: &'a HashSet<ObjectId>) -> Self {
+        Self { src, page_nodes, map: HashMap::new(), queue: vec![], next_id: None, for_display: false, out: vec![] }
+    }
+
+    fn enqueue(&mut self, id: ObjectId) -> ObjectId {
+        if let Some(new) = self.map.get(&id) {
+            return *new;
+        }
+        let new = match &mut self.next_id {
+            Some(n) => {
+                *n += 1;
+                (*n - 1, 0)
+            }
+            None => id,
+        };
+        self.map.insert(id, new);
+        self.queue.push(id);
+        new
+    }
+
+    fn allow_page(&mut self, id: ObjectId) -> ObjectId {
+        self.enqueue(id)
+    }
+
+    fn map_object(&mut self, o: &Object) -> Object {
+        match o {
+            Object::Reference(id) => {
+                if let Some(new) = self.map.get(id) {
+                    return (*new).into();
+                }
+                let is_page = self.page_nodes.contains(id)
+                    || self.src.objects.get(id).and_then(|o| o.as_dict().ok()).is_some_and(|d| {
+                        matches!(d.get(b"Type").and_then(|t| t.as_name()), Ok(b"Page" | b"Pages"))
+                    });
+                if is_page || !self.src.objects.contains_key(id) {
+                    return Object::Null;
+                }
+                self.enqueue(*id).into()
+            }
+            Object::Array(a) => Object::Array(a.iter().map(|o| self.map_object(o)).collect()),
+            Object::Dictionary(d) => Object::Dictionary(self.map_dict(d)),
+            Object::Stream(s) => {
+                let mut copy = s.clone();
+                copy.dict = self.map_dict(&s.dict);
+                Object::Stream(copy)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn map_dict(&mut self, d: &Dictionary) -> Dictionary {
+        let is = |key: &[u8], v: &[u8]| d.get(key).and_then(|o| o.as_name()).is_ok_and(|n| n == v);
+        // Only for these kinds: elsewhere the same keys can be resource names.
+        let skip: &[&[u8]] = if !self.for_display {
+            &[]
+        } else if is(b"Type", b"Page") {
+            &[b"Metadata", b"PieceInfo", b"Thumb", b"StructParents", b"B", b"AA"]
+        } else if is(b"Subtype", b"Widget") {
+            &[b"Parent", b"AA", b"A"]
+        } else {
+            &[]
+        };
+        let mut out = Dictionary::new();
+        for (k, v) in d.iter() {
+            if !skip.contains(&&k[..]) {
+                out.set(k.clone(), self.map_object(v));
+            }
+        }
+        out
+    }
+
+    fn run(&mut self) {
+        while let Some(id) = self.queue.pop() {
+            let new = self.map[&id];
+            let obj = match self.src.objects.get(&id) {
+                Some(Object::Dictionary(d)) if self.page_nodes.contains(&id) => {
+                    let mut d = d.clone();
+                    d.remove(b"Parent");
+                    self.map_object(&d.into())
+                }
+                Some(o) => self.map_object(o),
+                None => continue,
+            };
+            self.out.push((new, obj));
+        }
+    }
+}

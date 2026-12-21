@@ -1,0 +1,255 @@
+//! Properties of the selected element, with exact numbers.
+
+use super::{ACCENT, App, adjust::Placement};
+use crate::geom::{Affine, Quad};
+use crate::scene::Selection;
+use eframe::egui::{self, Align, Color32, DragValue, Id, Layout, Rect, Response, Ui};
+
+const ENTER_WIDTH: f32 = 38.0;
+const LABEL_WIDTH: f32 = 13.0;
+const FIELD_HEIGHT: f32 = 24.0;
+
+/// The number field with the keyboard focus.
+pub struct Typing {
+    /// Stays the same while the field changes between showing and typing.
+    owner: Id,
+    id: Id,
+    /// Where the text is, and the whole field including the Enter button.
+    text: Rect,
+    field: Rect,
+}
+
+/// Top left corner of the element's bounding box as displayed, in points.
+fn top_left(view: &Affine, quad: &Quad) -> (f64, f64) {
+    let v = quad.map(|p| view.apply(p));
+    (v.iter().map(|p| p.0).fold(f64::MAX, f64::min), v.iter().map(|p| p.1).fold(f64::MAX, f64::min))
+}
+
+fn points(v: &mut f64) -> DragValue<'_> {
+    DragValue::new(v).speed(0.25).max_decimals(2).update_while_editing(false)
+}
+
+/// Width of each of two labelled fields that share a row.
+fn pair_width(ui: &Ui) -> f32 {
+    (ui.available_width() - 2.0 * LABEL_WIDTH - 3.0 * ui.spacing().item_spacing.x) / 2.0
+}
+
+impl App {
+    pub(super) fn show_panel(&mut self, ui: &mut Ui) {
+        self.finish_typing();
+        if !self.settings.panel_open {
+            egui::Panel::right("properties_closed").resizable(false).exact_size(40.0).show(ui, |ui| {
+                ui.add_space(8.0);
+                self.header(ui, "");
+            });
+            return;
+        }
+        egui::Panel::right("properties").resizable(false).exact_size(264.0).show(ui, |ui| {
+            ui.add_space(8.0);
+            if self.editor.is_some() {
+                self.header(ui, "Editing text");
+                ui.label("Type directly on the page.");
+                ui.label("Enter or a click elsewhere finishes. Esc discards the changes.");
+                return;
+            }
+            let selected = self.selected.clone();
+            match (selected, self.placement()) {
+                (Some(s), Some(p)) => self.properties(ui, &s.sel, p),
+                _ => {
+                    self.header(ui, "Nothing selected");
+                    ui.label("Click text or a picture on the page. Click text twice to type in it.");
+                }
+            }
+        });
+    }
+
+    /// Title of the panel with the button that folds it away or back.
+    fn header(&mut self, ui: &mut Ui, title: &str) {
+        ui.horizontal(|ui| {
+            if !title.is_empty() {
+                ui.heading(title);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let open = self.settings.panel_open;
+                let (icon, tip) = if open { ("»", "Hide this panel") } else { ("«", "Show the properties") };
+                if ui.button(icon).on_hover_text(tip).clicked() {
+                    self.settings.panel_open = !open;
+                    self.settings.save();
+                }
+            });
+        });
+    }
+
+    /// Pressing the mouse anywhere else ends typing in a number field. This has
+    /// to come first: the same press may select something else, and the number
+    /// belongs to what was selected before.
+    fn finish_typing(&mut self) {
+        let (press, busy) = self.ctx.input(|i| {
+            let p = &i.pointer;
+            (p.any_pressed().then(|| p.interact_pos()), p.any_down() || p.any_released())
+        });
+        // Set again by the field itself if it still has the focus.
+        if let Some(typing) = self.typing.take() {
+            let hits = |area: Rect| press.is_none_or(|at| at.is_some_and(|p| area.contains(p)));
+            if !hits(typing.text) {
+                self.ctx.memory_mut(|m| m.surrender_focus(typing.id));
+            }
+            self.enter_shown = hits(typing.field).then_some(typing.owner);
+        } else if !busy {
+            // Not before the mouse is released: otherwise the field would be back
+            // in the place of the button and take the click.
+            self.enter_shown = None;
+        }
+    }
+
+    /// A number field. While typing it has an Enter button inside.
+    fn number(&mut self, ui: &mut Ui, width: f32, number: DragValue<'_>) -> Response {
+        // In a space of its own, so that a long number cannot widen the panel.
+        let (owner, field) = ui.allocate_space(egui::vec2(width, FIELD_HEIGHT));
+        let with_button = self.enter_shown == Some(owner);
+        let (mut text, mut enter) = (field, field.shrink(2.0));
+        if with_button {
+            text.max.x -= ENTER_WIDTH;
+            enter.min.x = text.max.x;
+            let visuals = ui.visuals();
+            ui.painter().rect_filled(field, visuals.widgets.inactive.corner_radius, visuals.text_edit_bg_color());
+        }
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(text));
+        inner.shrink_clip_rect(text.expand(1.0));
+        inner.spacing_mut().button_padding.x = 4.0;
+        if with_button {
+            // The frame goes around the button as well.
+            inner.visuals_mut().selection.stroke.width = 0.0;
+        }
+        let r = inner.add_sized(text.size(), number);
+        if r.has_focus() {
+            self.typing = Some(Typing { owner, id: r.id, text: r.rect, field });
+        }
+        if with_button {
+            let label = egui::RichText::new("Enter").size(11.0).color(Color32::WHITE);
+            let button = egui::Button::new(label).fill(ACCENT).small().min_size(enter.size());
+            let mut inner = ui.new_child(egui::UiBuilder::new().id_salt((owner, "enter")).max_rect(enter));
+            inner.spacing_mut().button_padding.x = 0.0;
+            // A mouse press has already applied the number; this is for screen readers.
+            if inner.add_sized(enter.size(), button).on_hover_text("Apply the number").clicked() {
+                self.ctx.memory_mut(|m| m.surrender_focus(r.id));
+            }
+            let radius = ui.visuals().widgets.inactive.corner_radius;
+            ui.painter().rect_stroke(field, radius, (1.0, ACCENT), egui::StrokeKind::Inside);
+        }
+        r
+    }
+
+    /// A typed number is complete at once, a dragged one when the mouse is released.
+    fn finish_typed(&mut self, r: &Response) {
+        if r.changed() && !r.dragged() {
+            self.finish_adjust();
+        }
+    }
+
+    fn properties(&mut self, ui: &mut Ui, sel: &Selection, p: Placement) {
+        let Some(scene) = self.selection_scene() else { return };
+        let view = scene.page_box.to_view();
+        let Some(back) = view.invert() else { return };
+        let is_text = matches!(sel, Selection::Text { .. });
+
+        self.header(ui, if is_text { "Text" } else { "Picture" });
+        ui.scope(|ui| {
+            ui.add_space(6.0);
+            ui.strong("Rotation");
+            let mut angle = p.angle;
+            let field =
+                DragValue::new(&mut angle).speed(0.1).max_decimals(2).suffix("°").update_while_editing(false);
+            let r = self.number(ui, ui.available_width(), field);
+            let r = r.on_hover_text("Drag sideways, or click to type an angle");
+            if r.changed() {
+                self.rotate_by(angle - p.angle);
+            }
+            self.finish_typed(&r);
+            ui.columns(4, |c| {
+                for (ui, step) in c.iter_mut().zip([-1.0, -0.1, 0.1, 1.0]) {
+                    let b = egui::Button::new(format!("{step:+}°").replace('-', "−"));
+                    if ui.add_sized([ui.available_width(), 22.0], b).clicked() {
+                        self.rotate_by(step);
+                    }
+                }
+            });
+            ui.columns(3, |c| {
+                let quarter = |ui: &mut Ui, text| {
+                    ui.add_sized([ui.available_width(), 22.0], egui::Button::new(text)).clicked()
+                };
+                if quarter(&mut c[0], "−90°") {
+                    self.rotate_by(-90.0);
+                }
+                if quarter(&mut c[1], "0°") {
+                    self.rotate_by(-p.angle);
+                }
+                if quarter(&mut c[2], "+90°") {
+                    self.rotate_by(90.0);
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.strong("Position (pt)");
+            let (x, y) = top_left(&view, &p.quad);
+            let (mut nx, mut ny) = (x, y);
+            ui.horizontal(|ui| {
+                let width = pair_width(ui);
+                ui.add_sized([LABEL_WIDTH, FIELD_HEIGHT], egui::Label::new("X"));
+                let rx = self.number(ui, width, points(&mut nx));
+                ui.add_sized([LABEL_WIDTH, FIELD_HEIGHT], egui::Label::new("Y"));
+                let ry = self.number(ui, width, points(&mut ny));
+                if rx.changed() || ry.changed() {
+                    let d = back.apply_vec((nx - x, ny - y));
+                    self.apply("Move", Affine::translate(d.0, d.1));
+                }
+                self.finish_typed(&rx);
+                self.finish_typed(&ry);
+            });
+
+            ui.add_space(6.0);
+            ui.strong(if is_text { "Font size (pt)" } else { "Size (pt)" });
+            let anchor = p.quad[0];
+            ui.horizontal(|ui| {
+                let (mut size, mut height) = (p.size, p.height);
+                let width = pair_width(ui);
+                let mut fields = vec![];
+                if !is_text {
+                    ui.add_sized([LABEL_WIDTH, FIELD_HEIGHT], egui::Label::new("W"));
+                }
+                fields.push((self.number(ui, width, points(&mut size).range(0.5..=20000.0)), size / p.size.max(1e-6)));
+                if !is_text {
+                    ui.add_sized([LABEL_WIDTH, FIELD_HEIGHT], egui::Label::new("H"));
+                    let r = self.number(ui, width, points(&mut height).range(0.5..=20000.0));
+                    fields.push((r, height / p.height.max(1e-6)));
+                }
+                for (r, k) in &fields {
+                    if r.changed() {
+                        self.apply("Resize", Affine::scale(*k, *k).around(anchor));
+                    }
+                    self.finish_typed(r);
+                }
+            });
+
+            if let Selection::Text { line, units } = sel {
+                ui.add_space(6.0);
+                ui.strong("Color");
+                let run = scene.run_of(*line, units);
+                ui.horizontal(|ui| {
+                    let mut c = self.pending_color().or(run.color).unwrap_or([0.0; 3]);
+                    if ui.color_edit_button_rgb(&mut c).changed() {
+                        self.set_color(c);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.strong("Font");
+                ui.label(&scene.fonts[run.font].name);
+            }
+
+            ui.add_space(10.0);
+            if ui.button("Delete").clicked() {
+                self.delete_selected();
+            }
+        });
+    }
+}

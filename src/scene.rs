@@ -1,0 +1,770 @@
+//! Interprets a page and finds the things a user can edit: lines of text
+//! (made of runs and glyphs) and pictures, including those nested in forms.
+
+use crate::document::{PageBox, Pdf, Resolve, name_of, num_of};
+use crate::font::{Code, Font, UNKNOWN};
+use crate::geom::{Affine, Quad, quad_center, quad_contains, quad_of};
+use crate::lexer::{Op, Token, parse};
+use crate::pdfium::StdWidths;
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// A content stream: the page itself or a form nested in it.
+pub struct StreamCtx {
+    pub data: Vec<u8>,
+    pub ops: Vec<Op>,
+    pub resources: Dictionary,
+    /// Containing stream and the index of the `Do` operator in it.
+    pub parent: Option<(usize, usize)>,
+    pub form: Option<ObjectId>,
+    /// This stream's coordinates → page coordinates.
+    pub base: Affine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Item {
+    Glyph(Code),
+    /// Position adjustment from a `TJ` array (1/1000 em, positive = left).
+    Adjust(f64),
+}
+
+/// The text shown by one operator.
+#[derive(Clone)]
+pub struct Run {
+    pub stream: usize,
+    pub op: usize,
+    pub font: usize,
+    /// Resource name of the font.
+    pub font_name: Vec<u8>,
+    pub size: f64,
+    pub char_space: f64,
+    pub word_space: f64,
+    /// Horizontal scaling, 1.0 = 100 %.
+    pub h_scale: f64,
+    pub rise: f64,
+    pub line_matrix: Affine,
+    /// Distance from the line matrix origin to this run, in text space.
+    pub x_before: f64,
+    pub items: Vec<Item>,
+    pub width: f64,
+    pub ctm: Affine,
+    pub color: Option<[f32; 3]>,
+}
+
+impl Run {
+    pub fn advance(&self, fonts: &[Font], item: &Item) -> f64 {
+        match item {
+            Item::Glyph(c) => {
+                let word = if c.len == 1 && c.code == 32 { self.word_space } else { 0.0 };
+                (fonts[self.font].width(*c) / 1000.0 * self.size + self.char_space + word) * self.h_scale
+            }
+            Item::Adjust(a) => -a / 1000.0 * self.size * self.h_scale,
+        }
+    }
+
+    /// Text space at offset `x` into the run → page space.
+    pub fn matrix_at(&self, x: f64) -> Affine {
+        Affine::translate(self.x_before + x, 0.0).then(&self.line_matrix).then(&self.ctm)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// `items[item]` of `line.runs[run]`, either a glyph or a word gap.
+    InRun { run: usize, item: usize },
+    /// Word gap between `line.runs[run - 1]` and `line.runs[run]`.
+    Before { run: usize },
+}
+
+/// The smallest selectable piece: one glyph or one gap between words.
+#[derive(Clone, Debug)]
+pub struct Unit {
+    pub text: String,
+    /// Extent along the baseline, in points from the line's origin.
+    pub x0: f64,
+    pub x1: f64,
+    pub place: Place,
+}
+
+impl Unit {
+    pub fn is_space(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// Runs that sit next to each other on one baseline.
+pub struct Line {
+    /// Indices into [`Scene::runs`], left to right.
+    pub runs: Vec<usize>,
+    /// Start of each run along the baseline, parallel to `runs`.
+    pub run_x: Vec<f64>,
+    pub units: Vec<Unit>,
+    /// Origin at the start of the baseline, x along it, unscaled points.
+    pub frame: Affine,
+    /// Font size as it appears on the page.
+    pub size: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
+pub struct Picture {
+    pub stream: usize,
+    pub op: usize,
+    /// Unit square → page.
+    pub matrix: Affine,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selection {
+    Text { line: usize, units: Range<usize> },
+    Picture(usize),
+}
+
+/// How much text one click selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Granularity {
+    Line,
+    Word,
+    Letter,
+}
+
+pub struct Scene {
+    pub page: ObjectId,
+    pub page_box: PageBox,
+    pub streams: Vec<StreamCtx>,
+    pub fonts: Vec<Font>,
+    pub runs: Vec<Run>,
+    pub lines: Vec<Line>,
+    pub pictures: Vec<Picture>,
+}
+
+#[derive(Clone)]
+struct TextState {
+    font: Option<(usize, Vec<u8>)>,
+    size: f64,
+    char_space: f64,
+    word_space: f64,
+    h_scale: f64,
+    leading: f64,
+    rise: f64,
+    mode: i64,
+}
+
+#[derive(Clone)]
+struct Gfx {
+    ctm: Affine,
+    text: TextState,
+    color: Option<[f32; 3]>,
+    /// Rough visible area in page space; content outside cannot be selected.
+    clip: Bounds,
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl Bounds {
+    const EMPTY: Bounds = Bounds { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+
+    fn add(&mut self, points: &[(f64, f64)]) {
+        for (x, y) in points {
+            (self.x0, self.x1) = (self.x0.min(*x), self.x1.max(*x));
+            (self.y0, self.y1) = (self.y0.min(*y), self.y1.max(*y));
+        }
+    }
+
+    fn intersect(&self, o: &Bounds) -> Bounds {
+        Bounds {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        }
+    }
+
+    fn shows(&self, quad: &Quad) -> bool {
+        let mut b = Bounds::EMPTY;
+        b.add(quad);
+        let v = self.intersect(&b);
+        v.x1 - v.x0 > 0.0 && v.y1 - v.y0 > 0.0
+    }
+}
+
+struct Builder<'a> {
+    doc: &'a Document,
+    std: &'a StdWidths,
+    font_ids: HashMap<(Option<ObjectId>, usize, Vec<u8>), usize>,
+    scene: Scene,
+}
+
+/// Limits for files that nest or repeat forms excessively.
+const MAX_FORM_DEPTH: usize = 12;
+const MAX_STREAMS: usize = 3000;
+
+impl Scene {
+    pub fn build(pdf: &Pdf, page: ObjectId, std: &StdWidths) -> Scene {
+        let doc = &pdf.doc;
+        let resources = doc
+            .look(pdf.page_dict(page), b"Resources")
+            .and_then(|o| o.as_dict().ok())
+            .cloned()
+            .unwrap_or_default();
+        let mut b = Builder {
+            doc,
+            std,
+            font_ids: HashMap::new(),
+            scene: Scene {
+                page,
+                page_box: pdf.page_box(page),
+                streams: vec![],
+                fonts: vec![],
+                runs: vec![],
+                lines: vec![],
+                pictures: vec![],
+            },
+        };
+        let data = pdf.page_content(page);
+        let gfx = Gfx {
+            ctm: Affine::IDENTITY,
+            text: TextState {
+                font: None,
+                size: 0.0,
+                char_space: 0.0,
+                word_space: 0.0,
+                h_scale: 1.0,
+                leading: 0.0,
+                rise: 0.0,
+                mode: 0,
+            },
+            color: Some([0.0; 3]),
+            clip: Bounds {
+                x0: b.scene.page_box.x0,
+                y0: b.scene.page_box.y0,
+                x1: b.scene.page_box.x1,
+                y1: b.scene.page_box.y1,
+            },
+        };
+        b.stream(data, resources, None, None, gfx, 0);
+        let mut scene = b.scene;
+        scene.group_lines();
+        scene
+    }
+
+    pub fn text(&self, line: usize, units: Range<usize>) -> String {
+        self.lines[line].units[units].iter().map(|u| &u.text[..]).collect()
+    }
+
+    /// Whether every letter in the range has a known meaning.
+    pub fn is_readable(&self, line: usize) -> bool {
+        self.lines[line].units.iter().all(|u| u.text != UNKNOWN)
+    }
+
+    /// First run touched by a selection.
+    pub fn run_of(&self, line: usize, units: &Range<usize>) -> &Run {
+        let l = &self.lines[line];
+        let run = match l.units[units.start.min(l.units.len() - 1)].place {
+            Place::InRun { run, .. } | Place::Before { run } => run,
+        };
+        &self.runs[l.runs[run]]
+    }
+
+    pub fn quad(&self, sel: &Selection) -> Quad {
+        match sel {
+            Selection::Picture(i) => quad_of(&self.pictures[*i].matrix, 0.0, 0.0, 1.0, 1.0),
+            Selection::Text { line, units } => {
+                let l = &self.lines[*line];
+                let (x0, x1) = l.extent(units);
+                quad_of(&l.frame, x0, l.descent * l.size, x1, l.ascent * l.size)
+            }
+        }
+    }
+
+    pub fn is_valid(&self, sel: &Selection) -> bool {
+        match sel {
+            Selection::Picture(i) => *i < self.pictures.len(),
+            Selection::Text { line, units } => {
+                units.start < units.end && self.lines.get(*line).is_some_and(|l| units.end <= l.units.len())
+            }
+        }
+    }
+
+    /// What is under a point (page space)? Text wins over the pictures behind
+    /// it; among pictures the topmost wins.
+    pub fn hit(&self, p: (f64, f64), g: Granularity, slack: f64) -> Option<Selection> {
+        for (i, l) in self.lines.iter().enumerate().rev() {
+            let all = Selection::Text { line: i, units: 0..l.units.len() };
+            if !quad_contains(&self.quad(&all), p, slack) {
+                continue;
+            }
+            let x = l.frame.invert()?.apply(p).0;
+            let at = l.units.iter().position(|u| x < u.x1).unwrap_or(l.units.len() - 1);
+            let units = match g {
+                Granularity::Line => 0..l.units.len(),
+                Granularity::Letter => at..at + 1,
+                Granularity::Word => l.word_at(at),
+            };
+            return Some(Selection::Text { line: i, units });
+        }
+        (0..self.pictures.len())
+            .rev()
+            .map(Selection::Picture)
+            .find(|s| quad_contains(&self.quad(s), p, slack))
+    }
+
+    /// Find an edited element again after the page was rebuilt.
+    pub fn find_near(&self, old: &Selection, quad: &Quad) -> Option<Selection> {
+        let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        match old {
+            // Editing never changes the order of pictures.
+            Selection::Picture(_) => self.is_valid(old).then(|| old.clone()),
+            Selection::Text { .. } => {
+                let mut best: Option<(f64, Selection)> = None;
+                for (i, l) in self.lines.iter().enumerate() {
+                    let size = l.size.max(1.0);
+                    let edge = |x: f64| l.frame.apply((x, l.descent * l.size));
+                    // Compare baselines corners, so size and angle count as well.
+                    let near = |target, f: fn(&Unit) -> f64| {
+                        (0..l.units.len())
+                            .map(|u| (dist(edge(f(&l.units[u])), target), u))
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                    };
+                    let (Some((d0, a)), Some((d1, b))) =
+                        (near(quad[0], |u| u.x0), near(quad[1], |u| u.x1))
+                    else {
+                        continue;
+                    };
+                    let score = d0 + d1;
+                    if a <= b && score < size && best.as_ref().is_none_or(|(s, _)| score < *s) {
+                        best = Some((score, Selection::Text { line: i, units: a..b + 1 }));
+                    }
+                }
+                best.map(|(_, s)| s)
+            }
+        }
+    }
+
+    pub fn center(&self, sel: &Selection) -> (f64, f64) {
+        quad_center(&self.quad(sel))
+    }
+
+    /// Current rotation as seen on screen: degrees, counter-clockwise.
+    pub fn angle(&self, sel: &Selection) -> f64 {
+        let m = match sel {
+            Selection::Picture(i) => &self.pictures[*i].matrix,
+            Selection::Text { line, .. } => &self.lines[*line].frame,
+        };
+        let a = m.angle_deg() - self.page_box.rotate as f64;
+        // Keep the value in (-180, 180] and hide float noise.
+        let a = 180.0 - (180.0 - a).rem_euclid(360.0);
+        (a * 1e4).round() / 1e4 + 0.0
+    }
+
+    // ---- grouping --------------------------------------------------------
+
+    fn group_lines(&mut self) {
+        struct Open {
+            stream: usize,
+            members: Vec<(usize, f64, f64)>,
+            frame: Affine,
+            inverse: Affine,
+            size: f64,
+        }
+        let mut open: Vec<Open> = vec![];
+        for (i, run) in self.runs.iter().enumerate() {
+            let m = run.matrix_at(0.0);
+            let len = m.a.hypot(m.b);
+            if !(len > 1e-9) || m.det().abs() < 1e-12 {
+                continue;
+            }
+            let (ux, uy) = (m.a / len, m.b / len);
+            let flip = if m.det() * run.size < 0.0 { -1.0 } else { 1.0 };
+            let origin = m.apply((0.0, run.rise));
+            let frame = Affine::new(ux, uy, -uy * flip, ux * flip, origin.0, origin.1);
+            let size = (m.det() / len * run.size).abs();
+            let width = run.width * len;
+            let Some(inverse) = frame.invert() else { continue };
+
+            // Only recent lines matter; that keeps huge pages fast.
+            let home = open.iter_mut().rev().take(60).find_map(|l| {
+                let same_dir = (l.frame.a * ux + l.frame.b * uy) > 0.99995 && l.frame.det() * flip > 0.0;
+                if l.stream != run.stream || !same_dir {
+                    return None;
+                }
+                let (x, y) = l.inverse.apply(origin);
+                let em = l.size.max(size);
+                if y.abs() > 0.3 * em || l.size.min(size) < 0.45 * em {
+                    return None;
+                }
+                let end = l.members.iter().map(|m| m.2).fold(f64::MIN, f64::max);
+                let start = l.members.iter().map(|m| m.1).fold(f64::MAX, f64::min);
+                let near = |gap: f64| (-0.35 * em..1.0 * em).contains(&gap);
+                (near(x - end) || near(start - (x + width))).then_some((l, x))
+            });
+            match home {
+                Some((l, x)) => l.members.push((i, x, x + width)),
+                None => open.push(Open {
+                    stream: run.stream,
+                    members: vec![(i, 0.0, width)],
+                    frame,
+                    inverse,
+                    size,
+                }),
+            }
+        }
+        self.lines = open
+            .into_iter()
+            .filter_map(|mut o| {
+                o.members.sort_by(|a, b| a.1.total_cmp(&b.1));
+                self.finish_line(o.members, o.frame, o.size)
+            })
+            .collect();
+    }
+
+    fn finish_line(&self, members: Vec<(usize, f64, f64)>, frame: Affine, size: f64) -> Option<Line> {
+        let mut units: Vec<Unit> = vec![];
+        let ends_with_space = |u: &[Unit]| u.last().is_none_or(|u: &Unit| u.text.ends_with(' '));
+        for (ri, &(run_index, start, _)) in members.iter().enumerate() {
+            let run = &self.runs[run_index];
+            let m = run.matrix_at(0.0);
+            let scale = m.a.hypot(m.b);
+            let mut x = start;
+            if let Some(last) = units.last().map(|u| u.x1) {
+                let next_is_space = run.items.iter().find_map(|i| match i {
+                    Item::Glyph(c) => Some(self.fonts[run.font].text(*c).starts_with(' ')),
+                    _ => None,
+                });
+                if x - last > 0.15 * size && !ends_with_space(&units) && next_is_space == Some(false) {
+                    let place = Place::Before { run: ri };
+                    units.push(Unit { text: " ".into(), x0: last, x1: x, place });
+                }
+            }
+            for (ii, item) in run.items.iter().enumerate() {
+                let next = x + run.advance(&self.fonts, item) * scale;
+                let place = Place::InRun { run: ri, item: ii };
+                match item {
+                    Item::Glyph(c) => {
+                        let text = self.fonts[run.font].text(*c).to_string();
+                        units.push(Unit { text, x0: x, x1: next, place });
+                    }
+                    // Many PDFs have no space characters, only gaps.
+                    Item::Adjust(_) if next - x > 0.18 * size => {
+                        let before_space = match run.items.get(ii + 1) {
+                            Some(Item::Glyph(c)) => self.fonts[run.font].text(*c).starts_with(' '),
+                            _ => true,
+                        };
+                        if !ends_with_space(&units) && !before_space {
+                            units.push(Unit { text: " ".into(), x0: x, x1: next, place });
+                        }
+                    }
+                    Item::Adjust(_) => {}
+                }
+                x = next;
+            }
+        }
+        // Pure white space is nothing anybody wants to click on.
+        if units.iter().all(Unit::is_space) {
+            return None;
+        }
+        let first = &self.fonts[self.runs[members[0].0].font];
+        Some(Line {
+            runs: members.iter().map(|m| m.0).collect(),
+            run_x: members.iter().map(|m| m.1).collect(),
+            units,
+            frame,
+            size,
+            ascent: first.ascent,
+            descent: first.descent,
+        })
+    }
+}
+
+impl Line {
+    pub fn extent(&self, units: &Range<usize>) -> (f64, f64) {
+        let u = &self.units[units.clone()];
+        let x0 = u.iter().map(|u| u.x0.min(u.x1)).fold(f64::MAX, f64::min);
+        let x1 = u.iter().map(|u| u.x1.max(u.x0)).fold(f64::MIN, f64::max);
+        (x0, x1)
+    }
+
+    /// The word around a unit, or just the gap if the unit is one.
+    pub fn word_at(&self, at: usize) -> Range<usize> {
+        let kind = self.units[at].is_space();
+        let same = |u: &Unit| u.is_space() == kind;
+        let start = self.units[..at].iter().rposition(|u| !same(u)).map_or(0, |i| i + 1);
+        let end = self.units[at..].iter().position(|u| !same(u)).map_or(self.units.len(), |i| at + i);
+        start..end
+    }
+}
+
+impl Builder<'_> {
+    fn font(&mut self, stream: usize, name: &[u8]) -> Option<usize> {
+        let doc = self.doc;
+        let fonts = doc.look(&self.scene.streams[stream].resources, b"Font")?.as_dict().ok()?.clone();
+        let entry = fonts.get(name).ok()?;
+        // The same font object is loaded once, wherever it is used.
+        let key = match entry.as_reference() {
+            Ok(id) => (Some(id), 0, vec![]),
+            Err(_) => (None, stream, name.to_vec()),
+        };
+        if let Some(i) = self.font_ids.get(&key) {
+            return Some(*i);
+        }
+        let font = Font::load(doc, doc.dict(entry)?, self.std);
+        self.scene.fonts.push(font);
+        self.font_ids.insert(key, self.scene.fonts.len() - 1);
+        Some(self.scene.fonts.len() - 1)
+    }
+
+    fn stream(
+        &mut self,
+        data: Vec<u8>,
+        resources: Dictionary,
+        parent: Option<(usize, usize)>,
+        form: Option<ObjectId>,
+        mut g: Gfx,
+        depth: usize,
+    ) {
+        let me = self.scene.streams.len();
+        let ops = parse(&data);
+        self.scene.streams.push(StreamCtx { data, ops: vec![], resources, parent, form, base: g.ctm });
+        let mut stack: Vec<Gfx> = vec![];
+        let mut tlm = Affine::IDENTITY;
+        // Distance moved since `tlm`; `None` once an undecodable font was used.
+        let mut x: Option<f64> = Some(0.0);
+        // Extent of the path being built, and whether it will become a clip.
+        let (mut path, mut is_clip) = (Bounds::EMPTY, false);
+
+        for (oi, op) in ops.iter().enumerate() {
+            let mut next_line = |tx: f64, ty: f64, x: &mut Option<f64>| {
+                tlm = Affine::translate(tx, ty).then(&tlm);
+                *x = Some(0.0);
+            };
+            match &op.name[..] {
+                b"q" => {
+                    if stack.len() < 10_000 {
+                        stack.push(g.clone())
+                    }
+                }
+                b"Q" => {
+                    if let Some(old) = stack.pop() {
+                        g = old;
+                    }
+                }
+                b"cm" => {
+                    if let Some([a, b, c, d, e, f]) = op.nums() {
+                        g.ctm = Affine::new(a, b, c, d, e, f).then(&g.ctm);
+                    }
+                }
+                b"m" | b"l" | b"c" | b"v" | b"y" => {
+                    let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
+                    for p in n.chunks_exact(2) {
+                        path.add(&[g.ctm.apply((p[0], p[1]))]);
+                    }
+                }
+                b"re" => {
+                    if let Some([x, y, w, h]) = op.nums() {
+                        path.add(&quad_of(&g.ctm, x, y, x + w, y + h));
+                    }
+                }
+                b"W" | b"W*" => is_clip = true,
+                b"n" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                    if std::mem::take(&mut is_clip) {
+                        g.clip = g.clip.intersect(&path);
+                    }
+                    path = Bounds::EMPTY;
+                }
+                b"BT" => {
+                    tlm = Affine::IDENTITY;
+                    x = Some(0.0);
+                }
+                b"Tc" => g.text.char_space = op.nums::<1>().map_or(0.0, |n| n[0]),
+                b"Tw" => g.text.word_space = op.nums::<1>().map_or(0.0, |n| n[0]),
+                b"Tz" => g.text.h_scale = op.nums::<1>().map_or(1.0, |n| n[0] / 100.0),
+                b"TL" => g.text.leading = op.nums::<1>().map_or(0.0, |n| n[0]),
+                b"Ts" => g.text.rise = op.nums::<1>().map_or(0.0, |n| n[0]),
+                b"Tr" => g.text.mode = op.nums::<1>().map_or(0, |n| n[0] as i64),
+                b"Tf" => {
+                    g.text.size = op.nums::<1>().map_or(0.0, |n| n[0]);
+                    let name = op.name_arg().unwrap_or_default().to_vec();
+                    g.text.font = self.font(me, &name).map(|f| (f, name));
+                }
+                b"gs" => {
+                    let doc = self.doc;
+                    let sets_font = doc
+                        .look(&self.scene.streams[me].resources, b"ExtGState")
+                        .and_then(|o| doc.dict(o))
+                        .and_then(|d| doc.look(d, op.name_arg()?))
+                        .and_then(|o| doc.dict(o))
+                        .is_some_and(|d| d.has(b"Font"));
+                    if sets_font {
+                        // Nameless font: rare enough to simply leave alone.
+                        g.text.font = None;
+                    }
+                }
+                b"Td" => {
+                    if let Some([tx, ty]) = op.nums() {
+                        next_line(tx, ty, &mut x);
+                    }
+                }
+                b"TD" => {
+                    if let Some([tx, ty]) = op.nums() {
+                        g.text.leading = -ty;
+                        next_line(tx, ty, &mut x);
+                    }
+                }
+                b"Tm" => {
+                    if let Some([a, b, c, d, e, f]) = op.nums() {
+                        tlm = Affine::new(a, b, c, d, e, f);
+                        x = Some(0.0);
+                    }
+                }
+                b"T*" => next_line(0.0, -g.text.leading, &mut x),
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    if matches!(&op.name[..], b"'" | b"\"") {
+                        next_line(0.0, -g.text.leading, &mut x);
+                    }
+                    if op.name == b"\""
+                        && let (Some(Token::Num(w)), Some(Token::Num(c))) = (op.args.first(), op.args.get(1))
+                    {
+                        g.text.word_space = *w;
+                        g.text.char_space = *c;
+                    }
+                    x = x.and_then(|x| self.show(me, oi, op, &g, tlm, x));
+                }
+                b"g" => g.color = op.nums::<1>().map(|n| [n[0] as f32; 3]),
+                b"rg" => g.color = op.nums::<3>().map(|n| n.map(|v| v as f32)),
+                b"k" => g.color = op.nums::<4>().map(cmyk),
+                b"cs" => {
+                    let device = matches!(op.name_arg(), Some(b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"));
+                    g.color = device.then_some([0.0; 3]);
+                }
+                b"sc" | b"scn" => {
+                    let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
+                    g.color = match n[..] {
+                        [v] => Some([v as f32; 3]),
+                        [r, g, b] => Some([r as f32, g as f32, b as f32]),
+                        [c, m, y, k] => Some(cmyk([c, m, y, k])),
+                        _ => None,
+                    };
+                }
+                b"BI" => self.picture(me, oi, &g),
+                b"Do" => self.x_object(me, oi, op, &g, depth),
+                _ => {}
+            }
+        }
+        self.scene.streams[me].ops = ops;
+    }
+
+    /// Record one text operator; returns the new position on the line.
+    fn show(&mut self, me: usize, oi: usize, op: &Op, g: &Gfx, tlm: Affine, x: f64) -> Option<f64> {
+        let t = &g.text;
+        let (font, font_name) = t.font.clone()?;
+        if !self.scene.fonts[font].supported {
+            return None;
+        }
+        let mut items = vec![];
+        let mut push = |scene: &mut Scene, tok: &Token| match tok {
+            Token::Str(s) => {
+                for c in scene.fonts[font].decode(s) {
+                    scene.fonts[font].mark_used(c);
+                    items.push(Item::Glyph(c));
+                }
+            }
+            // Merge neighbours, so a word gap is always a single item.
+            Token::Num(n) => match items.last_mut() {
+                Some(Item::Adjust(a)) => *a += n,
+                _ => items.push(Item::Adjust(*n)),
+            },
+            _ => {}
+        };
+        match op.args.last() {
+            Some(Token::Array(a)) => a.iter().for_each(|t| push(&mut self.scene, t)),
+            Some(t) => push(&mut self.scene, t),
+            None => {}
+        }
+        let mut run = Run {
+            stream: me,
+            op: oi,
+            font,
+            font_name,
+            size: t.size,
+            char_space: t.char_space,
+            word_space: t.word_space,
+            h_scale: t.h_scale,
+            rise: t.rise,
+            line_matrix: tlm,
+            x_before: x,
+            items,
+            width: 0.0,
+            ctm: g.ctm,
+            color: g.color,
+        };
+        run.width = run.items.iter().map(|i| run.advance(&self.scene.fonts, i)).sum();
+        let end = x + run.width;
+        let has_glyphs = run.items.iter().any(|i| matches!(i, Item::Glyph(_)));
+        // Mode 3 is invisible text (an OCR layer over a scan), 4+ is clipping.
+        let f = &self.scene.fonts[font];
+        let (low, high) = (f.descent * t.size + t.rise, f.ascent * t.size + t.rise);
+        let visible = g.clip.shows(&quad_of(&run.matrix_at(0.0), 0.0, low, run.width, high));
+        if has_glyphs && visible && (0..=2).contains(&t.mode) {
+            self.scene.runs.push(run);
+        }
+        Some(end)
+    }
+
+    fn picture(&mut self, stream: usize, op: usize, g: &Gfx) {
+        if g.clip.shows(&quad_of(&g.ctm, 0.0, 0.0, 1.0, 1.0)) {
+            self.scene.pictures.push(Picture { stream, op, matrix: g.ctm });
+        }
+    }
+
+    fn x_object(&mut self, me: usize, oi: usize, op: &Op, g: &Gfx, depth: usize) {
+        let doc = self.doc;
+        let Some(name) = op.name_arg() else { return };
+        let Some(entry) = doc
+            .look(&self.scene.streams[me].resources, b"XObject")
+            .and_then(|o| doc.dict(o))
+            .and_then(|d| d.get(name).ok())
+        else {
+            return;
+        };
+        let id = entry.as_reference().ok();
+        let Object::Stream(s) = doc.deref(entry) else { return };
+        match name_of(doc.look(&s.dict, b"Subtype")).as_deref() {
+            Some("Image") => {
+                self.picture(me, oi, g);
+            }
+            Some("Form") if depth < MAX_FORM_DEPTH && self.scene.streams.len() < MAX_STREAMS => {
+                let Some(data) = doc.stream_data(entry) else { return };
+                let own = doc.look(&s.dict, b"Resources").and_then(|o| o.as_dict().ok()).cloned();
+                let resources = own.unwrap_or_else(|| self.scene.streams[me].resources.clone());
+                let mut g = g.clone();
+                if let Some(Object::Array(m)) = doc.look(&s.dict, b"Matrix") {
+                    let m: Vec<f64> = m.iter().filter_map(|o| num_of(Some(doc.deref(o)))).collect();
+                    if let [a, b, c, d, e, f] = m[..] {
+                        g.ctm = Affine::new(a, b, c, d, e, f).then(&g.ctm);
+                    }
+                }
+                if let Some(Object::Array(b)) = doc.look(&s.dict, b"BBox") {
+                    let b: Vec<f64> = b.iter().filter_map(|o| num_of(Some(doc.deref(o)))).collect();
+                    if let [x0, y0, x1, y1] = b[..] {
+                        let mut bounds = Bounds::EMPTY;
+                        bounds.add(&quad_of(&g.ctm, x0, y0, x1, y1));
+                        g.clip = g.clip.intersect(&bounds);
+                    }
+                }
+                self.stream(data, resources, Some((me, oi)), id, g, depth + 1);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn cmyk([c, m, y, k]: [f64; 4]) -> [f32; 3] {
+    [c, m, y].map(|v| ((1.0 - v.min(1.0)) * (1.0 - k.min(1.0))) as f32)
+}
