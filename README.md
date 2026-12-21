@@ -6,6 +6,10 @@
 
 A simple, lightweight PDF editor written in Rust. Edit text, pictures and pages directly in the PDF.
 
+### [⬇ Download the latest version](https://github.com/cyber655/rusticpdf/releases/latest)
+
+For macOS, Windows and Linux · [Which file do I need?](#install) · [All versions](https://github.com/cyber655/rusticpdf/releases)
+
 [Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
 
 <picture>
@@ -93,7 +97,7 @@ On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <
 
 ## Install
 
-Download the file for your computer from the [latest release](../../releases/latest):
+Download the file for your computer from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest):
 
 | System | File | Then |
 |---|---|---|
