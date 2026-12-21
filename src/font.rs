@@ -261,8 +261,10 @@ impl Font {
             italic: flags & 64 != 0 || has(&["italic", "oblique"]),
             bold: flags & (1 << 18) != 0 || has(&["bold", "black", "heavy"]),
         };
+        // Some programs forget the minus of the descent.
         let metric = |key: &[u8], default: f64, lo: f64, hi: f64| {
             let v = desc.and_then(|d| num_of(doc.look(d, key))).unwrap_or(0.0) / 1000.0;
+            let v = if key == b"Descent" { -v.abs() } else { v };
             if v.abs() < 0.05 { default } else { v.clamp(lo, hi) }
         };
 
