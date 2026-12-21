@@ -1894,12 +1894,21 @@ pub const PLACEHOLDER: &str = "Text";
 impl NewText {
     pub fn like(scene: &Scene, at: Point) -> NewText {
         match usual_text(scene) {
-            Some(TextLook { font, size, color }) => {
-                let font = &scene.fonts[font];
-                NewText { at, size: size.clamp(4.0, 72.0), font: font.name.clone(), style: font.style, color }
-            }
+            Some(look) => NewText::with_look(scene, look, at),
             None => NewText { at, size: 12.0, font: "Helvetica".into(), style: Style::default(), color: [0.0; 3] },
         }
+    }
+
+    /// Looks like the start of a line.
+    pub fn like_line(scene: &Scene, line: usize, at: Point) -> NewText {
+        let line = &scene.lines[line];
+        let run = &scene.runs[line.runs[0]];
+        NewText::with_look(scene, TextLook { font: run.font, size: line.size, color: run.color.unwrap_or_default() }, at)
+    }
+
+    fn with_look(scene: &Scene, TextLook { font, size, color }: TextLook, at: Point) -> NewText {
+        let font = &scene.fonts[font];
+        NewText { at, size: size.clamp(4.0, 72.0), font: font.name.clone(), style: font.style, color }
     }
 }
 

@@ -3,6 +3,7 @@
 mod about;
 mod add;
 mod adjust;
+mod align;
 mod canvas;
 mod clipboard;
 pub mod commands;

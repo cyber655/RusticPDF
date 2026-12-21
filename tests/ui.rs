@@ -1525,6 +1525,106 @@ fn long_new_text_is_wrapped() {
     assert!(s.lines.iter().all(|l| l.frame.apply((l.extent(&(0..l.units.len())).1, 0.0)).0 < s.page_box.x1));
 }
 
+/// Screen position of a point on a page as displayed: from the top left, y down.
+fn on_page(h: &mut Ui, page: usize, x: f64, y: f64) -> Pos2 {
+    let id = app(h).open.as_ref().unwrap().pdf.pages()[page];
+    let (top, right) = (app(h).page_rect(id).expect("the page is visible"), scene(h, page).page_box.size().0);
+    top.min + vec2(x as f32, y as f32) * (top.width() / right as f32)
+}
+
+/// Two pages, with a heading of the user as the last text of the first one, and
+/// scrolled to the top of the second.
+fn open_second_page<'a>(name: &str, rotate: i32, second: String) -> Ui<'a> {
+    let first = text(72.0, 700.0, "One") + &text(72.0, 640.0, "Two") + "1 0 0 rg BT /F1 20 Tf 150 742 Td (Title) Tj ET\n";
+    let mut h = open_pages(name, rotate, &[first, second], None);
+    for _ in 0..30 {
+        let area = app(&mut h).page_area();
+        let id = app(&mut h).open.as_ref().unwrap().pdf.pages()[1];
+        if app(&mut h).page_rect(id).is_some_and(|r| r.top() < area.top() + 60.0) {
+            break;
+        }
+        wheel(&mut h, -100.0);
+        h.run_steps(20);
+    }
+    settle(&mut h);
+    h
+}
+
+/// Start of the baseline of a line, as displayed.
+fn start_of_line(h: &mut Ui, page: usize, line: usize) -> (f64, f64) {
+    let s = scene(h, page);
+    s.lines[line].frame.then(&s.page_box.to_view()).apply((s.lines[line].units[0].x0, 0.0))
+}
+
+fn add_text_at(h: &mut Ui, at: Pos2, modifiers: Modifiers) {
+    click_button(h, "Add");
+    click_button(h, "Text");
+    h.event_modifiers(Event::PointerMoved(at), modifiers);
+    h.step();
+    shot(h, &format!("27_new_text_at_{:.0}_{:.0}", at.x, at.y));
+    click_with(h, at, modifiers);
+    type_slowly(h, "New");
+    keys(h, Key::Enter, 1);
+}
+
+#[test]
+fn new_text_lines_up_with_the_page_before() {
+    // The title starts at (150, 100) as displayed. The middle of its letters is 7 higher.
+    let mut h = open_second_page("line_up", 0, String::new());
+    let at = on_page(&mut h, 1, 153.0, 95.0);
+    add_text_at(&mut h, at, Modifiers::NONE);
+    assert_eq!(lines(&mut h, 1), ["New"]);
+    let (x, y) = start_of_line(&mut h, 1, 0);
+    assert!(near(x, 150.0) && near(y, 100.0), "{x} {y}");
+    let s = scene(&mut h, 1);
+    assert!(near(s.lines[0].size, 20.0) && s.runs[0].color == Some([1.0, 0.0, 0.0]), "looks like the title");
+    app(&mut h).undo();
+    // Elsewhere only the left edge counts, and the text looks like most of the page before.
+    let at = on_page(&mut h, 1, 75.0, 250.0);
+    add_text_at(&mut h, at, Modifiers::NONE);
+    let (x, y) = start_of_line(&mut h, 1, 0);
+    assert!(near(x, 72.0) && (y - 254.2).abs() < 1.0, "{x} {y}");
+    assert!(near(scene(&mut h, 1).lines[0].size, 12.0));
+    app(&mut h).undo();
+    // Not with Alt, and not where nothing is near.
+    for (x, modifiers) in [(75.0, Modifiers::ALT), (300.0, Modifiers::NONE)] {
+        let at = on_page(&mut h, 1, x, 250.0);
+        add_text_at(&mut h, at, modifiers);
+        let start = start_of_line(&mut h, 1, 0).0;
+        assert!((start - x).abs() < 0.6, "{start}, not {x}");
+        app(&mut h).undo();
+    }
+}
+
+#[test]
+fn moved_text_lines_up_with_the_page_before() {
+    let mut h = open_second_page("move_line_up", 0, text(200.0, 642.0, "Moved"));
+    // The title starts at (150, 100), this text at (200, 200).
+    let from = on_page(&mut h, 1, 210.0, 196.0);
+    let to = on_page(&mut h, 1, 163.0, 98.0);
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    let (x, y) = start_of_line(&mut h, 1, 0);
+    assert!(near(x, 150.0) && near(y, 100.0), "{x} {y}");
+    app(&mut h).undo();
+    assert!(!dirty(&mut h), "one undo step");
+    // On the way it does not stick.
+    drag(&mut h, from, &[to, from + vec2(60.0, 0.0)]);
+    let (x, y) = start_of_line(&mut h, 1, 0);
+    assert!(x > 220.0 && near(y, 200.0), "{x} {y}");
+}
+
+#[test]
+fn text_lines_up_on_turned_pages() {
+    // Upright on a page turned by 90°: starts at (100, 80) as displayed.
+    let turned = |x: i32, y: i32, text: &str| format!("BT /F1 14 Tf 0 1 -1 0 {y} {x} Tm ({text}) Tj ET\n");
+    let mut h = open_pages("line_up_turned", 90, &[turned(100, 80, "Above"), turned(300, 200, "Moved")], None);
+    let from = on_page(&mut h, 1, 310.0, 196.0);
+    let to = on_page(&mut h, 1, 112.0, 74.0);
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    let (x, y) = start_of_line(&mut h, 1, 0);
+    assert!(near(x, 100.0) && near(y, 80.0), "{x} {y}");
+}
+
 fn picture_file(name: &str, picture: &image::DynamicImage) -> PathBuf {
     let path = std::env::temp_dir().join(format!("rusticpdf-{}-{name}", std::process::id()));
     picture.save(&path).unwrap();

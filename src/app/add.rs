@@ -14,6 +14,8 @@ use std::path::Path;
 const POINTS_PER_PIXEL: f64 = 0.75;
 /// The largest part of a page that a new picture covers.
 const MAX_PART: f64 = 0.6;
+/// Height of the middle of the letters above the baseline, in parts of the size.
+const MIDDLE: f64 = 0.35;
 
 impl App {
     pub(super) fn add_button(&mut self, ui: &mut Ui) {
@@ -81,10 +83,18 @@ impl App {
         let (Some(pos), Some(PlacedPage { id: page, rect })) = (pointer, on_page) else { return };
         let Some(scene) = self.scene(page) else { return };
         let zoom = self.canvas.zoom;
-        let text = new_text(&scene, rect, zoom, pos);
+        let mut text = new_text(&scene, self.scene_before(page).as_deref(), rect, zoom, pos);
+        // Alt puts it exactly where the pointer is.
+        if !ui.input(|i| i.modifiers.alt)
+            && let Some(model) = self.model_for(page)
+        {
+            model.align_new(&mut text, zoom).paint(ui, PlacedPage { id: page, rect }, zoom);
+        }
         ui.ctx().set_cursor_icon(CursorIcon::Text);
-        let half = vec2(0.0, text.size as f32 * zoom * 0.55);
-        ui.painter().line_segment([pos - half, pos + half], Stroke::new(2.0, ACCENT));
+        let size = text.size as f32;
+        let middle = rect.min + vec2(text.at.0 as f32, text.at.1 as f32 - MIDDLE as f32 * size) * zoom;
+        let half = vec2(0.0, size * zoom * 0.55);
+        ui.painter().line_segment([middle - half, middle + half], Stroke::new(2.0, ACCENT));
         if ui.input(|i| i.pointer.primary_pressed()) && bg.is_pointer_button_down_on() {
             self.placing_text = false;
             self.message = None;
@@ -95,7 +105,8 @@ impl App {
     /// Start new text at a screen position on a page.
     pub(super) fn type_new_text_at(&mut self, pos: Pos2, PlacedPage { id: page, rect }: PlacedPage) {
         if let Some(scene) = self.scene(page) {
-            self.type_new_text(page, new_text(&scene, rect, self.canvas.zoom, pos));
+            let before = self.scene_before(page);
+            self.type_new_text(page, new_text(&scene, before.as_deref(), rect, self.canvas.zoom, pos));
         }
     }
 
@@ -129,11 +140,13 @@ impl App {
     }
 }
 
-/// Text for a screen position on a page that is drawn at `rect`.
-fn new_text(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> NewText {
+/// Text for a screen position on a page that is drawn at `rect`. On a page
+/// without text it looks like the page before.
+fn new_text(scene: &Scene, before: Option<&Scene>, rect: Rect, zoom: f32, pos: Pos2) -> NewText {
     let at = (pos - rect.min) / zoom;
-    let mut text = NewText::like(scene, (at.x as f64, at.y as f64));
+    let model = before.filter(|_| scene.lines.is_empty()).unwrap_or(scene);
+    let mut text = NewText::like(model, (at.x as f64, at.y as f64));
     // The position is at the middle of the letters.
-    text.at.1 += 0.35 * text.size;
+    text.at.1 += MIDDLE * text.size;
     text
 }

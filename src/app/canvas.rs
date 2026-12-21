@@ -2,6 +2,7 @@
 
 use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
+use super::align::Aligned;
 use super::{ACCENT, App, Selected, new_pages_hint};
 use crate::edit::{self, Cut, Format, NewText, Notes};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
@@ -40,6 +41,8 @@ pub struct CanvasState {
     drag: Option<Drag>,
     /// Pointer position up to which the drag has been applied.
     drag_from: Pos2,
+    /// What the text that is being moved lines up with.
+    pub(super) aligned: Option<Aligned>,
     /// Visible pages and where they are on screen.
     visible: Vec<PlacedPage>,
     /// The same for all pages.
@@ -67,6 +70,7 @@ impl Default for CanvasState {
             overhang: None,
             drag: None,
             drag_from: Pos2::ZERO,
+            aligned: None,
             visible: vec![],
             places: vec![],
             area: Rect::ZERO,
@@ -924,8 +928,14 @@ impl App {
         {
             self.continue_drag(drag, now, visible);
         }
+        if let (Some(aligned), Some(selected)) = (self.canvas.aligned, &self.selected)
+            && let Some(page) = visible.iter().find(|p| p.id == selected.page)
+        {
+            aligned.paint(ui, *page, self.canvas.zoom);
+        }
         if bg.drag_stopped() {
             self.canvas.drag = None;
+            self.canvas.aligned = None;
             self.finish_adjust();
         }
         if bg.clicked() || bg.double_clicked() {
@@ -974,6 +984,7 @@ impl App {
         // Not the current position: a drag is only recognized after a few
         // pixels, and those must not get lost.
         self.canvas.drag_from = press;
+        self.canvas.aligned = None;
         let grabbed = handles.and_then(|h| h.grab(press));
         self.canvas.drag = grabbed;
         if grabbed.is_none() {
@@ -1096,6 +1107,13 @@ impl App {
                     true if total.0.abs() > total.1.abs() => (total.0, 0.0),
                     true => (0.0, total.1),
                     false => total,
+                };
+                // Both keys are for moving exactly like the mouse.
+                let t = if mods.shift || mods.alt {
+                    self.canvas.aligned = None;
+                    t
+                } else {
+                    self.align_moved(t)
                 };
                 self.apply_total("Move", Affine::translate(t.0, t.1));
             }

@@ -59,6 +59,10 @@ Pasting puts text where the pointer is: into the text there, or as new text.
 
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
 
+**Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
+to the place of the last text there, which is faintly outlined. In that place, new text also gets its font, size and color.
+Hold <kbd>Alt</kbd> to place it freely.
+
 **Pictures.** Drag the round handle to turn, a corner to resize. The panel takes rotations down to 0.01°.
 
 **Lines and boxes.** Click one where there is no text. Pull a line at its ends and a box at its sides or corners; the lines
