@@ -8,7 +8,7 @@
 use crate::document::{Pdf, Resolve, num_of};
 use crate::flow::piece;
 use crate::geom::{Affine, Quad};
-use crate::scene::{Bounds, Line, Scene};
+use crate::scene::{Bounds, Line, OpRef, Scene};
 use lopdf::{Dictionary, Object};
 use std::rc::Rc;
 
@@ -216,7 +216,7 @@ impl<'a> Page<'a> {
             lines[*stream] += matches!(item.element, Element::Line(_)) as usize;
         }
         for s in (1..count).rev() {
-            let Some((parent, _)) = scene.streams[s].parent else { continue };
+            let Some(OpRef { stream: parent, .. }) = scene.streams[s].parent else { continue };
             if !is_empty(&area[s]) {
                 let corners = area[s].corners();
                 area[parent].add(&corners);
@@ -227,11 +227,11 @@ impl<'a> Page<'a> {
         let mut at = edited.map(|l| scene.runs[scene.lines[l].runs[0]].stream);
         while let Some(s) = at {
             open[s] = true;
-            at = scene.streams[s].parent.map(|(p, _)| p);
+            at = scene.streams[s].parent.map(|p| p.stream);
         }
         open[0] = true;
         for s in 1..count {
-            let parent = scene.streams[s].parent.map_or(0, |(p, _)| p);
+            let parent = scene.streams[s].parent.map_or(0, |p| p.stream);
             open[s] |= open[parent] && lines[s] > 3 && area[s].y1 - area[s].y0 > 0.25 * self.height();
             if open[parent] && !open[s] {
                 let visible = seen_from(&self.inverse, &scene.streams[s].area.corners());

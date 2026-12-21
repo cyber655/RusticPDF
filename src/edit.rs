@@ -2,13 +2,13 @@
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
 use crate::document::{PageBox, Pdf, Resolve, num_of};
-use crate::flow::{BREAK, Flow, Joint, Segment, Word, WordAt, spread, usual_text, visible_units, word_of};
+use crate::flow::{BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, spread, usual_text, visible_units, word_of};
 use crate::font::{Code, Font, Style};
-use crate::geom::{Affine, Quad, quad_of};
+use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
-use crate::scene::{BREAK_MARK, Bounds, Item, Line, Place, Run, Scene, Selection, StreamCtx, Unit};
+use crate::scene::{BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
@@ -41,7 +41,7 @@ pub struct Typed {
     pub notes: Notes,
     /// Like [`Retyped::carets`], but with the height above the baseline of the
     /// first line. They go on below the end of the page, see `cuts`.
-    pub carets: Vec<(f64, f64)>,
+    pub carets: Vec<Point>,
     /// Pages that the end of the text is on, from top to bottom.
     pub cuts: Vec<Cut>,
     /// Pages that had to be added.
@@ -65,10 +65,10 @@ pub fn transform(pdf: &mut Pdf, scene: &Scene, sel: &Selection, m: &Affine) -> R
             let ctx = &scene.streams[pic.stream];
             let state = State::at(ctx, pic.op, &scene.page_box);
             let bytes = moved_ops(ctx, &state, &(pic.op..pic.op + 1), m)?;
-            write_stream(pdf, scene, pic.stream, vec![(pic.op, bytes)], vec![])
+            write_stream(pdf, scene, pic.stream, vec![Replacement { op: pic.op, bytes }], vec![])
         }
         Selection::Drawing(all) => reshape(pdf, scene, all, m, &Look::default()),
-        _ => restyle(pdf, scene, &scene.parts(sel), false, |p| p.transform = Some(*m)),
+        _ => restyle(pdf, scene, &scene.parts(sel), Clips::Leave, |p| p.transform = Some(*m)),
     }
 }
 
@@ -108,7 +108,7 @@ pub fn reshape(pdf: &mut Pdf, scene: &Scene, drawings: &[usize], m: &Affine, loo
             state.leave(&mut out, level);
             out.extend_from_slice(b"q\n");
             put_matrix(&mut out, &area.in_space(&outside).context(NO_SHAPE)?, "cm");
-            state.replay(&mut out, ctx, level.., true);
+            state.replay(&mut out, ctx, level.., Replay::Everything);
             put_matrix(&mut out, &area.invert().and_then(|m| m.in_space(&ctm)).context(NO_SHAPE)?, "cm");
             out.extend(style);
             out.extend(path);
@@ -122,8 +122,8 @@ pub fn reshape(pdf: &mut Pdf, scene: &Scene, drawings: &[usize], m: &Affine, loo
             out.extend(path);
             out.extend_from_slice(b"Q\n");
         }
-        ops.push((d.ops.start, out));
-        ops.extend((d.ops.start + 1..d.ops.end).map(|o| (o, vec![])));
+        ops.push(Replacement { op: d.ops.start, bytes: out });
+        ops.extend((d.ops.start + 1..d.ops.end).map(Replacement::removed));
     }
     write_stream(pdf, scene, stream, ops, vec![])
 }
@@ -131,7 +131,7 @@ pub fn reshape(pdf: &mut Pdf, scene: &Scene, drawings: &[usize], m: &Affine, loo
 const NO_SHAPE: &str = "This shape cannot be changed";
 
 /// The same path with all its points moved in page space.
-fn moved_path(ops: &[Op], ctm: &Affine, to: impl Fn((f64, f64)) -> (f64, f64)) -> Option<Vec<u8>> {
+fn moved_path(ops: &[Op], ctm: &Affine, to: impl Fn(Point) -> Point) -> Option<Vec<u8>> {
     let inverse = ctm.invert()?;
     let moved = |p| inverse.apply(to(ctm.apply(p)));
     let mut out = vec![];
@@ -163,20 +163,20 @@ fn moved_path(ops: &[Op], ctm: &Affine, to: impl Fn((f64, f64)) -> (f64, f64)) -
 }
 
 /// Only for text; shapes have more than one color, see [`reshape`].
-pub fn set_color(pdf: &mut Pdf, scene: &Scene, sel: &Selection, c: [f32; 3]) -> Result<()> {
-    restyle(pdf, scene, &scene.parts(sel), true, |p| p.color = Some(c))
+pub fn set_color(pdf: &mut Pdf, scene: &Scene, sel: &Selection, c: Rgb) -> Result<()> {
+    restyle(pdf, scene, &scene.parts(sel), Clips::Keep, |p| p.color = Some(c))
 }
 
 pub fn delete(pdf: &mut Pdf, scene: &Scene, sel: &Selection) -> Result<()> {
     match sel {
         Selection::Picture(i) => {
             let pic = &scene.pictures[*i];
-            write_stream(pdf, scene, pic.stream, vec![(pic.op, vec![])], vec![])
+            write_stream(pdf, scene, pic.stream, vec![Replacement::removed(pic.op)], vec![])
         }
         Selection::Drawing(all) => {
             let Some(stream) = all.first().map(|i| scene.drawings[*i].stream) else { return Ok(()) };
             let own = all.iter().map(|i| &scene.drawings[*i]).filter(|d| d.stream == stream);
-            let ops = own.flat_map(|d| d.ops.clone()).map(|op| (op, vec![])).collect();
+            let ops = own.flat_map(|d| d.ops.clone()).map(Replacement::removed).collect();
             write_stream(pdf, scene, stream, ops, vec![])
         }
         Selection::Paragraph(lines) => {
@@ -278,9 +278,9 @@ pub struct Format {
     pub transform: Affine,
     /// Factor for the gaps between the lines.
     pub spacing: f64,
-    pub color: Option<[f32; 3]>,
+    pub color: Option<Rgb>,
     /// Characters of the text with a color of their own. Later ones win.
-    pub marked: Vec<(Range<usize>, [f32; 3])>,
+    pub marked: Vec<(Range<usize>, Rgb)>,
 }
 
 impl Default for Format {
@@ -290,11 +290,11 @@ impl Default for Format {
 }
 
 impl Format {
-    pub fn color_at(&self, i: usize) -> Option<[f32; 3]> {
+    pub fn color_at(&self, i: usize) -> Option<Rgb> {
         self.marked.iter().rev().find(|(r, _)| r.contains(&i)).map(|(_, c)| *c).or(self.color)
     }
 
-    pub fn set_color(&mut self, part: Range<usize>, color: [f32; 3]) {
+    pub fn set_color(&mut self, part: Range<usize>, color: Rgb) {
         self.marked.retain(|(r, _)| r.start < part.start || r.end > part.end);
         self.marked.push((part, color));
     }
@@ -332,230 +332,326 @@ pub fn retype(
     room: Option<&Room>,
 ) -> Result<Typed> {
     let before = flow.segments(scene);
-    let differs = |i: usize| segments[i] != before[i];
-    let first_word = |s: &Segment| s.text.split_whitespace().next().map(str::to_string);
-    // A shorter word at the start of a line may now fit into the one above.
-    let count = segments.len();
-    let changed: Vec<bool> = (0..count)
-        .map(|i| {
-            let below = i + 1 < count && flow.whole && first_word(&segments[i + 1]) != first_word(&before[i + 1]);
-            differs(i) || below
-        })
-        .collect();
+    let mut notes = Notes::default();
+    let (mut text, runs) = FlowText::read(pdf, scene, flow, segments, &before, &mut notes)?;
+    text.arrange(&lines_to_fill(flow, segments, &before), format.spacing);
+    let plan = room.map(|r| text.make_room(r)).unwrap_or_default();
+    notes.leaves_box = plan.leaves_box;
+    let has_changed = (0..text.edited).any(|i| segments[i] != before[i]);
+    let out = text.page_edit(runs, &plan, format, has_changed);
 
-    let frame = scene.lines[flow.lines[0]].frame;
-    let inverse = frame.invert().context("This text cannot be edited")?;
-    let origin = |i: usize| {
-        let place = |i: usize| inverse.apply((scene.lines[flow.lines[i]].frame.e, scene.lines[flow.lines[i]].frame.f));
-        // A bullet may be a little higher or lower than its text.
-        if flow.is_mark(i) { (place(i).0, place(i + 1).1) } else { place(i) }
-    };
-    // The other lines are not edited, only pushed down.
-    let edited = if flow.whole { count } else { 1 };
-    let mut result = Typed::default();
-    let (mut planned, mut carets, mut words, mut hyphens) = (vec![], vec![], vec![], vec![]);
-    let mut words_at = vec![];
-    // Earlier typed breaks since the last word, and for every one of them the
-    // word behind it. Empty lines get an empty word.
-    let (mut pending, mut behind) = (0, vec![]);
-    // Per line: number of such breaks in front, and whether it directly follows
-    // one. And its first word that is not only there for an empty line.
-    let (mut breaks_before, mut first_words) = (vec![], vec![]);
-    for (i, segment) in segments.iter().enumerate() {
-        let line = &scene.lines[flow.lines[i]];
-        // Invisible spaces at the end stay in the file as long as the line
-        // still ends there. Behind a typed space or line break they would show.
-        let is_end = (segment.space, segment.breaks) == (before[i].space, before[i].breaks) && !segment.text.is_empty();
-        let keeps_end = is_end && !segment.text.ends_with(char::is_whitespace);
-        let edited = if keeps_end { visible_units(line) } else { 0..line.units.len() };
-        let bullet = flow.bullet_of(i).and_then(|(line, word)| Bullet::new(scene, line, word));
-        let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, bullet.as_ref())?;
-        let x: Vec<f64> = line.carets.iter().map(|x| x + origin(i).0).collect();
-        let begins = pending > 0 && !flow.starts_block(i);
-        let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
-        let mut own = if i > 0 && !differs(i) { flow.words(scene, i) } else { typed };
-        breaks_before.push((behind.len() + pending, pending > 0));
-        first_words.push(0);
-        if pending > 0 && !own.is_empty() {
-            let empty = pending - !own[0].joint.is_break() as usize;
-            first_words[i] = empty;
-            let is_item = !flow.starts_block(i) && own[0].joint == Joint::Item;
-            own[0].joint = Joint::Break;
-            own.splice(0..0, vec![Word { x1: own[0].x0, ..own[0] }; empty]);
-            own[empty].joint = if is_item { Joint::Item } else { Joint::Break };
-            at.iter_mut().flatten().for_each(|w| *w += empty);
-            behind.extend((0..pending).map(|w| (i, w)));
-        } else if let Some(w) = own.first_mut().filter(|w| !w.joint.is_break()) {
-            // Right behind a new bullet, the place of the text is already known.
-            let above: Option<&Word> = words.last().and_then(|w: &Vec<Word>| w.last());
-            let is_placed = above.is_some_and(|w| w.joint == Joint::Space && w.x1 <= w.x0);
-            w.joint = if is_placed { Joint::Glued } else { flow.joint(segments, i, &hyphens) };
-        }
-        pending = if own.is_empty() { pending } else { 0 } + segment.breaks;
-        hyphens.push(if x.len() > 1 { x[x.len() - 1] - x[x.len() - 2] } else { 0.0 });
-        result.notes.substitute = line.notes.substitute.or(result.notes.substitute);
-        result.notes.missing.extend(line.notes.missing);
-        planned.push(runs);
-        words.push(own);
-        words_at.push(at);
-        carets.push(x);
-    }
-    if let (Some(last), Some(x)) = (words.last_mut(), carets.last()) {
-        behind.extend((0..pending).map(|w| (count - 1, last.len() + w)));
-        last.extend(vec![Word { x0: x[0], x1: x[0], joint: Joint::Break }; pending]);
-    }
-    let has_changed = (0..edited).any(differs);
-    let marks = breaks_in_front(&words, scene.breaks(flow.lines[0]));
-    let (mut moves, hidden) = flow.arrange(&words, &changed);
-    let mut lowest = 0.0;
-    for (nth, moves) in moves.iter_mut().enumerate() {
-        for m in moves {
-            if nth < edited {
-                lowest = (origin(nth).1 + m.1).min(lowest);
-                m.1 += (origin(nth).1 + m.1) * (format.spacing - 1.0);
-            } else {
-                m.1 += lowest * (format.spacing - 1.0);
-            }
-        }
-    }
-
-    let mut baselines = vec![];
-    let (mut left, mut right) = (f64::MAX, f64::MIN);
-    for (nth, (words, moves)) in words.iter().zip(&moves).enumerate() {
-        for (w, (dx, dy)) in words.iter().zip(moves) {
-            baselines.push(origin(nth).1 + dy);
-            (left, right) = (left.min(w.x0 + dx), right.max(w.x1 + dx));
-        }
-    }
-    let plan = room.map(|r| r.plan(&baselines, (left, right))).unwrap_or_default();
-    result.notes.leaves_box = plan.leaves_box;
-
-    // Whether the next line goes on right behind the last word of a line.
-    let is_continued = |nth: usize| {
-        if flow.is_mark(nth) {
-            return false;
-        }
-        let height = |nth: usize, m: Option<&(f64, f64)>| m.map(|m| origin(nth).1 + m.1);
-        let below = moves.get(nth + 1).and_then(|m| height(nth + 1, m.first()));
-        height(nth, moves[nth].last()).zip(below).is_some_and(|(a, b)| (a - b).abs() < 1e-3)
-    };
-
-    let mut out = PageEdit::default();
-    // Place of the first character of a line in the text.
-    let mut first = 0;
-    for (nth, runs) in planned.into_iter().enumerate() {
-        let line = &scene.lines[flow.lines[nth]];
-        let is_edited = nth < edited;
-        let index_at = |x: f64| carets[nth].partition_point(|c| *c < x + 0.01).saturating_sub(1);
-        let color_at = |x: f64| format.color_at(first + index_at(x)).filter(|_| is_edited);
-        let text: Vec<char> = segments[nth].text.chars().collect();
-        let is_letter = |x: f64| text.get(index_at(x)).is_some_and(|c| !c.is_whitespace());
-        // From here on, the last word of the line has no hyphen any more.
-        let end = hidden.iter().find(|(s, _)| *s == nth).map_or(f64::MAX, |(s, w)| words[*s][*w].x1 - hyphens[nth]);
-        // Of several invisible spaces at the end, one is enough between words.
-        let last = carets[nth].last().filter(|_| is_continued(nth));
-        let end = last.map_or(end, |x| end.min(x + 0.5 * flow.space()));
-        // Nor are spaces needed in front of text that now goes on behind the line
-        // above.
-        let goes_on = nth > 0 && !flow.is_mark(nth) && is_continued(nth - 1);
-        let begin = words[nth].get(first_words[nth]).filter(|_| goes_on).map_or(f64::MIN, |w| w.x0);
-        let mut word_before = None;
-        for (ri, planned) in runs.into_iter().enumerate() {
-            let run = &scene.runs[planned.run];
-            let m = run.matrix_at(0.0);
-            let scale = m.a.hypot(m.b);
-            let start = origin(nth).0 + line.run_x[ri] + planned.moved;
-            let mut parts: Vec<Part> = vec![];
-            let (mut x, mut last, mut shorter) = (0.0, None, false);
-            for p in planned.items {
-                let at = start + x * scale;
-                let width = p.advance(run, &scene.fonts);
-                if at > end - 1e-3 || at + width * scale < begin + 1e-3 {
-                    shorter = true;
-                    x += width;
-                    continue;
-                }
-                let word = word_of(&words[nth], at).max(first_words[nth]);
-                let step = moves[nth].get(word).copied().unwrap_or_default();
-                let own = if let Piece::Foreign { color, .. } = p { color } else { None };
-                let color = color_at(at).or(own);
-                let is_new = matches!(p, Piece::Foreign { .. } | Piece::Original(Item::Glyph(_)))
-                    && is_letter(at)
-                    && word_before.replace(word) != Some(word);
-                let breaks = marks[nth].get(word).copied().filter(|_| is_new).unwrap_or(0);
-                if last.replace((step, color)) == Some((step, color)) && breaks == 0 {
-                    parts.last_mut().unwrap().items.push(p);
-                } else {
-                    let (sheet, lift) = plan.sheet_of(origin(nth).1 + step.1);
-                    let by = |along, up| {
-                        let (dx, dy) = frame.apply_vec((along, up));
-                        Affine::translate(dx, dy)
-                    };
-                    let (along, up) = (planned.moved + step.0, step.1 + lift);
-                    let moved = sheet > 0 || along.abs() > 1e-6 || up.abs() > 1e-6;
-                    let transform = if is_edited && format.transform != Affine::IDENTITY {
-                        Some(by(along, step.1).then(&format.transform).then(&by(0.0, lift)))
-                    } else {
-                        moved.then(|| by(along, up))
-                    };
-                    parts.push(Part { items: vec![p], x, transform, color, sheet, breaks: Some(breaks) });
-                }
-                x += width;
-            }
-            // A run that lost all its text still has to be written.
-            let changes = |p: &Part| p.transform.is_some() || p.color.is_some();
-            // Once something changes, nobody could tell any more where a line
-            // ended early.
-            let is_marked = is_edited && has_changed && parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
-            if planned.touched || shorter || is_marked || parts.iter().any(changes) {
-                out.runs.push((planned.run, parts));
-            }
-        }
-        first += segments[nth].chars();
-    }
+    let mut result = Typed { notes, carets: text.carets(), ..Typed::default() };
     if plan == Plan::default() {
         out.write(pdf, scene)?;
     } else {
         let next = room.and_then(|r| r.next.as_deref());
-        let sheets = write_plan(pdf, scene, out, &plan, next, &frame, None)?;
+        let sheets = write_plan(pdf, scene, out, &plan, next, &text.frame, None)?;
         result.new_pages = sheets.new;
         let cut = |(page, s): (&ObjectId, &Sheet)| Cut { page: *page, height: plan.highest_baseline(s), lift: s.lift };
         result.cuts = sheets.pages.iter().zip(&plan.sheets).map(cut).collect();
     }
-
-    // Where the text of the lines so far ends.
-    let mut end: Option<(f64, f64)> = None;
-    let start_of = |(s, w): WordAt| (words[s][w].x0 + moves[s][w].0, origin(s).1 + moves[s][w].1);
-    for (nth, segment) in segments.iter().enumerate().take(edited) {
-        let (breaks, follows_break) = breaks_before[nth];
-        let start = behind.get(breaks.wrapping_sub(1)).filter(|_| follows_break).copied();
-        let begins_with_break = words[nth].first().is_some_and(|w| w.joint.is_break());
-        let place = |(x, word): (&f64, &Option<usize>)| {
-            if let (None, Some(start)) = (word, start) {
-                return (start_of(start).0 + x - carets[nth][0], start_of(start).1);
-            }
-            // Spaces in front of the first word go with it.
-            let word = word.or((!begins_with_break).then_some(0));
-            match (word.and_then(|w| moves[nth].get(w)), end) {
-                (Some((dx, dy)), _) => (x + dx, origin(nth).1 + dy),
-                (None, Some((end, y))) => (end + x - carets[nth][0], y),
-                (None, None) => (*x, origin(nth).1),
-            }
-        };
-        let mut places: Vec<(f64, f64)> = carets[nth].iter().zip(&words_at[nth]).map(place).collect();
-        end = places.last().map(|(x, y)| (x + if segment.space { flow.space() } else { 0.0 }, *y));
-        // The end of a line is the start of the next one, unless a space that
-        // is not in the PDF is between them.
-        if nth + 1 < edited && !segment.space && segment.breaks == 0 {
-            places.pop();
-        }
-        // The empty lines below.
-        if nth + 1 < edited {
-            places.extend((1..segment.breaks).filter_map(|k| behind.get(breaks + k - 1)).map(|w| start_of(*w)));
-        }
-        result.carets.extend(places);
-    }
     Ok(result)
+}
+
+/// Which lines have to be broken again because of a change.
+fn lines_to_fill(flow: &Flow, segments: &[Segment], before: &[Segment]) -> Vec<bool> {
+    let first_word = |s: &Segment| s.text.split_whitespace().next().map(str::to_string);
+    let count = segments.len();
+    (0..count)
+        .map(|i| {
+            // A shorter word at the start of a line may now fit into the one above.
+            let below = i + 1 < count && flow.whole && first_word(&segments[i + 1]) != first_word(&before[i + 1]);
+            segments[i] != before[i] || below
+        })
+        .collect()
+}
+
+/// The text of a flow while its words are put into lines again. Positions are
+/// in the coordinates of the first line.
+struct FlowText<'a> {
+    scene: &'a Scene,
+    flow: &'a Flow,
+    segments: &'a [Segment],
+    /// So many lines are edited. The others are only pushed down.
+    edited: usize,
+    frame: Affine,
+    inverse: Affine,
+    lines: Vec<LineText>,
+    words: Vec<Vec<Word>>,
+    /// Of the hyphen at the end of every line, or whatever else is there.
+    hyphens: Vec<f64>,
+    /// For every line break typed earlier, the word behind it. Empty lines have
+    /// an empty word.
+    behind_breaks: Vec<WordAt>,
+    moves: Vec<Vec<Shift>>,
+    /// Words that lose their hyphen.
+    hidden: Vec<WordAt>,
+}
+
+struct LineText {
+    /// In front of every character and behind the last one.
+    carets: Vec<f64>,
+    /// Which word each of these belongs to.
+    words_at: Vec<Option<usize>>,
+    /// Line breaks typed earlier that are in front of it.
+    breaks_before: usize,
+    /// One of them is directly in front.
+    follows_break: bool,
+    /// The first word that is not only there for an empty line.
+    first_word: usize,
+}
+
+impl<'a> FlowText<'a> {
+    /// Also returns what becomes of the runs of every line.
+    fn read(
+        pdf: &mut Pdf,
+        scene: &'a Scene,
+        flow: &'a Flow,
+        segments: &'a [Segment],
+        before: &[Segment],
+        notes: &mut Notes,
+    ) -> Result<(Self, Vec<Vec<Planned>>)> {
+        let frame = scene.lines[flow.lines[0]].frame;
+        let mut all = FlowText {
+            scene,
+            flow,
+            segments,
+            edited: if flow.whole { segments.len() } else { 1 },
+            frame,
+            inverse: frame.invert().context("This text cannot be edited")?,
+            lines: vec![],
+            words: vec![],
+            hyphens: vec![],
+            behind_breaks: vec![],
+            moves: vec![],
+            hidden: vec![],
+        };
+        let mut planned = vec![];
+        // Typed breaks since the last word.
+        let mut pending = 0;
+        for (i, segment) in segments.iter().enumerate() {
+            let line = &scene.lines[flow.lines[i]];
+            // Invisible spaces at the end stay in the file as long as the line
+            // still ends there. Behind a typed space or line break they would show.
+            let is_end = (segment.space, segment.breaks) == (before[i].space, before[i].breaks) && !segment.text.is_empty();
+            let keeps_end = is_end && !segment.text.ends_with(char::is_whitespace);
+            let edited = if keeps_end { visible_units(line) } else { 0..line.units.len() };
+            let bullet = flow.bullet_of(i).and_then(|(line, word)| Bullet::new(scene, line, word));
+            let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, bullet.as_ref())?;
+            let x: Vec<f64> = line.carets.iter().map(|x| x + all.origin(i).0).collect();
+            let begins = pending > 0 && !flow.starts_block(i);
+            let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
+            let mut own = if i > 0 && *segment == before[i] { flow.words(scene, i) } else { typed };
+            let (breaks_before, follows_break) = (all.behind_breaks.len() + pending, pending > 0);
+            let mut first_word = 0;
+            if pending > 0 && !own.is_empty() {
+                let empty = pending - !own[0].joint.is_break() as usize;
+                first_word = empty;
+                let is_item = !flow.starts_block(i) && own[0].joint == Joint::Item;
+                own[0].joint = Joint::Break;
+                own.splice(0..0, vec![Word { x1: own[0].x0, ..own[0] }; empty]);
+                own[empty].joint = if is_item { Joint::Item } else { Joint::Break };
+                at.iter_mut().flatten().for_each(|w| *w += empty);
+                all.behind_breaks.extend((0..pending).map(|w| (i, w)));
+            } else if let Some(w) = own.first_mut().filter(|w| !w.joint.is_break()) {
+                // Right behind a new bullet, the place of the text is already known.
+                let above: Option<&Word> = all.words.last().and_then(|w| w.last());
+                let is_placed = above.is_some_and(|w| w.joint == Joint::Space && w.x1 <= w.x0);
+                w.joint = if is_placed { Joint::Glued } else { flow.joint(segments, i, &all.hyphens) };
+            }
+            pending = if own.is_empty() { pending } else { 0 } + segment.breaks;
+            all.hyphens.push(if x.len() > 1 { x[x.len() - 1] - x[x.len() - 2] } else { 0.0 });
+            notes.substitute = line.notes.substitute.or(notes.substitute.take());
+            notes.missing.extend(line.notes.missing);
+            planned.push(runs);
+            all.words.push(own);
+            all.lines.push(LineText { carets: x, words_at: at, breaks_before, follows_break, first_word });
+        }
+        if let (Some(last), Some(line)) = (all.words.last_mut(), all.lines.last()) {
+            let x = line.carets[0];
+            all.behind_breaks.extend((0..pending).map(|w| (segments.len() - 1, last.len() + w)));
+            last.extend(vec![Word { x0: x, x1: x, joint: Joint::Break }; pending]);
+        }
+        Ok((all, planned))
+    }
+
+    /// Where a line of the PDF starts.
+    fn origin(&self, nth: usize) -> Point {
+        let place = |nth: usize| {
+            let frame = &self.scene.lines[self.flow.lines[nth]].frame;
+            self.inverse.apply((frame.e, frame.f))
+        };
+        // A bullet may be a little higher or lower than its text.
+        if self.flow.is_mark(nth) { (place(nth).0, place(nth + 1).1) } else { place(nth) }
+    }
+
+    /// Break the lines, and make the gaps between them larger by a factor.
+    fn arrange(&mut self, changed: &[bool], spacing: f64) {
+        (self.moves, self.hidden) = self.flow.arrange(&self.words, changed);
+        let mut lowest = 0.0;
+        for nth in 0..self.moves.len() {
+            let y = self.origin(nth).1;
+            for m in &mut self.moves[nth] {
+                if nth < self.edited {
+                    lowest = (y + m.1).min(lowest);
+                    m.1 += (y + m.1) * (spacing - 1.0);
+                } else {
+                    m.1 += lowest * (spacing - 1.0);
+                }
+            }
+        }
+    }
+
+    /// What has to move so that the arranged text has space.
+    fn make_room(&self, room: &Room) -> Plan {
+        let mut baselines = vec![];
+        let (mut left, mut right) = (f64::MAX, f64::MIN);
+        for (nth, (words, moves)) in self.words.iter().zip(&self.moves).enumerate() {
+            for (w, (dx, dy)) in words.iter().zip(moves) {
+                baselines.push(self.origin(nth).1 + dy);
+                (left, right) = (left.min(w.x0 + dx), right.max(w.x1 + dx));
+            }
+        }
+        room.plan(&baselines, (left, right))
+    }
+
+    /// Whether the next line goes on right behind the last word of a line.
+    fn is_continued(&self, nth: usize) -> bool {
+        if self.flow.is_mark(nth) {
+            return false;
+        }
+        let height = |nth: usize, m: Option<&Shift>| m.map(|m| self.origin(nth).1 + m.1);
+        let below = self.moves.get(nth + 1).and_then(|m| height(nth + 1, m.first()));
+        height(nth, self.moves[nth].last()).zip(below).is_some_and(|(a, b)| (a - b).abs() < 1e-3)
+    }
+
+    /// The part of a line that is still written, along the baseline.
+    fn written_part(&self, nth: usize) -> Range<f64> {
+        // From here on, the last word of the line has no hyphen any more.
+        let hidden = self.hidden.iter().find(|(s, _)| *s == nth);
+        let end = hidden.map_or(f64::MAX, |(s, w)| self.words[*s][*w].x1 - self.hyphens[nth]);
+        // Of several invisible spaces at the end, one is enough between words.
+        let last = self.lines[nth].carets.last().filter(|_| self.is_continued(nth));
+        let end = last.map_or(end, |x| end.min(x + 0.5 * self.flow.space()));
+        // Nor are spaces needed in front of text that now goes on behind the line
+        // above.
+        let goes_on = nth > 0 && !self.flow.is_mark(nth) && self.is_continued(nth - 1);
+        let first = self.words[nth].get(self.lines[nth].first_word).filter(|_| goes_on);
+        first.map_or(f64::MIN, |w| w.x0)..end
+    }
+
+    /// `has_changed` says that the text is another one, not just its look.
+    fn page_edit(&self, runs: Vec<Vec<Planned>>, plan: &Plan, format: &Format, has_changed: bool) -> PageEdit {
+        let scene = self.scene;
+        let marks = breaks_in_front(&self.words, scene.breaks(self.flow.lines[0]));
+        let mut out = PageEdit::default();
+        // Place of the first character of a line in the text.
+        let mut first = 0;
+        for (nth, runs) in runs.into_iter().enumerate() {
+            let line = &scene.lines[self.flow.lines[nth]];
+            let is_edited = nth < self.edited;
+            let index_at = |x: f64| self.lines[nth].carets.partition_point(|c| *c < x + 0.01).saturating_sub(1);
+            let color_at = |x: f64| format.color_at(first + index_at(x)).filter(|_| is_edited);
+            let text: Vec<char> = self.segments[nth].text.chars().collect();
+            let is_letter = |x: f64| text.get(index_at(x)).is_some_and(|c| !c.is_whitespace());
+            let written = self.written_part(nth);
+            let (words, moves, first_word) = (&self.words[nth], &self.moves[nth], self.lines[nth].first_word);
+            let (left, y) = self.origin(nth);
+            let mut word_before = None;
+            for (ri, planned) in runs.into_iter().enumerate() {
+                let run = &scene.runs[planned.run];
+                let m = run.matrix_at(0.0);
+                let scale = m.a.hypot(m.b);
+                let start = left + line.run_x[ri] + planned.moved;
+                let mut parts: Vec<Part> = vec![];
+                let (mut x, mut last, mut shorter) = (0.0, None, false);
+                for p in planned.items {
+                    let at = start + x * scale;
+                    let width = p.advance(run, &scene.fonts);
+                    if at > written.end - 1e-3 || at + width * scale < written.start + 1e-3 {
+                        shorter = true;
+                        x += width;
+                        continue;
+                    }
+                    let word = word_of(words, at).max(first_word);
+                    let step = moves.get(word).copied().unwrap_or_default();
+                    let own = if let Piece::Foreign { color, .. } = p { color } else { None };
+                    let color = color_at(at).or(own);
+                    let is_new = matches!(p, Piece::Foreign { .. } | Piece::Original(Item::Glyph(_)))
+                        && is_letter(at)
+                        && word_before.replace(word) != Some(word);
+                    let breaks = marks[nth].get(word).copied().filter(|_| is_new).unwrap_or(0);
+                    if last.replace((step, color)) == Some((step, color)) && breaks == 0 {
+                        parts.last_mut().unwrap().items.push(p);
+                    } else {
+                        let (sheet, lift) = plan.sheet_of(y + step.1);
+                        let by = |along, up| {
+                            let (dx, dy) = self.frame.apply_vec((along, up));
+                            Affine::translate(dx, dy)
+                        };
+                        let (along, up) = (planned.moved + step.0, step.1 + lift);
+                        let moved = sheet > 0 || along.abs() > 1e-6 || up.abs() > 1e-6;
+                        let transform = if is_edited && format.transform != Affine::IDENTITY {
+                            Some(by(along, step.1).then(&format.transform).then(&by(0.0, lift)))
+                        } else {
+                            moved.then(|| by(along, up))
+                        };
+                        parts.push(Part { items: vec![p], x, transform, color, sheet, breaks: Some(breaks) });
+                    }
+                    x += width;
+                }
+                // A run that lost all its text still has to be written.
+                let changes = |p: &Part| p.transform.is_some() || p.color.is_some();
+                // Once something changes, nobody could tell any more where a line
+                // ended early.
+                let is_marked = is_edited && has_changed && parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
+                if planned.touched || shorter || is_marked || parts.iter().any(changes) {
+                    out.runs.push((planned.run, parts));
+                }
+            }
+            first += self.segments[nth].chars();
+        }
+        out
+    }
+
+    /// Where the cursor goes, and how far above the first baseline that is.
+    fn carets(&self) -> Vec<Point> {
+        let mut out = vec![];
+        // Where the text of the lines so far ends.
+        let mut end: Option<Point> = None;
+        let start_of = |(s, w): WordAt| (self.words[s][w].x0 + self.moves[s][w].0, self.origin(s).1 + self.moves[s][w].1);
+        for (nth, segment) in self.segments.iter().enumerate().take(self.edited) {
+            let (line, moves, y) = (&self.lines[nth], &self.moves[nth], self.origin(nth).1);
+            let breaks = line.breaks_before;
+            let start = self.behind_breaks.get(breaks.wrapping_sub(1)).filter(|_| line.follows_break).copied();
+            let begins_with_break = self.words[nth].first().is_some_and(|w| w.joint.is_break());
+            let place = |(x, word): (&f64, &Option<usize>)| {
+                if let (None, Some(start)) = (word, start) {
+                    return (start_of(start).0 + x - line.carets[0], start_of(start).1);
+                }
+                // Spaces in front of the first word go with it.
+                let word = word.or((!begins_with_break).then_some(0));
+                match (word.and_then(|w| moves.get(w)), end) {
+                    (Some((dx, dy)), _) => (x + dx, y + dy),
+                    (None, Some((end, y))) => (end + x - line.carets[0], y),
+                    (None, None) => (*x, y),
+                }
+            };
+            let mut places: Vec<Point> = line.carets.iter().zip(&line.words_at).map(place).collect();
+            end = places.last().map(|(x, y)| (x + if segment.space { self.flow.space() } else { 0.0 }, *y));
+            // The end of a line is the start of the next one, unless a space that
+            // is not in the PDF is between them.
+            if nth + 1 < self.edited && !segment.space && segment.breaks == 0 {
+                places.pop();
+            }
+            // The empty lines below.
+            if nth + 1 < self.edited {
+                places.extend((1..segment.breaks).filter_map(|k| self.behind_breaks.get(breaks + k - 1)).map(|w| start_of(*w)));
+            }
+            out.extend(places);
+        }
+        out
+    }
 }
 
 /// For every word the number of typed line breaks in front of it. What is above
@@ -664,8 +760,7 @@ fn plan(
 ) -> Result<(Vec<Planned>, Retyped)> {
     struct Change {
         units: Range<usize>,
-        host: usize,
-        insert_at: usize,
+        place: InsertionPoint,
         pieces: Vec<Piece>,
     }
     let line = &scene.lines[line_index];
@@ -678,26 +773,26 @@ fn plan(
     let mut delta = 0.0;
     let mut at = range.start;
     for mut hunk in diff(line, range, new) {
-        let (mut host, mut insert_at, mut start) = insertion_point(scene, line, &hunk.units);
-        let run = &scene.runs[line.runs[host]];
+        let mut place = insertion_point(scene, line, &hunk.units);
+        let run = &scene.runs[line.runs[place.run]];
         let font = &scene.fonts[run.font];
         if hunk.needs_stand_in(pdf, font, bullet) {
             // One word, one font: letters of two different fonts look broken.
             hunk.grow_to_word(line, range, |u| matches!(u, Place::InRun { run, .. }
-                if scene.runs[line.runs[run]].font == scene.runs[line.runs[host]].font));
-            (host, insert_at, start) = insertion_point(scene, line, &hunk.units);
+                if scene.runs[line.runs[run]].font == scene.runs[line.runs[place.run]].font));
+            place = insertion_point(scene, line, &hunk.units);
         }
-        let run = &scene.runs[line.runs[host]];
+        let run = &scene.runs[line.runs[place.run]];
         let (pieces, advances) = shape(pdf, &scene.fonts[run.font], run, &hunk.text, bullet, &mut result.notes)?;
 
         for u in &line.units[at..hunk.units.start] {
             push_carets(&mut result.carets, u, delta);
         }
         at = hunk.units.end;
-        let mut x = start + delta;
+        let mut x = place.x + delta;
         for a in advances {
             result.carets.push(x);
-            x += a * scale(host);
+            x += a * scale(place.run);
         }
         let mut removed = 0.0;
         for ri in 0..line.runs.len() {
@@ -707,8 +802,8 @@ fn plan(
             }
             removed += closed_gap(line, ri, &hunk.units);
         }
-        delta = x - start - removed;
-        changes.push(Change { units: hunk.units, host, insert_at, pieces });
+        delta = x - place.x - removed;
+        changes.push(Change { units: hunk.units, place, pieces });
     }
     for u in &line.units[at..range.end] {
         push_carets(&mut result.carets, u, delta);
@@ -732,8 +827,8 @@ fn plan(
         for c in &changes {
             shift -= closed_gap(line, ri, &c.units);
             let removed = items_in(line, ri, &c.units);
-            if ri == c.host {
-                splices.push((removed.unwrap_or(c.insert_at..c.insert_at), &c.pieces));
+            if ri == c.place.run {
+                splices.push((removed.unwrap_or(c.place.item..c.place.item), &c.pieces));
             } else if let Some(r) = removed {
                 splices.push((r, &[]));
             }
@@ -888,7 +983,7 @@ enum Piece {
     Original(Item),
     /// Glyph from another font of the PDF or this computer. Its size is relative
     /// to that of the run.
-    Foreign { font: ObjectId, code: Code, width: f64, size: f64, color: Option<[f32; 3]> },
+    Foreign { font: ObjectId, code: Code, width: f64, size: f64, color: Option<Rgb> },
 }
 
 /// How the bullets of a list look, to write more of them.
@@ -959,7 +1054,7 @@ struct Part {
     /// Offset from the start of the run, in text space.
     x: f64,
     transform: Option<Affine>,
-    color: Option<[f32; 3]>,
+    color: Option<Rgb>,
     /// 0 for this page, otherwise one of those that follow.
     sheet: usize,
     /// Typed line breaks in front, if that has changed.
@@ -975,10 +1070,20 @@ struct Moved {
     sheet: usize,
 }
 
+/// What becomes of the clips around text that is written again.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Clips {
+    /// Text pushed out of a clip rectangle (say, a table cell) would become
+    /// invisible, so moved or changed text leaves the clip.
+    #[default]
+    Leave,
+    /// No glyph moves, so they can stay in force.
+    Keep,
+}
+
 #[derive(Default)]
 struct PageEdit {
-    /// No glyph moves, so existing clips can stay in force.
-    stays_in_place: bool,
+    clips: Clips,
     runs: Vec<(usize, Vec<Part>)>,
     others: Vec<Moved>,
 }
@@ -1007,10 +1112,19 @@ fn narrow(line: &Line, range: &Range<usize>, mut new: &str) -> (Range<usize>, St
     (a..b, new.to_string())
 }
 
-/// Which run takes new text, in front of which of its items, and where is
-/// that along the baseline? New text looks like the text it replaces, or like
-/// what precedes it.
-fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> (usize, usize, f64) {
+/// Where new text goes.
+struct InsertionPoint {
+    /// The run that takes it, as an index into the runs of the line.
+    run: usize,
+    /// In front of this one of its items.
+    item: usize,
+    /// Position along the baseline.
+    x: f64,
+}
+
+/// Which run takes new text, and where? New text looks like the text it
+/// replaces, or like what precedes it.
+fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> InsertionPoint {
     let glyph = |u: &Unit| match u.place {
         Place::InRun { run, item } => Some((run, item)),
         Place::Before { .. } => None,
@@ -1018,7 +1132,7 @@ fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> (usize, 
     let units = &line.units;
     let x = units.get(range.start).map_or(units[units.len() - 1].x1, |u| u.x0);
     if let Some((run, item)) = units[range.clone()].iter().find_map(glyph) {
-        return (run, item, x);
+        return InsertionPoint { run, item, x };
     }
     // At the start of a word, stay with that word: in justified text the
     // space in front of it can be wider than its space character.
@@ -1026,15 +1140,15 @@ fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> (usize, 
     if let Some(next) = units.get(range.end).filter(|u| after_space && !u.is_space())
         && let Some((run, item)) = glyph(next)
     {
-        return (run, item, x);
+        return InsertionPoint { run, item, x };
     }
     if let Some(i) = units[..range.start].iter().rposition(|u| glyph(u).is_some()) {
         let (run, item) = glyph(&units[i]).unwrap();
-        return (run, item + 1, units[range.start - 1].x1);
+        return InsertionPoint { run, item: item + 1, x: units[range.start - 1].x1 };
     }
     let (run, item) =
         units[range.end..].iter().find_map(glyph).unwrap_or((0, scene.runs[line.runs[0]].items.len()));
-    (run, item, x)
+    InsertionPoint { run, item, x }
 }
 
 /// Turn new text into glyphs of the run's font, or of a stand-in. Also returns
@@ -1139,10 +1253,10 @@ fn restyle(
     pdf: &mut Pdf,
     scene: &Scene,
     ranges: &[(usize, Range<usize>)],
-    stays_in_place: bool,
+    clips: Clips,
     style: impl Fn(&mut Part),
 ) -> Result<()> {
-    let mut out = PageEdit { stays_in_place, ..Default::default() };
+    let mut out = PageEdit { clips, ..Default::default() };
     let runs = ranges.iter().flat_map(|(line, units)| {
         let line = &scene.lines[*line];
         line.runs.iter().enumerate().map(move |(ri, run)| (line, units, ri, *run))
@@ -1196,8 +1310,29 @@ fn put_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b' ');
 }
 
-/// Resources that edited content needs: category, name, object.
-type NewResources = Vec<(&'static str, Vec<u8>, ObjectId)>;
+/// Something that edited content needs in its resources.
+struct NewResource {
+    category: Category,
+    name: Vec<u8>,
+    object: ObjectId,
+}
+
+/// The kinds of resources that edits add.
+#[derive(Clone, Copy, PartialEq)]
+enum Category {
+    Font,
+    XObject,
+}
+
+impl Category {
+    /// Its key in the resources.
+    fn key(self) -> &'static str {
+        match self {
+            Category::Font => "Font",
+            Category::XObject => "XObject",
+        }
+    }
+}
 
 fn put_pieces(out: &mut Vec<u8>, run: &Run, pieces: &[Piece], names: &HashMap<ObjectId, Vec<u8>>) {
     let font_of = |p: &Piece| if let Piece::Foreign { font, size, .. } = p { Some((*font, *size)) } else { None };
@@ -1245,12 +1380,23 @@ fn put_pieces(out: &mut Vec<u8>, run: &Run, pieces: &[Piece], names: &HashMap<Ob
     }
 }
 
+/// An operator and what takes its place.
+struct Replacement {
+    op: usize,
+    bytes: Vec<u8>,
+}
+
+impl Replacement {
+    fn removed(op: usize) -> Self {
+        Replacement { op, bytes: vec![] }
+    }
+}
+
 /// What changes in one stream.
 #[derive(Default)]
 struct StreamEdit {
-    /// Operators and what replaces them.
-    ops: Vec<(usize, Vec<u8>)>,
-    added: NewResources,
+    ops: Vec<Replacement>,
+    added: Vec<NewResource>,
     /// Where things were moved to, in page space.
     reach: Option<Bounds>,
 }
@@ -1279,7 +1425,7 @@ impl PageEdit {
             return Ok(());
         }
         let edits = self.streams(pdf, scene, 0)?;
-        let (data, resources) = assemble(pdf, scene, edits, false)?;
+        let (data, resources) = assemble(pdf, scene, edits, Content::Whole)?;
         write_page(pdf, scene, data, resources)
     }
 
@@ -1319,9 +1465,9 @@ impl PageEdit {
                         if let Piece::Foreign { font, .. } = p
                             && !names.contains_key(font)
                         {
-                            let name = free_name(pdf, &ctx.resources, "Font", "EdF", *font, names.len());
+                            let name = free_name(pdf, &ctx.resources, Category::Font, "EdF", *font, names.len());
                             names.insert(*font, name.clone());
-                            edit.added.push(("Font", name, *font));
+                            edit.added.push(NewResource { category: Category::Font, name, object: *font });
                         }
                     }
                     for p in parts.iter().filter(|p| !self.others.is_empty() || p.sheet > 0 || p.transform.is_some()) {
@@ -1330,16 +1476,13 @@ impl PageEdit {
                         let width = p.items.iter().map(|i| i.advance(run, &scene.fonts)).sum();
                         edit.reaches(&quad_of(&m, 0.0, font.descent * run.size, width, font.ascent * run.size));
                     }
-                    let bytes = if sheet == 0 {
-                        self.replaced_text(ctx, state, run, &parts, &names)?
-                    } else {
-                        copied_text(ctx, state, run, &parts, &names)?
-                    };
+                    let writer = TextWriter { ctx, state, run, parts, names: &names };
+                    let bytes = if sheet == 0 { writer.replaced(self.clips)? } else { writer.copied()? };
                     // The mark is written again with the text.
                     if sheet == 0 {
-                        edit.ops.extend(run.mark.map(|mark| (mark, vec![])));
+                        edit.ops.extend(run.mark.map(Replacement::removed));
                     }
-                    edit.ops.push((op, bytes));
+                    edit.ops.push(Replacement { op, bytes });
                 }
                 Job::Other(m) => {
                     let stays = m.sheet == sheet;
@@ -1351,40 +1494,46 @@ impl PageEdit {
                         0 => vec![],
                         _ => copied_ops(ctx, state, &m.ops, &m.transform)?,
                     };
-                    edit.ops.push((op, bytes));
+                    edit.ops.push(Replacement { op, bytes });
                     if sheet == 0 {
-                        edit.ops.extend((op + 1..m.ops.end).map(|o| (o, vec![])));
+                        edit.ops.extend((op + 1..m.ops.end).map(Replacement::removed));
                     }
                 }
             }
         }
         Ok(out)
     }
+}
 
-    fn replaced_text(
-        &self,
-        ctx: &StreamCtx,
-        state: &State,
-        run: &Run,
-        parts: &[&Part],
-        names: &HashMap<ObjectId, Vec<u8>>,
-    ) -> Result<Vec<u8>> {
+/// The text of a run that is written again.
+struct TextWriter<'a> {
+    ctx: &'a StreamCtx,
+    /// In front of the operator that shows the run.
+    state: &'a State,
+    run: &'a Run,
+    parts: Vec<&'a Part>,
+    /// Resource names of the fonts that were added.
+    names: &'a HashMap<ObjectId, Vec<u8>>,
+}
+
+impl TextWriter<'_> {
+    /// What takes the place of the operator.
+    fn replaced(&self, clips: Clips) -> Result<Vec<u8>> {
+        let TextWriter { ctx, state, run, .. } = *self;
         let mut out = vec![];
         // These operators also set the spacing for what follows.
         if ctx.ops[run.op].name == b"\"" {
             put_spacing(&mut out, run);
         }
-        // Text pushed out of a clip rectangle (say, a table cell) would
-        // become invisible, so moved or changed text leaves the clip.
-        let escape = if self.stays_in_place { None } else { state.outermost_clip() };
+        let escape = if clips == Clips::Keep { None } else { state.outermost_clip() };
         if let Some(level) = escape {
             out.extend_from_slice(b"ET\n");
             state.leave(&mut out, level);
             out.extend_from_slice(b"q\n");
-            state.replay(&mut out, ctx, level.., false);
+            state.replay(&mut out, ctx, level.., Replay::WithoutClips);
             out.extend_from_slice(b"BT\n");
         }
-        put_parts(&mut out, ctx, state, run, parts, names)?;
+        self.put_parts(&mut out)?;
         if let Some(level) = escape {
             out.extend_from_slice(b"ET\nQ\n");
             state.reenter(&mut out, ctx, level);
@@ -1401,60 +1550,48 @@ impl PageEdit {
         }
         Ok(out)
     }
+
+    /// Text that can be drawn anywhere: brings its graphics state along.
+    fn copied(&self) -> Result<Vec<u8>> {
+        let mut out = b"q\n".to_vec();
+        self.state.replay(&mut out, self.ctx, 0.., Replay::WithoutClips);
+        out.extend_from_slice(b"BT\n");
+        put_spacing(&mut out, self.run);
+        self.put_parts(&mut out)?;
+        out.extend_from_slice(b"ET\nQ\n");
+        Ok(out)
+    }
+
+    fn put_parts(&self, out: &mut Vec<u8>) -> Result<()> {
+        let run = self.run;
+        for (i, part) in self.parts.iter().enumerate() {
+            let inherited = if i == 0 { run.breaks } else { 0 };
+            let breaks = part.breaks.unwrap_or(inherited);
+            let start = Affine::translate(run.x_before + part.x, 0.0).then(&run.line_matrix);
+            let tm = match &part.transform {
+                Some(m) => start.then(&m.in_space(&run.ctm).context("This text cannot be moved")?),
+                None => start,
+            };
+            put_matrix(out, &tm, "Tm");
+            if let Some(c) = part.color {
+                put(out, &c.map(|v| v as f64), "rg");
+            }
+            if breaks > 0 && part.items.iter().any(|p| !matches!(p, Piece::Original(Item::Adjust(_)))) {
+                put_name(out, &[BREAK_MARK, breaks.to_string().as_bytes()].concat());
+                out.extend_from_slice(b"MP\n");
+            }
+            put_pieces(out, run, &part.items, self.names);
+            if part.color.is_some() {
+                self.state.restore_fill(out, self.ctx);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn put_spacing(out: &mut Vec<u8>, run: &Run) {
     put(out, &[run.word_space], "Tw");
     put(out, &[run.char_space], "Tc");
-}
-
-fn put_parts(
-    out: &mut Vec<u8>,
-    ctx: &StreamCtx,
-    state: &State,
-    run: &Run,
-    parts: &[&Part],
-    names: &HashMap<ObjectId, Vec<u8>>,
-) -> Result<()> {
-    for (i, part) in parts.iter().enumerate() {
-        let inherited = if i == 0 { run.breaks } else { 0 };
-        let breaks = part.breaks.unwrap_or(inherited);
-        let start = Affine::translate(run.x_before + part.x, 0.0).then(&run.line_matrix);
-        let tm = match &part.transform {
-            Some(m) => start.then(&m.in_space(&run.ctm).context("This text cannot be moved")?),
-            None => start,
-        };
-        put_matrix(out, &tm, "Tm");
-        if let Some(c) = part.color {
-            put(out, &c.map(|v| v as f64), "rg");
-        }
-        if breaks > 0 && part.items.iter().any(|p| !matches!(p, Piece::Original(Item::Adjust(_)))) {
-            put_name(out, &[BREAK_MARK, breaks.to_string().as_bytes()].concat());
-            out.extend_from_slice(b"MP\n");
-        }
-        put_pieces(out, run, &part.items, names);
-        if part.color.is_some() {
-            state.restore_fill(out, ctx);
-        }
-    }
-    Ok(())
-}
-
-/// Text that can be drawn anywhere: brings its graphics state along.
-fn copied_text(
-    ctx: &StreamCtx,
-    state: &State,
-    run: &Run,
-    parts: &[&Part],
-    names: &HashMap<ObjectId, Vec<u8>>,
-) -> Result<Vec<u8>> {
-    let mut out = b"q\n".to_vec();
-    state.replay(&mut out, ctx, 0.., false);
-    out.extend_from_slice(b"BT\n");
-    put_spacing(&mut out, run);
-    put_parts(&mut out, ctx, state, run, parts, names)?;
-    out.extend_from_slice(b"ET\nQ\n");
-    Ok(out)
 }
 
 // ---- pictures and shapes -------------------------------------------------
@@ -1475,7 +1612,7 @@ fn moved_ops(ctx: &StreamCtx, state: &State, ops: &Range<usize>, m: &Affine) -> 
         state.leave(&mut out, level);
         out.extend_from_slice(b"q\n");
         put_matrix(&mut out, &m.in_space(&outside).context(TOO_FLAT)?, "cm");
-        state.replay(&mut out, ctx, level.., true);
+        state.replay(&mut out, ctx, level.., Replay::Everything);
         out.extend_from_slice(draw);
         out.extend_from_slice(b"\nQ\n");
         state.reenter(&mut out, ctx, level);
@@ -1493,7 +1630,7 @@ fn moved_ops(ctx: &StreamCtx, state: &State, ops: &Range<usize>, m: &Affine) -> 
 fn copied_ops(ctx: &StreamCtx, state: &State, ops: &Range<usize>, m: &Affine) -> Result<Vec<u8>> {
     let mut out = b"q\n".to_vec();
     put_matrix(&mut out, &m.in_space(&ctx.base).context(TOO_FLAT)?, "cm");
-    state.replay(&mut out, ctx, 0.., true);
+    state.replay(&mut out, ctx, 0.., Replay::Everything);
     out.extend_from_slice(bytes_of(ctx, ops));
     out.extend_from_slice(b"\nQ\n");
     Ok(out)
@@ -1515,6 +1652,15 @@ struct Transfer {
     annotations: Vec<Object>,
 }
 
+/// An annotation that goes along with what is under it.
+struct MovedAnnotation {
+    /// Its place in the list of the page.
+    index: usize,
+    transform: Affine,
+    /// 0 for this page, otherwise one of those that follow.
+    sheet: usize,
+}
+
 /// Write a page together with everything that makes room on it. `next` is the
 /// page that already has text from this one, `on_top` what comes from the page
 /// before.
@@ -1527,7 +1673,7 @@ fn write_plan(
     frame: &Affine,
     on_top: Option<Transfer>,
 ) -> Result<Sheets> {
-    let mut annotations: Vec<(usize, usize, Affine)> = vec![];
+    let mut annotations = vec![];
     for step in &plan.steps {
         let (dx, dy) = frame.apply_vec((0.0, step.up));
         let (transform, sheet) = (Affine::translate(dx, dy), step.sheet);
@@ -1545,11 +1691,11 @@ fn write_plan(
                 other(d.stream, d.ops.clone(), d.area);
             }
             Element::Form(s) => {
-                if let Some((stream, op)) = scene.streams[s].parent {
+                if let Some(OpRef { stream, op }) = scene.streams[s].parent {
                     other(stream, op..op + 1, scene.streams[s].area);
                 }
             }
-            Element::Annotation(i) => annotations.push((i, sheet, transform)),
+            Element::Annotation(i) => annotations.push(MovedAnnotation { index: i, transform, sheet }),
         }
     }
 
@@ -1557,11 +1703,11 @@ fn write_plan(
     let mut transfers = vec![];
     for sheet in 1..=plan.sheets.len() {
         let edits = edit.streams(pdf, scene, sheet)?;
-        let (data, resources) = assemble(pdf, scene, edits, true)?;
+        let (data, resources) = assemble(pdf, scene, edits, Content::OnlyEdits)?;
         transfers.push(Transfer { data, resources, annotations: vec![] });
     }
     let edits = edit.streams(pdf, scene, 0)?;
-    let (mut data, mut resources) = assemble(pdf, scene, edits, false)?;
+    let (mut data, mut resources) = assemble(pdf, scene, edits, Content::Whole)?;
     let mut arrived = vec![];
     if let Some(t) = on_top {
         data = put_first(pdf, scene, &data, &mut resources, &t.data, t.resources);
@@ -1623,8 +1769,8 @@ fn put_first(
         let mut st = Stream::new(dict, content.to_vec());
         let _ = st.compress();
         let id = pdf.add(st);
-        let name = free_name(pdf, resources, "XObject", "EdX", id, 0);
-        *resources = with_resources(pdf, resources, &vec![("XObject", name.clone(), id)]);
+        let name = free_name(pdf, resources, Category::XObject, "EdX", id, 0);
+        *resources = with_resources(pdf, resources, &[NewResource { category: Category::XObject, name: name.clone(), object: id }]);
         put_name(&mut data, &name);
         data.extend_from_slice(b"Do\n");
     }
@@ -1657,18 +1803,18 @@ fn merged(pdf: &Pdf, a: &Dictionary, b: &Dictionary) -> Option<Dictionary> {
 fn move_annotations(
     pdf: &mut Pdf,
     scene: &Scene,
-    steps: &[(usize, usize, Affine)],
+    moved: &[MovedAnnotation],
     arrived: Vec<Object>,
     transfers: &mut [Transfer],
 ) {
-    if steps.is_empty() {
+    if moved.is_empty() {
         add_annotations(pdf, scene.page, arrived);
         return;
     }
     let mut kept = vec![];
     for (i, (object, dict)) in room::annotations(pdf, scene).into_iter().enumerate() {
-        let step = steps.iter().find(|(k, ..)| *k == i);
-        let (Some((_, sheet, m)), Some(mut dict)) = (step, dict) else {
+        let step = moved.iter().find(|a| a.index == i);
+        let (Some(MovedAnnotation { transform: m, sheet, .. }), Some(mut dict)) = (step, dict) else {
             kept.push(object);
             continue;
         };
@@ -1735,20 +1881,20 @@ fn add_annotations(pdf: &mut Pdf, page: ObjectId, added: Vec<Object>) {
 #[derive(Clone, Debug)]
 pub struct NewText {
     /// Start of the baseline as displayed: from the top left, y down.
-    pub at: (f64, f64),
+    pub at: Point,
     pub size: f64,
     font: String,
     style: Style,
-    color: [f32; 3],
+    color: Rgb,
 }
 
 /// What new text says until something is typed.
 pub const PLACEHOLDER: &str = "Text";
 
 impl NewText {
-    pub fn like(scene: &Scene, at: (f64, f64)) -> NewText {
+    pub fn like(scene: &Scene, at: Point) -> NewText {
         match usual_text(scene) {
-            Some((font, size, color)) => {
+            Some(TextLook { font, size, color }) => {
                 let font = &scene.fonts[font];
                 NewText { at, size: size.clamp(4.0, 72.0), font: font.name.clone(), style: font.style, color }
             }
@@ -1762,7 +1908,7 @@ pub fn add_text(pdf: &mut Pdf, scene: &Scene, text: &NewText) -> Result<()> {
     let glyphs: String =
         PLACEHOLDER.chars().filter_map(|c| pdf.fonts.use_char(face, c)).map(|(g, _)| format!("{g:04X}")).collect();
     let font = pdf.embed_font(face).context("The font could not be embedded")?;
-    let name = free_name(pdf, &scene.streams[0].resources, "Font", "EdF", font, 0);
+    let name = free_name(pdf, &scene.streams[0].resources, Category::Font, "EdF", font, 0);
     let mut out = b"BT\n".to_vec();
     put_name(&mut out, &name);
     put(&mut out, &[text.size], "Tf");
@@ -1770,19 +1916,19 @@ pub fn add_text(pdf: &mut Pdf, scene: &Scene, text: &NewText) -> Result<()> {
     let upright = Affine::new(1.0, 0.0, 0.0, -1.0, text.at.0, text.at.1);
     put_matrix(&mut out, &upright.then(&from_view(scene)?), "Tm");
     out.extend_from_slice(format!("<{glyphs}> Tj\nET\n").as_bytes());
-    append(pdf, scene, out, vec![("Font", name, font)])
+    append(pdf, scene, out, vec![NewResource { category: Category::Font, name, object: font }])
 }
 
 /// Put a picture on the page. `at` is its top left corner as displayed.
-pub fn add_picture(pdf: &mut Pdf, scene: &Scene, picture: NewPicture, at: (f64, f64), size: (f64, f64)) -> Result<()> {
+pub fn add_picture(pdf: &mut Pdf, scene: &Scene, picture: NewPicture, at: Point, size: (f64, f64)) -> Result<()> {
     let id = picture.store(pdf);
-    let name = free_name(pdf, &scene.streams[0].resources, "XObject", "EdI", id, 0);
+    let name = free_name(pdf, &scene.streams[0].resources, Category::XObject, "EdI", id, 0);
     let place = Affine::new(size.0, 0.0, 0.0, -size.1, at.0, at.1 + size.1);
     let mut out = vec![];
     put_matrix(&mut out, &place.then(&from_view(scene)?), "cm");
     put_name(&mut out, &name);
     out.extend_from_slice(b"Do\n");
-    append(pdf, scene, out, vec![("XObject", name, id)])
+    append(pdf, scene, out, vec![NewResource { category: Category::XObject, name, object: id }])
 }
 
 fn from_view(scene: &Scene) -> Result<Affine> {
@@ -1790,7 +1936,7 @@ fn from_view(scene: &Scene) -> Result<Affine> {
 }
 
 /// Draw something on top of everything else on the page.
-fn append(pdf: &mut Pdf, scene: &Scene, content: Vec<u8>, added: NewResources) -> Result<()> {
+fn append(pdf: &mut Pdf, scene: &Scene, content: Vec<u8>, added: Vec<NewResource>) -> Result<()> {
     let ctx = &scene.streams[0];
     // Closes whatever the page left open, so this starts from a clean state.
     let mut data = splice(ctx, vec![]);
@@ -1826,6 +1972,13 @@ struct State {
     ctm: Affine,
 }
 
+/// A path in a stream.
+struct Path {
+    bytes: Range<usize>,
+    /// It is a single rectangle around the whole page.
+    covers_page: bool,
+}
+
 /// Goes through a stream and keeps track of the state.
 struct Walk<'a> {
     ctx: &'a StreamCtx,
@@ -1833,11 +1986,10 @@ struct Walk<'a> {
     /// The next operator.
     at: usize,
     state: State,
-    /// Path being built: byte range, and whether it is a single rectangle that
-    /// covers the page.
-    path: Option<(Range<usize>, bool)>,
+    /// The path being built.
+    path: Option<Path>,
     /// The same once `W` was seen.
-    clip: Option<(Range<usize>, bool)>,
+    clip: Option<Path>,
 }
 
 impl<'a> Walk<'a> {
@@ -1872,24 +2024,26 @@ impl<'a> Walk<'a> {
                     top.entries.push((op.range.clone(), Kind::Other));
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
-                    let covers = path.is_none() && op.name == b"re" && covers_page(op, &ctm.then(&ctx.base), page);
                     match path {
-                        Some((r, c)) => {
-                            r.end = op.range.end;
-                            *c = false;
+                        Some(path) => {
+                            path.bytes.end = op.range.end;
+                            path.covers_page = false;
                         }
-                        None => *path = Some((op.range.clone(), covers)),
+                        None => {
+                            let covers_page = op.name == b"re" && covers_page(op, &ctm.then(&ctx.base), page);
+                            *path = Some(Path { bytes: op.range.clone(), covers_page });
+                        }
                     }
                 }
                 b"W" | b"W*" => {
-                    if let Some((r, covers)) = path {
-                        *clip = Some((r.start..op.range.end, *covers));
+                    if let Some(Path { bytes, covers_page }) = path {
+                        *clip = Some(Path { bytes: bytes.start..op.range.end, covers_page: *covers_page });
                     }
                 }
                 b"n" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
                     *path = None;
-                    if let Some((r, covers)) = clip.take() {
-                        top.entries.push((r, if covers { Kind::PageClip } else { Kind::Clip }));
+                    if let Some(Path { bytes, covers_page }) = clip.take() {
+                        top.entries.push((bytes, if covers_page { Kind::PageClip } else { Kind::Clip }));
                     }
                 }
                 _ => {}
@@ -1898,6 +2052,13 @@ impl<'a> Walk<'a> {
         self.at = upto.max(self.at);
         &self.state
     }
+}
+
+/// Which part of the graphics state is set again.
+#[derive(Clone, Copy, PartialEq)]
+enum Replay {
+    Everything,
+    WithoutClips,
 }
 
 impl State {
@@ -1919,16 +2080,16 @@ impl State {
         }
     }
 
-    fn replay(&self, out: &mut Vec<u8>, ctx: &StreamCtx, levels: std::ops::RangeFrom<usize>, clips: bool) {
+    fn replay(&self, out: &mut Vec<u8>, ctx: &StreamCtx, levels: std::ops::RangeFrom<usize>, what: Replay) {
         for l in &self.levels[levels] {
-            self.replay_level(out, ctx, l, clips);
+            self.replay_level(out, ctx, l, what);
         }
     }
 
-    fn replay_level(&self, out: &mut Vec<u8>, ctx: &StreamCtx, l: &Level, clips: bool) {
+    fn replay_level(&self, out: &mut Vec<u8>, ctx: &StreamCtx, l: &Level, what: Replay) {
         for (range, kind) in &l.entries {
             let is_clip = matches!(kind, Kind::Clip | Kind::PageClip);
-            if is_clip && !clips {
+            if is_clip && what == Replay::WithoutClips {
                 continue;
             }
             out.extend_from_slice(&ctx.data[range.clone()]);
@@ -1939,7 +2100,7 @@ impl State {
     fn reenter(&self, out: &mut Vec<u8>, ctx: &StreamCtx, level: usize) {
         for l in &self.levels[level..] {
             out.extend_from_slice(b"q\n");
-            self.replay_level(out, ctx, l, true);
+            self.replay_level(out, ctx, l, Replay::Everything);
         }
     }
 
@@ -1973,8 +2134,8 @@ fn covers_page(re: &Op, ctm: &Affine, page: &PageBox) -> bool {
 
 /// Replace operators and make sure the content runs inside its own `q … Q`,
 /// so that edits can leave every clip the stream sets itself.
-fn splice(ctx: &StreamCtx, mut edits: Vec<(usize, Vec<u8>)>) -> Vec<u8> {
-    edits.sort_by_key(|(op, _)| *op);
+fn splice(ctx: &StreamCtx, mut edits: Vec<Replacement>) -> Vec<u8> {
+    edits.sort_by_key(|e| e.op);
     let mut depth = 0;
     let mut stray = vec![];
     for (i, op) in ctx.ops.iter().enumerate() {
@@ -1990,8 +2151,8 @@ fn splice(ctx: &StreamCtx, mut edits: Vec<(usize, Vec<u8>)>) -> Vec<u8> {
     let mut pos = 0;
     let mut edits = edits.into_iter().peekable();
     for (i, op) in ctx.ops.iter().enumerate() {
-        let replacement = match edits.next_if(|(e, _)| *e == i) {
-            Some((_, bytes)) => bytes,
+        let replacement = match edits.next_if(|e| e.op == i) {
+            Some(edit) => edit.bytes,
             // A surplus `Q` is ignored by viewers but would close our wrapper.
             None if stray.contains(&i) => vec![],
             None => continue,
@@ -2013,12 +2174,12 @@ fn splice(ctx: &StreamCtx, mut edits: Vec<(usize, Vec<u8>)>) -> Vec<u8> {
 fn free_name(
     pdf: &Pdf,
     resources: &Dictionary,
-    category: &str,
+    category: Category,
     prefix: &str,
     target: ObjectId,
     skip: usize,
 ) -> Vec<u8> {
-    let used = pdf.doc.look(resources, category.as_bytes()).and_then(|o| pdf.doc.dict(o));
+    let used = pdf.doc.look(resources, category.key().as_bytes()).and_then(|o| pdf.doc.dict(o));
     if let Some(d) = used
         && let Some((name, _)) = d.iter().find(|(_, o)| o.as_reference().ok() == Some(target))
     {
@@ -2031,17 +2192,17 @@ fn free_name(
         .unwrap()
 }
 
-fn with_resources(pdf: &Pdf, base: &Dictionary, added: &NewResources) -> Dictionary {
+fn with_resources(pdf: &Pdf, base: &Dictionary, added: &[NewResource]) -> Dictionary {
     let mut out = base.clone();
-    for (category, name, id) in added {
+    for NewResource { category, name, object } in added {
         let mut sub = pdf
             .doc
-            .look(&out, category.as_bytes())
+            .look(&out, category.key().as_bytes())
             .and_then(|o| o.as_dict().ok())
             .cloned()
             .unwrap_or_default();
-        sub.set(name.clone(), *id);
-        out.set(*category, sub);
+        sub.set(name.clone(), *object);
+        out.set(category.key(), sub);
     }
     out
 }
@@ -2068,31 +2229,40 @@ fn write_stream(
     pdf: &mut Pdf,
     scene: &Scene,
     stream: usize,
-    ops: Vec<(usize, Vec<u8>)>,
-    added: NewResources,
+    ops: Vec<Replacement>,
+    added: Vec<NewResource>,
 ) -> Result<()> {
     let edits = StreamEdits::from([(stream, StreamEdit { ops, added, reach: None })]);
-    let (data, resources) = assemble(pdf, scene, edits, false)?;
+    let (data, resources) = assemble(pdf, scene, edits, Content::Whole)?;
     write_page(pdf, scene, data, resources)
+}
+
+/// What a stream that is put together consists of.
+#[derive(Clone, Copy, PartialEq)]
+enum Content {
+    /// Everything it had, with the edits.
+    Whole,
+    /// Nothing but the edits.
+    OnlyEdits,
 }
 
 /// Put edited streams together, up to the content of the page. A form may be
 /// shown in several places, so it is never changed in place: the edited copy is
-/// linked in by its parents. With `only`, the result has nothing but the edits.
-fn assemble(pdf: &mut Pdf, scene: &Scene, mut edits: StreamEdits, only: bool) -> Result<(Vec<u8>, Dictionary)> {
+/// linked in by its parents.
+fn assemble(pdf: &mut Pdf, scene: &Scene, mut edits: StreamEdits, content: Content) -> Result<(Vec<u8>, Dictionary)> {
     // Forms come after the streams they are used in.
     while let Some((stream, edit)) = edits.pop_last() {
         let ctx = &scene.streams[stream];
         let resources = with_resources(pdf, &ctx.resources, &edit.added);
-        let data = if only {
+        let data = if content == Content::OnlyEdits {
             let mut ops = edit.ops;
-            ops.sort_by_key(|(op, _)| *op);
-            ops.into_iter().flat_map(|(_, bytes)| bytes).collect()
+            ops.sort_by_key(|e| e.op);
+            ops.into_iter().flat_map(|e| e.bytes).collect()
         } else {
             splice(ctx, edit.ops)
         };
         debug_assert!(!parse(&data).is_empty());
-        let Some((parent, op)) = ctx.parent else { return Ok((data, resources)) };
+        let Some(OpRef { stream: parent, op }) = ctx.parent else { return Ok((data, resources)) };
         let Some(Object::Stream(form)) = ctx.form.and_then(|f| pdf.doc.objects.get(&f)) else {
             bail!("This element is stored in a way that cannot be edited");
         };
@@ -2108,24 +2278,28 @@ fn assemble(pdf: &mut Pdf, scene: &Scene, mut edits: StreamEdits, only: bool) ->
         let _ = st.compress();
         let id = pdf.add(st);
         let to = edits.entry(parent).or_default();
-        let skip = to.added.iter().filter(|(category, ..)| *category == "XObject").count();
-        let name = free_name(pdf, &scene.streams[parent].resources, "XObject", "EdX", id, skip);
+        let skip = to.added.iter().filter(|r| r.category == Category::XObject).count();
+        let name = free_name(pdf, &scene.streams[parent].resources, Category::XObject, "EdX", id, skip);
         let mut call = vec![];
-        if only {
+        if content == Content::OnlyEdits {
             call.extend_from_slice(b"q\n");
-            State::at(&scene.streams[parent], op, &scene.page_box).replay(&mut call, &scene.streams[parent], 0.., false);
+            State::at(&scene.streams[parent], op, &scene.page_box).replay(&mut call, &scene.streams[parent], 0.., Replay::WithoutClips);
         }
         put_name(&mut call, &name);
-        call.extend_from_slice(if only { b"Do\nQ\n" } else { b"Do\n" });
-        to.ops.push((op, call));
-        to.added.push(("XObject", name, id));
+        call.extend_from_slice(if content == Content::OnlyEdits { b"Do\nQ\n" } else { b"Do\n" });
+        to.ops.push(Replacement { op, bytes: call });
+        to.added.push(NewResource { category: Category::XObject, name, object: id });
         if let Some(reach) = &edit.reach {
             to.reaches(&reach.corners());
         }
     }
     // Nothing changes.
     let page = &scene.streams[0];
-    Ok((if only { vec![] } else { splice(page, vec![]) }, page.resources.clone()))
+    let data = match content {
+        Content::Whole => splice(page, vec![]),
+        Content::OnlyEdits => vec![],
+    };
+    Ok((data, page.resources.clone()))
 }
 
 /// A form shows nothing outside its box, so that has to include what was moved.

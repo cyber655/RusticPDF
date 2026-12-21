@@ -1,10 +1,10 @@
 //! Interprets a page and finds the things a user can edit: lines of text
 //! (made of runs and glyphs) and pictures, including those nested in forms.
 
-use crate::document::{PageBox, Pdf, Resolve, name_of, num_of};
+use crate::document::{PageBox, PageContent, Pdf, Resolve, name_of, num_of};
 use crate::flow::paragraph;
 use crate::font::{Code, Font, UNKNOWN};
-use crate::geom::{Affine, Quad, quad_center, quad_contains, quad_of};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::lexer::{Op, Token, parse};
 use crate::pdfium::StdWidths;
 use crate::shape::{self, Shape};
@@ -12,13 +12,23 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashMap;
 use std::ops::Range;
 
+/// Red, green and blue, from 0 to 1, as the numbers are in the PDF.
+pub type Rgb = [f32; 3];
+
+/// An operator in one of [`Scene::streams`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpRef {
+    pub stream: usize,
+    pub op: usize,
+}
+
 /// A content stream: the page itself or a form nested in it.
 pub struct StreamCtx {
     pub data: Vec<u8>,
     pub ops: Vec<Op>,
     pub resources: Dictionary,
-    /// Containing stream and the index of the `Do` operator in it.
-    pub parent: Option<(usize, usize)>,
+    /// The `Do` operator that shows it, in the containing stream.
+    pub parent: Option<OpRef>,
     pub form: Option<ObjectId>,
     /// This stream's coordinates → page coordinates.
     pub base: Affine,
@@ -61,7 +71,7 @@ pub struct Run {
     pub items: Vec<Item>,
     pub width: f64,
     pub ctm: Affine,
-    pub color: Option<[f32; 3]>,
+    pub color: Option<Rgb>,
 }
 
 impl Run {
@@ -153,8 +163,8 @@ pub struct Paint {
     /// Extent of the path in page space, also where it is clipped.
     pub extent: Bounds,
     /// Black if the color is unknown.
-    pub fill: Option<[f32; 3]>,
-    pub stroke: Option<[f32; 3]>,
+    pub fill: Option<Rgb>,
+    pub stroke: Option<Rgb>,
     /// Of the stroke, in page space.
     pub thickness: f64,
 }
@@ -209,14 +219,38 @@ struct TextState {
     mode: i64,
 }
 
+/// What the numbers of a color with a single component mean.
+#[derive(Clone, Copy)]
+enum Scale {
+    /// More is brighter.
+    Light,
+    /// The amount of a special ink: more is darker.
+    Ink,
+}
+
+/// The current color for areas and letters, or for lines.
+#[derive(Clone, Copy)]
+struct Paintbrush {
+    /// `None` if it is not known.
+    color: Option<Rgb>,
+    scale: Scale,
+}
+
+impl Paintbrush {
+    const BLACK: Paintbrush = Paintbrush { color: Some([0.0; 3]), scale: Scale::Light };
+
+    /// After an operator that sets a color in one of the usual color spaces.
+    fn set_by(op: &Op) -> Self {
+        Paintbrush { color: color_of(op, Scale::Light), scale: Scale::Light }
+    }
+}
+
 #[derive(Clone)]
 struct Gfx {
     ctm: Affine,
     text: TextState,
-    color: Option<[f32; 3]>,
-    stroke: Option<[f32; 3]>,
-    /// Whether the numbers of the two colors are amounts of a special ink.
-    is_ink: (bool, bool),
+    fill: Paintbrush,
+    stroke: Paintbrush,
     line_width: f64,
     /// Rough visible area in page space; content outside cannot be selected.
     clip: Bounds,
@@ -237,7 +271,7 @@ impl Bounds {
         quad_of(&Affine::IDENTITY, self.x0, self.y0, self.x1, self.y1)
     }
 
-    pub fn add(&mut self, points: &[(f64, f64)]) {
+    pub fn add(&mut self, points: &[Point]) {
         for (x, y) in points {
             (self.x0, self.x1) = (self.x0.min(*x), self.x1.max(*x));
             (self.y0, self.y1) = (self.y0.min(*y), self.y1.max(*y));
@@ -280,7 +314,7 @@ impl Scene {
             .and_then(|o| o.as_dict().ok())
             .cloned()
             .unwrap_or_default();
-        let (data, complete) = pdf.page_content(page);
+        let PageContent { data, complete } = pdf.page_content(page);
         let mut b = Builder {
             doc,
             std,
@@ -309,9 +343,8 @@ impl Scene {
                 rise: 0.0,
                 mode: 0,
             },
-            color: Some([0.0; 3]),
-            stroke: Some([0.0; 3]),
-            is_ink: (false, false),
+            fill: Paintbrush::BLACK,
+            stroke: Paintbrush::BLACK,
             line_width: 1.0,
             clip: Bounds {
                 x0: b.scene.page_box.x0,
@@ -397,7 +430,7 @@ impl Scene {
 
     /// What is under a point (page space)? Text wins over the pictures and
     /// shapes behind it; among those the topmost wins.
-    pub fn hit(&self, p: (f64, f64), g: Granularity, slack: f64) -> Option<Selection> {
+    pub fn hit(&self, p: Point, g: Granularity, slack: f64) -> Option<Selection> {
         for (i, l) in self.lines.iter().enumerate().rev() {
             let all = Selection::Text { line: i, units: 0..l.units.len() };
             if !quad_contains(&self.quad(&all), p, slack) {
@@ -433,7 +466,7 @@ impl Scene {
 
     /// Find an edited element again after the page was rebuilt.
     pub fn find_near(&self, old: &Selection, quad: &Quad) -> Option<Selection> {
-        let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        let dist = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1);
         match old {
             // Editing never changes the order of pictures and shapes.
             Selection::Picture(_) => self.is_valid(old).then(|| old.clone()),
@@ -466,7 +499,7 @@ impl Scene {
         }
     }
 
-    pub fn center(&self, sel: &Selection) -> (f64, f64) {
+    pub fn center(&self, sel: &Selection) -> Point {
         quad_center(&self.quad(sel))
     }
 
@@ -645,7 +678,7 @@ impl Builder<'_> {
         &mut self,
         data: Vec<u8>,
         resources: Dictionary,
-        parent: Option<(usize, usize)>,
+        parent: Option<OpRef>,
         form: Option<ObjectId>,
         mut g: Gfx,
         depth: usize,
@@ -707,8 +740,8 @@ impl Builder<'_> {
                         let paint = Paint {
                             ctm: g.ctm,
                             extent: path,
-                            fill: fills.then(|| g.color.unwrap_or_default()),
-                            stroke: strokes.then(|| g.stroke.unwrap_or_default()),
+                            fill: fills.then(|| g.fill.color.unwrap_or_default()),
+                            stroke: strokes.then(|| g.stroke.color.unwrap_or_default()),
                             // A line of width 0 is as thin as the screen allows.
                             thickness: (g.line_width * g.ctm.det().abs().sqrt()).max(0.1),
                         };
@@ -733,21 +766,15 @@ impl Builder<'_> {
                 }
                 b"gs" => {
                     let doc = self.doc;
-                    let sets_font = doc
-                        .look(&self.scene.streams[me].resources, b"ExtGState")
-                        .and_then(|o| doc.dict(o))
-                        .and_then(|d| doc.look(d, op.name_arg()?))
-                        .and_then(|o| doc.dict(o))
-                        .is_some_and(|d| d.has(b"Font"));
-                    if sets_font {
-                        // Nameless font: rare enough to simply leave alone.
-                        g.text.font = None;
-                    }
                     let state = doc
                         .look(&self.scene.streams[me].resources, b"ExtGState")
                         .and_then(|o| doc.dict(o))
                         .and_then(|d| doc.look(d, op.name_arg()?))
                         .and_then(|o| doc.dict(o));
+                    if state.is_some_and(|d| d.has(b"Font")) {
+                        // Nameless font: rare enough to simply leave alone.
+                        g.text.font = None;
+                    }
                     if let Some(width) = state.and_then(|d| num_of(doc.look(d, b"LW"))) {
                         g.line_width = width;
                     }
@@ -792,12 +819,12 @@ impl Builder<'_> {
                     mark = count.filter(|n| (1..100).contains(n)).map(|n: usize| (oi, n));
                 }
                 b"w" => g.line_width = op.nums::<1>().map_or(1.0, |n| n[0]),
-                b"g" | b"rg" | b"k" => (g.color, g.is_ink.0) = (color_of(op, false), false),
-                b"G" | b"RG" | b"K" => (g.stroke, g.is_ink.1) = (color_of(op, false), false),
-                b"cs" => (g.color, g.is_ink.0) = self.color_space(me, op),
-                b"CS" => (g.stroke, g.is_ink.1) = self.color_space(me, op),
-                b"sc" | b"scn" => g.color = color_of(op, g.is_ink.0),
-                b"SC" | b"SCN" => g.stroke = color_of(op, g.is_ink.1),
+                b"g" | b"rg" | b"k" => g.fill = Paintbrush::set_by(op),
+                b"G" | b"RG" | b"K" => g.stroke = Paintbrush::set_by(op),
+                b"cs" => g.fill = self.color_space(me, op),
+                b"CS" => g.stroke = self.color_space(me, op),
+                b"sc" | b"scn" => g.fill.color = color_of(op, g.fill.scale),
+                b"SC" | b"SCN" => g.stroke.color = color_of(op, g.stroke.scale),
                 b"sh" => self.drawing(me, oi..oi + 1, None, &g),
                 b"BI" => self.picture(me, oi, &g),
                 b"Do" => self.x_object(me, oi, op, &g, depth),
@@ -851,7 +878,7 @@ impl Builder<'_> {
             items,
             width: 0.0,
             ctm: g.ctm,
-            color: g.color,
+            color: g.fill.color,
         };
         run.width = run.items.iter().map(|i| run.advance(&self.scene.fonts, i)).sum();
         let end = x + run.width;
@@ -872,18 +899,19 @@ impl Builder<'_> {
         }
     }
 
-    /// The color after choosing a color space, and whether that is a special ink.
-    fn color_space(&self, stream: usize, op: &Op) -> (Option<[f32; 3]>, bool) {
+    /// The color after choosing a color space.
+    fn color_space(&self, stream: usize, op: &Op) -> Paintbrush {
         let name = op.name_arg().unwrap_or_default();
         if matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") {
-            return (Some([0.0; 3]), false);
+            return Paintbrush::BLACK;
         }
         let spaces = self.doc.look(&self.scene.streams[stream].resources, b"ColorSpace").and_then(|o| self.doc.dict(o));
         let kind = match spaces.and_then(|d| self.doc.look(d, name)) {
             Some(Object::Array(a)) => name_of(a.first().map(|o| self.doc.deref(o))),
             _ => None,
         };
-        (None, kind.as_deref() == Some("Separation"))
+        let scale = if kind.as_deref() == Some("Separation") { Scale::Ink } else { Scale::Light };
+        Paintbrush { color: None, scale }
     }
 
     fn drawing(&mut self, stream: usize, ops: Range<usize>, paint: Option<Paint>, g: &Gfx) {
@@ -932,25 +960,27 @@ impl Builder<'_> {
                         g.clip = g.clip.intersect(&bounds);
                     }
                 }
-                self.stream(data, resources, Some((me, oi)), id, g, depth + 1);
+                self.stream(data, resources, Some(OpRef { stream: me, op: oi }), id, g, depth + 1);
             }
             _ => {}
         }
     }
 }
 
-/// The color an operator sets. More of an ink is darker, more light is not.
-fn color_of(op: &Op, is_ink: bool) -> Option<[f32; 3]> {
+/// The color an operator sets.
+fn color_of(op: &Op, scale: Scale) -> Option<Rgb> {
     let n: Vec<f64> = op.args.iter().filter_map(Token::num).collect();
     match n[..] {
-        [v] if is_ink => Some([1.0 - v as f32; 3]),
-        [v] => Some([v as f32; 3]),
+        [v] => Some(match scale {
+            Scale::Light => [v as f32; 3],
+            Scale::Ink => [1.0 - v as f32; 3],
+        }),
         [r, g, b] => Some([r as f32, g as f32, b as f32]),
         [c, m, y, k] => Some(cmyk([c, m, y, k])),
         _ => None,
     }
 }
 
-fn cmyk([c, m, y, k]: [f64; 4]) -> [f32; 3] {
+fn cmyk([c, m, y, k]: [f64; 4]) -> Rgb {
     [c, m, y].map(|v| ((1.0 - v.min(1.0)) * (1.0 - k.min(1.0))) as f32)
 }

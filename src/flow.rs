@@ -4,7 +4,7 @@
 
 use crate::font::UNKNOWN;
 use crate::geom::Affine;
-use crate::scene::{Line, Place, Scene};
+use crate::scene::{Line, Place, Rgb, Scene};
 use std::ops::Range;
 
 /// Where a line that gets too long continues. All positions are in the
@@ -49,6 +49,14 @@ struct Block {
     text: f64,
     /// Its text, in the coordinates of the list.
     flow: Flow,
+}
+
+/// A line while the words are arranged, also an empty one between two others.
+struct Row {
+    y: f64,
+    start: f64,
+    /// It has to be filled again.
+    changed: bool,
 }
 
 /// Lines of an item while they are arranged.
@@ -1227,26 +1235,25 @@ impl Flow {
         let slack = 0.05 * self.size;
         let all: Vec<WordAt> =
             words.iter().enumerate().flat_map(|(s, w)| (0..w.len()).map(move |i| (s, i))).collect();
-        // The lines, and the empty ones above them: height, start, whether they
-        // have to be filled again.
-        let mut rows: Vec<(f64, f64, bool)> = vec![];
+        // The lines, and the empty ones above them.
+        let mut rows: Vec<Row> = vec![];
         let mut row_of: Vec<usize> = vec![];
         for (s, (y, start)) in self.rows.iter().zip(&self.starts).enumerate() {
             let breaks = self.breaks(s).max(1);
             for k in 1..breaks {
                 let above = self.rows[s - 1];
                 let y = above + (y - above) * k as f64 / breaks as f64;
-                rows.push((y, *start, changed[s - 1] || changed[s]));
+                rows.push(Row { y, start: *start, changed: changed[s - 1] || changed[s] });
             }
             // Empty words in front belong to the empty lines.
             let is_empty = |w: &Word| w.joint.is_break() && w.x1 <= w.x0;
             let empty = words[s].iter().position(|w| !is_empty(w)).unwrap_or(words[s].len());
             row_of.extend((0..words[s].len()).map(|w| rows.len() - empty.saturating_sub(w).min(breaks - 1)));
-            rows.push((*y, *start, changed[s]));
+            rows.push(Row { y: *y, start: *start, changed: changed[s] });
             // They have no letters, so nothing else says where they are.
             let first = row_of.len() - words[s].len();
             for (m, row) in moves[s].iter_mut().zip(&row_of[first..]).take(empty) {
-                m.1 = rows[*row].0 - y;
+                m.1 = rows[*row].y - y;
             }
         }
         let count = rows.len();
@@ -1263,7 +1270,7 @@ impl Flow {
             let own = row_of.partition_point(|at| *at < r)..row_of.partition_point(|at| *at <= r);
             // Nothing from the lines above got into this one, or out of it.
             let in_place = r < count && next == own.start;
-            if in_place && !rows[r].2 {
+            if in_place && !rows[r].changed {
                 next = own.end;
                 continue;
             }
@@ -1272,7 +1279,7 @@ impl Flow {
             if next == stop {
                 continue;
             }
-            let start = rows.get(r).map_or(self.left, |row| row.1);
+            let start = rows.get(r).map_or(self.left, |row| row.start);
             let start = if r == 0 { words[0].first().map_or(start, |w| w.x0) } else { start };
             // In justified text, a line can be so full that its spaces got
             // narrower. It stays like that as long as it fits.
@@ -1326,8 +1333,8 @@ impl Flow {
             let is_full = !is_last && !is_break(next);
             let stretch = if self.justified && is_full && (0.0..0.6 * self.size).contains(&extra) { extra } else { 0.0 };
             let y = match rows.get(r) {
-                Some(row) => row.0,
-                None => rows[count - 1].0 - (r + 1 - count) as f64 * self.leading,
+                Some(row) => row.y,
+                None => rows[count - 1].y - (r + 1 - count) as f64 * self.leading,
             };
             let mut along = 0.0;
             for (i, (x, gap)) in row.into_iter().enumerate() {
@@ -1487,9 +1494,17 @@ pub fn word_of(words: &[Word], x: f64) -> usize {
     (1..words.len()).rev().find(|i| x >= start(*i)).unwrap_or(0)
 }
 
-/// The size, font and color most of the page's text has.
-pub fn usual_text(scene: &Scene) -> Option<(usize, f64, [f32; 3])> {
-    let mut found: Vec<((usize, i64), usize, [f32; 3])> = vec![];
+/// How text looks.
+pub struct TextLook {
+    /// Index into [`Scene::fonts`].
+    pub font: usize,
+    pub size: f64,
+    pub color: Rgb,
+}
+
+/// How most of the page's text looks.
+pub fn usual_text(scene: &Scene) -> Option<TextLook> {
+    let mut found: Vec<((usize, i64), usize, Rgb)> = vec![];
     for l in &scene.lines {
         for u in &l.units {
             let Place::InRun { run, .. } = u.place else { continue };
@@ -1502,7 +1517,7 @@ pub fn usual_text(scene: &Scene) -> Option<(usize, f64, [f32; 3])> {
         }
     }
     let ((font, size), _, color) = found.into_iter().max_by_key(|(_, n, _)| *n)?;
-    Some((font, size as f64 / 10.0, color))
+    Some(TextLook { font, size: size as f64 / 10.0, color })
 }
 
 #[cfg(test)]

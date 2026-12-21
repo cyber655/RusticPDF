@@ -4,9 +4,9 @@
 use super::{App, Selected, history, new_pages_hint};
 use crate::edit::{self, Spaced};
 use crate::flow;
-use crate::geom::{Affine, Quad, quad_center, quad_of};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_of};
 use crate::room::Room;
-use crate::scene::{Bounds, Scene, Selection};
+use crate::scene::{Bounds, Rgb, Scene, Selection};
 use crate::shape::{Shape, Style};
 use std::rc::Rc;
 
@@ -16,7 +16,7 @@ pub struct Adjust {
     sel: Selection,
     /// Total change so far, in page space.
     pub m: Affine,
-    color: Option<[f32; 3]>,
+    color: Option<Rgb>,
     /// For lines, boxes and other shapes.
     style: Style,
     /// New line spacing, and what makes way for it.
@@ -31,7 +31,7 @@ pub struct Adjust {
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub quad: Quad,
-    pub center: (f64, f64),
+    pub center: Point,
     /// Clockwise as seen on screen, in (-180, 180].
     pub angle: f64,
     /// Font size for text; width for pictures.
@@ -85,7 +85,7 @@ impl App {
     }
 
     /// Color chosen in the current change, not yet part of the selection's page.
-    pub fn pending_color(&self) -> Option<[f32; 3]> {
+    pub fn pending_color(&self) -> Option<Rgb> {
         self.adjust.as_ref()?.color
     }
 
@@ -195,7 +195,7 @@ impl App {
         }
     }
 
-    pub fn set_color(&mut self, color: [f32; 3]) {
+    pub fn set_color(&mut self, color: Rgb) {
         if let Some(e) = &mut self.editor {
             e.set_color(color);
             return;

@@ -1,6 +1,7 @@
 //! Copying and pasting outside of text that is being typed. In there, the
 //! text field does it.
 
+use super::canvas::PlacedPage;
 use super::{App, cmd};
 use crate::flow;
 use crate::scene::Selection;
@@ -90,7 +91,7 @@ impl App {
         self.finish_edits();
         let Some(page) = self.open.as_ref().and_then(|o| o.pdf.pages().get(self.current_index()).copied()) else { return };
         if let Some(rect) = self.page_rect(page) {
-            self.type_new_text_at(rect.intersect(self.page_area()).center(), (page, rect));
+            self.type_new_text_at(rect.intersect(self.page_area()).center(), PlacedPage { id: page, rect });
         }
     }
 

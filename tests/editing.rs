@@ -538,7 +538,7 @@ fn word_gaps_without_space_characters_are_spaces() {
     replace(&mut pdf, 0, "Two words!", "Two good words!");
     assert_eq!(lines(&scene(&pdf, 0)), ["Two good words!"]);
     // Kerning of untouched letters is still there.
-    let content = String::from_utf8(pdf.page_content(pdf.pages()[0]).0).unwrap();
+    let content = String::from_utf8(pdf.page_content(pdf.pages()[0]).data).unwrap();
     assert!(content.contains("<54>80 <776F>") && content.contains(">10 <6F726473>"), "{content}");
 }
 

@@ -18,7 +18,7 @@ use crate::edit;
 use crate::pdfium::Engine;
 use crate::scene::{Granularity, Scene, Selection};
 use adjust::Adjust;
-use canvas::{CanvasState, TextEditor};
+use canvas::{CanvasState, Ending, TextEditor};
 use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
 use lopdf::ObjectId;
 pub use settings::Settings;
@@ -57,9 +57,15 @@ enum Next {
     Quit,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MessageKind {
+    Hint,
+    Error,
+}
+
 struct Message {
     text: String,
-    is_error: bool,
+    kind: MessageKind,
     until: f64,
 }
 
@@ -157,12 +163,12 @@ impl App {
 
     fn notify(&mut self, text: impl Into<String>) {
         let until = self.ctx.input(|i| i.time) + 4.0;
-        self.message = Some(Message { text: text.into(), is_error: false, until });
+        self.message = Some(Message { text: text.into(), kind: MessageKind::Hint, until });
     }
 
     fn error(&mut self, e: anyhow::Error) {
         let until = self.ctx.input(|i| i.time) + 12.0;
-        self.message = Some(Message { text: format!("{e:#}"), is_error: true, until });
+        self.message = Some(Message { text: format!("{e:#}"), kind: MessageKind::Error, until });
     }
 
     pub fn message_text(&self) -> Option<&str> {
@@ -207,7 +213,7 @@ impl App {
     /// Commit whatever is still in progress.
     fn finish_edits(&mut self) {
         self.finish_adjust();
-        self.finish_text_editor(true);
+        self.finish_text_editor(Ending::Keep);
     }
 
     fn start(&mut self, next: Next) {
@@ -235,24 +241,25 @@ impl App {
     }
 
     /// Returns true once the file is safely on disk.
-    fn save(&mut self, ask_for_path: bool) -> bool {
+    fn save(&mut self) -> bool {
         self.finish_edits();
-        let Some(open) = &mut self.open else { return false };
-        let mut path = open.path.clone();
-        if ask_for_path {
-            let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(open.name());
-            if let Some(dir) = path.parent() {
-                dialog = dialog.set_directory(dir);
-            }
-            match dialog.save_file() {
-                Some(p) => path = p,
-                None => return false,
-            }
-            if path.extension().is_none() {
-                path.set_extension("pdf");
-            }
-        }
+        let Some(path) = self.open.as_ref().map(|o| o.path.clone()) else { return false };
         self.save_to(&path)
+    }
+
+    /// Asks for the place.
+    fn save_as(&mut self) {
+        self.finish_edits();
+        let Some(open) = &self.open else { return };
+        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(open.name());
+        if let Some(dir) = open.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(mut path) = dialog.save_file() else { return };
+        if path.extension().is_none() {
+            path.set_extension("pdf");
+        }
+        self.save_to(&path);
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
@@ -288,7 +295,7 @@ impl App {
     pub fn undo(&mut self) {
         // Undo during a change cancels just that change.
         if self.editor.is_some() {
-            self.finish_text_editor(false);
+            self.finish_text_editor(Ending::Discard);
             return;
         }
         self.finish_adjust();
@@ -312,7 +319,7 @@ impl App {
     pub fn delete_selected(&mut self) {
         if self.editor.is_some() {
             // Undo brings back what was typed. New text just never existed.
-            self.finish_text_editor(!self.is_new_text());
+            self.finish_text_editor(if self.is_new_text() { Ending::Discard } else { Ending::Keep });
         }
         self.finish_adjust();
         let Some(s) = self.selected.take() else { return };
@@ -363,7 +370,7 @@ impl App {
         self.canvas.go_to = Some(added[0]);
         self.sidebar.select(added);
         // Do not hide the error of a file that failed next to one that worked.
-        if self.message.as_ref().is_none_or(|m| !m.is_error) || names.len() == paths.len() {
+        if self.message.as_ref().is_none_or(|m| m.kind == MessageKind::Hint) || names.len() == paths.len() {
             self.notify(format!("Added {pages} from {}", names.join(", ")));
         }
     }
@@ -416,10 +423,10 @@ impl App {
         let zoom_out = hit(&cmd(Key::Minus));
         let zoom_reset = hit(&cmd(Key::Num0));
         if save_as {
-            self.save(true);
+            self.save_as();
         }
         if save {
-            self.save(false);
+            self.save();
         }
         if redo {
             self.redo();
@@ -527,10 +534,10 @@ impl App {
             }
             ui.add_enabled_ui(has_file, |ui| {
                 if ui.add_enabled(dirty, egui::Button::new("Save")).on_hover_text(save_tip).clicked() {
-                    self.save(false);
+                    self.save();
                 }
                 if ui.button("Save as…").on_hover_text(save_as_tip).clicked() {
-                    self.save(true);
+                    self.save_as();
                 }
                 if ui.button("Print…").on_hover_text(print_tip).clicked() {
                     self.print();
@@ -606,7 +613,7 @@ impl App {
         match choice {
             Some(0) => {
                 self.confirm = None;
-                if self.save(false) {
+                if self.save() {
                     self.proceed(next);
                 }
             }
@@ -630,7 +637,10 @@ impl App {
             .order(egui::Order::Foreground)
             .sense(egui::Sense::click())
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0]);
-        let fill = if m.is_error { Color32::from_rgb(176, 42, 48) } else { Color32::from_gray(45) };
+        let fill = match m.kind {
+            MessageKind::Error => Color32::from_rgb(176, 42, 48),
+            MessageKind::Hint => Color32::from_gray(45),
+        };
         let clicked = area
             .show(ui.ctx(), |ui| {
                 egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 9)).show(

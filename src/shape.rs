@@ -1,9 +1,9 @@
 //! Lines, boxes and other shapes. Many programs put a single line together from
 //! several pieces, and a box from many more. One click takes all of them.
 
-use crate::geom::{Affine, Quad, quad_center, quad_contains, quad_of};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::lexer::Token;
-use crate::scene::{Bounds, Paint, Scene, Selection};
+use crate::scene::{Bounds, Paint, Rgb, Scene, Selection};
 
 /// Up to this thickness (points), something long is a line and not an area.
 const THICK: f64 = 6.0;
@@ -30,19 +30,19 @@ pub struct Shape {
     pub height: f64,
     /// Of its lines, if it has any.
     pub thickness: Option<f64>,
-    pub fill: Option<[f32; 3]>,
-    pub stroke: Option<[f32; 3]>,
+    pub fill: Option<Rgb>,
+    pub stroke: Option<Rgb>,
 }
 
 /// New colors and thickness. `None` leaves them as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
-    pub fill: Option<[f32; 3]>,
-    pub stroke: Option<[f32; 3]>,
+    pub fill: Option<Rgb>,
+    pub stroke: Option<Rgb>,
     pub thickness: Option<f64>,
 }
 
-type Points = Vec<(f64, f64)>;
+type Points = Vec<Point>;
 
 impl Shape {
     /// The shape that some drawings are together.
@@ -117,7 +117,7 @@ impl Shape {
     }
 
     /// Where a point of this shape is after the change to another one.
-    pub fn follow(&self, to: &Shape, p: (f64, f64)) -> (f64, f64) {
+    pub fn follow(&self, to: &Shape, p: Point) -> Point {
         let Some(inverse) = self.frame.invert() else { return p };
         let (x, y) = inverse.apply(p);
         // The sides of a box keep their thickness when it grows.
@@ -149,11 +149,11 @@ impl Shape {
 
 /// Stretch what is in a quad by factors along its sides. What is at `fixed`
 /// (0 to 1 in both directions) stays there.
-pub fn stretch(quad: &Quad, (kx, ky): (f64, f64), fixed: (f64, f64)) -> Affine {
+pub fn stretch(quad: &Quad, (kx, ky): (f64, f64), fixed: Point) -> Affine {
     let (dx, dy) = (quad[1].0 - quad[0].0, quad[1].1 - quad[0].1);
     let turn = Affine::rotate_deg(dy.atan2(dx).to_degrees());
     let across = (quad[3].0 - quad[0].0, quad[3].1 - quad[0].1);
-    let at = |i: fn((f64, f64)) -> f64| i(quad[0]) + fixed.0 * i((dx, dy)) + fixed.1 * i(across);
+    let at = |i: fn(Point) -> f64| i(quad[0]) + fixed.0 * i((dx, dy)) + fixed.1 * i(across);
     let back = Affine::rotate_deg(-dy.atan2(dx).to_degrees());
     back.then(&Affine::scale(kx, ky)).then(&turn).around((at(|p| p.0), at(|p| p.1)))
 }
@@ -207,7 +207,7 @@ fn outline(scene: &Scene, i: usize) -> Vec<Points> {
                 };
                 path.extend((1..=STEPS).map(|s| {
                     let t = s as f64 / STEPS as f64;
-                    let mix = |i: fn(&(f64, f64)) -> f64| {
+                    let mix = |i: fn(&Point) -> f64| {
                         let u = 1.0 - t;
                         u * u * u * i(&start) + 3.0 * u * u * t * i(&a) + 3.0 * u * t * t * i(&b) + t * t * t * i(end)
                     };
@@ -227,14 +227,14 @@ fn direction(scene: &Scene, i: usize) -> Option<f64> {
     if d.ops.len() > 8 {
         return None;
     }
-    let sides: Vec<(f64, f64)> = outline(scene, i)
+    let sides: Vec<Point> = outline(scene, i)
         .iter()
         .flat_map(|path| path.windows(2).map(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1)).collect::<Points>())
         .filter(|(x, y)| x.hypot(*y) > 1e-3)
         .collect();
     let longest = sides.iter().max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))?;
     let length = longest.0.hypot(longest.1);
-    let fits = |(x, y): &(f64, f64)| {
+    let fits = |(x, y): &Point| {
         let size = length * x.hypot(*y);
         let (along, across) = ((x * longest.0 + y * longest.1) / size, (x * longest.1 - y * longest.0) / size);
         along.abs() < 0.01 || across.abs() < 0.01
@@ -403,21 +403,38 @@ fn whole(scene: &Scene, i: usize) -> Vec<usize> {
     members
 }
 
+/// What counts as inside where a path overlaps itself.
+#[derive(Clone, Copy, PartialEq)]
+enum FillRule {
+    NonZero,
+    EvenOdd,
+}
+
+impl FillRule {
+    /// Of an operator that fills a path.
+    fn of(name: &[u8]) -> Self {
+        if name.ends_with(b"*") { FillRule::EvenOdd } else { FillRule::NonZero }
+    }
+}
+
 /// Whether a point is inside of a path.
-fn is_inside(paths: &[Points], (x, y): (f64, f64), even_odd: bool) -> bool {
+fn is_inside(paths: &[Points], (x, y): Point, rule: FillRule) -> bool {
     let mut winding = 0;
     for path in paths {
         let closing = path.last().copied().zip(path.first().copied());
         for (a, b) in path.windows(2).map(|w| (w[0], w[1])).chain(closing) {
             if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) {
-                winding += if even_odd || b.1 > a.1 { 1 } else { -1 };
+                winding += if rule == FillRule::EvenOdd || b.1 > a.1 { 1 } else { -1 };
             }
         }
     }
-    if even_odd { winding % 2 != 0 } else { winding != 0 }
+    match rule {
+        FillRule::EvenOdd => winding % 2 != 0,
+        FillRule::NonZero => winding != 0,
+    }
 }
 
-fn distance((x, y): (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+fn distance((x, y): Point, a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let t = ((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-12);
     let t = t.clamp(0.0, 1.0);
@@ -425,7 +442,7 @@ fn distance((x, y): (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// Whether there is something to see of a drawing at a point.
-fn covers(scene: &Scene, i: usize, p: (f64, f64), slack: f64) -> bool {
+fn covers(scene: &Scene, i: usize, p: Point, slack: f64) -> bool {
     let d = &scene.drawings[i];
     let (a, page) = (&d.area, &scene.page_box);
     let Some(paint) = &d.paint else { return false };
@@ -445,17 +462,17 @@ fn covers(scene: &Scene, i: usize, p: (f64, f64), slack: f64) -> bool {
     // White inside of a box looks like the page.
     let fills = paint.fill.is_some_and(|c| c != [1.0; 3]);
     let last = &scene.streams[d.stream].ops[d.ops.end - 1].name;
-    fills && is_inside(&paths, p, last.ends_with(b"*")) || paths.iter().any(|path| near(path, reach))
+    fills && is_inside(&paths, p, FillRule::of(last)) || paths.iter().any(|path| near(path, reach))
 }
 
 /// What is under a point where there is no text: the topmost picture or shape.
-pub fn hit(scene: &Scene, p: (f64, f64), slack: f64) -> Option<Selection> {
+pub fn hit(scene: &Scene, p: Point, slack: f64) -> Option<Selection> {
     // From the page down to the operator, in the order in which they are painted.
     let order = |mut stream: usize, op: usize| {
         let mut path = vec![op];
-        while let Some((parent, op)) = scene.streams[stream].parent {
-            path.insert(0, op);
-            stream = parent;
+        while let Some(shown_by) = scene.streams[stream].parent {
+            path.insert(0, shown_by.op);
+            stream = shown_by.stream;
         }
         path
     };

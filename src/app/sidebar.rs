@@ -1,6 +1,7 @@
 //! Page list: select, reorder, add and delete pages, and drop other PDFs in.
 
 use super::{ACCENT, App, platform};
+use crate::document::Pdf;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, vec2};
 use lopdf::ObjectId;
 use std::collections::HashSet;
@@ -30,11 +31,78 @@ impl SidebarState {
         self.anchor = pages.first().copied();
         self.selected = pages.into_iter().collect();
     }
+
+    /// Something is done with all selected pages if this is one of them, and
+    /// else only with this one.
+    fn select_for_action(&mut self, page: ObjectId) {
+        if !self.selected.contains(&page) {
+            self.select(vec![page]);
+        }
+    }
 }
 
+/// Files that are being dragged over the window, and where if that is known.
+#[derive(Clone, Copy)]
+enum FileDrag {
+    None,
+    Hovering(Option<Pos2>),
+    Dropped(Option<Pos2>),
+}
+
+impl FileDrag {
+    fn of(ctx: &egui::Context) -> Self {
+        let (hovered, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
+        match (hovered, dropped) {
+            (true, _) => FileDrag::Hovering(platform::drop_position(ctx)),
+            (false, true) => FileDrag::Dropped(platform::drop_position(ctx)),
+            (false, false) => FileDrag::None,
+        }
+    }
+
+    fn pos(self) -> Option<Pos2> {
+        match self {
+            FileDrag::None => None,
+            FileDrag::Hovering(pos) | FileDrag::Dropped(pos) => pos,
+        }
+    }
+
+    fn is_hovering(self) -> bool {
+        matches!(self, FileDrag::Hovering(_))
+    }
+}
+
+/// What the user did in the page list during this frame.
+#[derive(Default)]
+struct ListInput {
+    clicked: Option<ObjectId>,
+    menu_opened: bool,
+    chosen: Option<MenuEntry>,
+    /// Where something dropped right now would be inserted.
+    drop_at: Option<usize>,
+}
+
+enum MenuEntry {
+    DeletePages,
+    AddPageAfter(ObjectId),
+}
+
+/// Height of the page number below a page.
 const LABEL: f32 = 20.0;
 const GAP: f32 = 12.0;
 const HEADING: f32 = 40.0;
+/// Space beside the pages, for both sides together.
+const SIDES: f32 = 34.0;
+/// Pages are at most this much higher than the list is wide, because long
+/// strips (receipts) must not fill all of it.
+const HIGHEST: f64 = 1.8;
+/// Something dragged closer than this to the edge of the list scrolls it.
+const SCROLL_EDGE: f32 = 45.0;
+/// It may also be this far below the list.
+const SCROLL_BELOW: f32 = 60.0;
+/// Points per second.
+const SCROLL_SPEED: f32 = 700.0;
+/// Pages this close to the visible part are drawn in advance.
+const NEAR: f32 = 600.0;
 
 /// "Page 3" or "Pages 2, 5–7".
 fn page_numbers(pages: &[ObjectId], ids: &HashSet<ObjectId>) -> String {
@@ -83,10 +151,8 @@ impl App {
     }
 
     pub(super) fn show_sidebar(&mut self, ui: &mut Ui) {
-        let hovered = self.ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let dropped = self.ctx.input(|i| !i.raw.dropped_files.is_empty());
-        let file_pos = if hovered || dropped { platform::drop_position(&self.ctx) } else { None };
-        if hovered {
+        let files = FileDrag::of(&self.ctx);
+        if files.is_hovering() {
             // The pointer moves without any events during a file drag.
             self.ctx.request_repaint_after_secs(0.03);
         }
@@ -128,7 +194,7 @@ impl App {
                 ui.add_space(3.0);
             });
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-                self.page_list(ui, file_pos, hovered);
+                self.page_list(ui, files);
             });
         });
     }
@@ -144,189 +210,200 @@ impl App {
         }
     }
 
-    fn page_list(&mut self, ui: &mut Ui, file_pos: Option<Pos2>, hovered: bool) {
+    fn page_list(&mut self, ui: &mut Ui, files: FileDrag) {
         let Some(open) = &self.open else { return };
         let pages = open.pdf.pages().to_vec();
         let area = ui.max_rect();
-        let width = area.width() - 34.0;
-        let sizes: Vec<Vec2> = pages
-            .iter()
-            .map(|p| {
-                let (w, h) = open.pdf.page_box(*p).size();
-                // Long strips (receipts) must not fill the whole list.
-                let k = (width as f64 / w).min(width as f64 * 1.8 / h);
-                vec2((w * k) as f32, (h * k) as f32)
-            })
-            .collect();
+        let sizes = thumb_sizes(&open.pdf, area.width() - SIDES);
+        let dragged_to = if self.sidebar.dragging { self.ctx.input(|i| i.pointer.latest_pos()) } else { files.pos() };
+        let scroll = if self.sidebar.dragging || files.is_hovering() { self.edge_scroll(area, dragged_to) } else { 0.0 };
 
-        let mut clicked = None;
-        let (mut menu_opened, mut delete, mut add_after) = (false, false, None);
-        let mut drop_at = None;
-        let mut near = HashSet::new();
-        let pointer = self.ctx.input(|i| i.pointer.latest_pos());
-        let current = pages.get(self.canvas.current).copied();
-        let follow = current != self.sidebar.last_current;
-        self.sidebar.last_current = current;
-
-        // Scroll along when something is dragged to the edge of the list.
-        let drag_pos = if self.sidebar.dragging { pointer } else { file_pos };
-        let mut scroll = 0.0;
-        if let Some(p) = drag_pos.filter(|p| area.x_range().contains(p.x) && (hovered || self.sidebar.dragging)) {
-            let speed = 700.0 * self.ctx.input(|i| i.stable_dt).min(0.05);
-            if p.y < area.top() + 45.0 {
-                scroll = speed;
-            } else if p.y > area.bottom() - 45.0 && p.y < area.bottom() + 60.0 {
-                scroll = -speed;
-            }
-            if scroll != 0.0 {
-                self.ctx.request_repaint();
-            }
-        }
-
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let list = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if scroll != 0.0 {
                 ui.scroll_with_delta(vec2(0.0, scroll));
             }
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.add_space(GAP);
-            let mut middles = vec![];
-            let mut top = ui.cursor().top();
-            let first_top = top;
-            for (i, (page, size)) in pages.iter().zip(&sizes).enumerate() {
-                let cell = vec2(ui.available_width(), size.y + LABEL + GAP);
-                let (cell, r) = ui.allocate_exact_size(cell, Sense::click_and_drag());
-                let rect = Rect::from_min_size(Pos2::new(cell.center().x - size.x / 2.0, cell.top()), *size);
-                middles.push(cell.top() + (size.y + LABEL) / 2.0);
-                top = cell.bottom();
-                if follow && Some(*page) == current && !self.sidebar.dragging {
-                    ui.scroll_to_rect(cell, None);
-                }
-                if ui.is_rect_visible(cell.expand(600.0)) {
-                    near.insert(*page);
-                }
-                if ui.is_rect_visible(cell) {
-                    ui.painter().rect_filled(rect, 0, Color32::WHITE);
-                    if let Some(open) = &self.open {
-                        self.textures.thumb(ui, &open.pdf, *page, rect);
-                    }
-                    let chosen = self.sidebar.selected.contains(page);
-                    let (stroke, color) = if chosen {
-                        (egui::Stroke::new(3.0, ACCENT), ACCENT)
-                    } else if Some(*page) == current {
-                        (egui::Stroke::new(1.5, ui.visuals().strong_text_color()), ui.visuals().strong_text_color())
-                    } else {
-                        (egui::Stroke::new(1.0, Color32::from_gray(140)), ui.visuals().weak_text_color())
-                    };
-                    ui.painter().rect_stroke(rect, 1, stroke, StrokeKind::Outside);
-                    let at = Pos2::new(cell.center().x, rect.bottom() + 4.0);
-                    ui.painter().text(at, Align2::CENTER_TOP, i + 1, FontId::proportional(12.0), color);
-                }
-                if r.clicked() {
-                    clicked = Some(*page);
-                }
-                if r.secondary_clicked() {
-                    // The menu is for all selected pages if this is one of them.
-                    if !self.sidebar.selected.contains(page) {
-                        self.sidebar.select(vec![*page]);
-                    }
-                    menu_opened = true;
-                }
-                r.context_menu(|ui| {
-                    let n = self.sidebar.selected.len();
-                    let text = if n > 1 { format!("Delete {n} pages") } else { "Delete page".into() };
-                    let button = ui.add_enabled(n < pages.len(), egui::Button::new(text));
-                    if button.on_disabled_hover_text("A PDF needs at least one page.").clicked() {
-                        delete = true;
-                        ui.close();
-                    }
-                    let button = ui.button("Add empty page");
-                    if button.on_hover_text("Right after this page, in the same size").clicked() {
-                        add_after = Some(*page);
-                        ui.close();
-                    }
-                });
-                if r.drag_started() {
-                    if !self.sidebar.selected.contains(page) {
-                        self.sidebar.select(vec![*page]);
-                    }
-                    self.sidebar.dragging = true;
-                }
-            }
-
-            // Where would something dropped right now end up?
-            // The heading counts as the space above the first page shown.
-            let mut target = area.expand(4.0);
-            target.min.y -= HEADING;
-            let pos = drag_pos.filter(|p| target.contains(*p));
-            if let Some(p) = pos {
-                let at = middles.iter().filter(|m| **m < p.y).count();
-                let y = if at == 0 {
-                    first_top - GAP / 2.0
-                } else if at < pages.len() {
-                    middles[at] - (sizes[at].y + LABEL) / 2.0 - GAP / 2.0
-                } else {
-                    top - GAP / 2.0
-                };
-                let line = Rect::from_center_size(Pos2::new(area.center().x, y), vec2(area.width() - 16.0, 4.0));
-                ui.painter().rect_filled(line, 2, ACCENT);
-                drop_at = Some(at);
-            }
+            let mut input = ListInput::default();
+            let cells = self.draw_pages(ui, &pages, &sizes, &mut input);
+            input.drop_at = drop_target(ui, area, dragged_to, &cells);
+            input
         });
-        if hovered && drop_at.is_some() {
+        let input = list.inner;
+        if files.is_hovering() && input.drop_at.is_some() {
             ui.painter().rect_stroke(area.shrink(1.0), 4, (2.0, ACCENT), StrokeKind::Inside);
         }
+        if files.is_hovering() || files.pos().is_some() {
+            self.sidebar.file_target = input.drop_at;
+        }
+        self.apply_list_input(input, &pages);
+    }
 
+    /// How far to scroll along when something is dragged to the edge of the list.
+    fn edge_scroll(&self, area: Rect, dragged_to: Option<Pos2>) -> f32 {
+        let Some(p) = dragged_to.filter(|p| area.x_range().contains(p.x)) else { return 0.0 };
+        let step = SCROLL_SPEED * self.ctx.input(|i| i.stable_dt).min(0.05);
+        let scroll = if p.y < area.top() + SCROLL_EDGE {
+            step
+        } else if p.y > area.bottom() - SCROLL_EDGE && p.y < area.bottom() + SCROLL_BELOW {
+            -step
+        } else {
+            0.0
+        };
+        if scroll != 0.0 {
+            self.ctx.request_repaint();
+        }
+        scroll
+    }
+
+    /// Returns the place of every page together with its number.
+    fn draw_pages(&mut self, ui: &mut Ui, pages: &[ObjectId], sizes: &[Vec2], input: &mut ListInput) -> Vec<Rect> {
+        let current = pages.get(self.canvas.current).copied();
+        let follow = current != self.sidebar.last_current;
+        self.sidebar.last_current = current;
+        self.canvas.near_thumbs.clear();
+        let mut cells = vec![];
+        for (i, (&page, size)) in pages.iter().zip(sizes).enumerate() {
+            let cell = vec2(ui.available_width(), size.y + LABEL + GAP);
+            let (cell, r) = ui.allocate_exact_size(cell, Sense::click_and_drag());
+            cells.push(cell);
+            let is_current = Some(page) == current;
+            if follow && is_current && !self.sidebar.dragging {
+                ui.scroll_to_rect(cell, None);
+            }
+            if ui.is_rect_visible(cell.expand(NEAR)) {
+                self.canvas.near_thumbs.insert(page);
+            }
+            if ui.is_rect_visible(cell) {
+                let rect = Rect::from_min_size(Pos2::new(cell.center().x - size.x / 2.0, cell.top()), *size);
+                self.draw_page(ui, page, rect, i + 1, is_current);
+            }
+            if r.clicked() {
+                input.clicked = Some(page);
+            }
+            if r.secondary_clicked() {
+                self.sidebar.select_for_action(page);
+                input.menu_opened = true;
+            }
+            r.context_menu(|ui| {
+                if let Some(entry) = page_menu(ui, page, self.sidebar.selected.len(), pages.len()) {
+                    input.chosen = Some(entry);
+                    ui.close();
+                }
+            });
+            if r.drag_started() {
+                self.sidebar.select_for_action(page);
+                self.sidebar.dragging = true;
+            }
+        }
+        cells
+    }
+
+    fn draw_page(&mut self, ui: &Ui, page: ObjectId, rect: Rect, number: usize, is_current: bool) {
+        ui.painter().rect_filled(rect, 0, Color32::WHITE);
+        if let Some(open) = &self.open {
+            self.textures.thumb(ui, &open.pdf, page, rect);
+        }
+        let visuals = ui.visuals();
+        let (width, border, label) = if self.sidebar.selected.contains(&page) {
+            (3.0, ACCENT, ACCENT)
+        } else if is_current {
+            (1.5, visuals.strong_text_color(), visuals.strong_text_color())
+        } else {
+            (1.0, Color32::from_gray(140), visuals.weak_text_color())
+        };
+        ui.painter().rect_stroke(rect, 1, (width, border), StrokeKind::Outside);
+        let at = Pos2::new(rect.center().x, rect.bottom() + 4.0);
+        ui.painter().text(at, Align2::CENTER_TOP, number, FontId::proportional(12.0), label);
+    }
+
+    fn apply_list_input(&mut self, input: ListInput, pages: &[ObjectId]) {
         if self.sidebar.dragging {
             self.ctx.set_cursor_icon(CursorIcon::Grabbing);
             if !self.ctx.input(|i| i.pointer.any_down()) {
                 self.sidebar.dragging = false;
-                if let Some(at) = drop_at {
-                    self.finish_edits();
-                    if let Some(open) = &mut self.open {
-                        let from = page_numbers(&pages, &self.sidebar.selected);
-                        open.pdf.move_pages(&self.sidebar.selected, at);
-                        let to = page_numbers(open.pdf.pages(), &self.sidebar.selected);
-                        open.pdf.commit_about("Move pages", format!("{from} → {to}"));
-                    }
+                if let Some(at) = input.drop_at {
+                    self.move_selected_pages(at, pages);
                 }
             }
         }
-        if hovered || file_pos.is_some() {
-            self.sidebar.file_target = drop_at;
-        }
-
-        if clicked.is_some() || menu_opened || self.sidebar.dragging {
+        if input.clicked.is_some() || input.menu_opened || self.sidebar.dragging {
             self.sidebar.active = true;
         }
-        if menu_opened {
+        if input.menu_opened {
             self.finish_edits();
             self.selected = None;
         }
-        if delete {
-            self.delete_pages();
+        match input.chosen {
+            Some(MenuEntry::DeletePages) => self.delete_pages(),
+            Some(MenuEntry::AddPageAfter(page)) => self.add_page(page),
+            None => {}
         }
-        if let Some(page) = add_after {
-            self.add_page(page);
+        if let Some(page) = input.clicked {
+            self.click_page(page, pages);
         }
-        if let Some(page) = clicked {
-            self.finish_edits();
-            self.selected = None;
-            let mods = self.ctx.input(|i| i.modifiers);
-            let index = |p: ObjectId| pages.iter().position(|q| *q == p);
-            if mods.command {
-                if !self.sidebar.selected.remove(&page) {
-                    self.sidebar.selected.insert(page);
-                }
-                self.sidebar.anchor = Some(page);
-            } else if let (true, Some(a), Some(b)) =
-                (mods.shift, self.sidebar.anchor.and_then(index), index(page))
-            {
-                self.sidebar.selected = pages[a.min(b)..=a.max(b)].iter().copied().collect();
-            } else {
-                self.sidebar.select(vec![page]);
-                self.canvas.go_to = Some(page);
-            }
-        }
-        self.canvas.near_thumbs = near;
     }
+
+    fn move_selected_pages(&mut self, at: usize, pages: &[ObjectId]) {
+        self.finish_edits();
+        let Some(open) = &mut self.open else { return };
+        let from = page_numbers(pages, &self.sidebar.selected);
+        open.pdf.move_pages(&self.sidebar.selected, at);
+        let to = page_numbers(open.pdf.pages(), &self.sidebar.selected);
+        open.pdf.commit_about("Move pages", format!("{from} → {to}"));
+    }
+
+    fn click_page(&mut self, page: ObjectId, pages: &[ObjectId]) {
+        self.finish_edits();
+        self.selected = None;
+        let mods = self.ctx.input(|i| i.modifiers);
+        let index = |p: ObjectId| pages.iter().position(|q| *q == p);
+        if mods.command {
+            if !self.sidebar.selected.remove(&page) {
+                self.sidebar.selected.insert(page);
+            }
+            self.sidebar.anchor = Some(page);
+        } else if let (true, Some(a), Some(b)) = (mods.shift, self.sidebar.anchor.and_then(index), index(page)) {
+            self.sidebar.selected = pages[a.min(b)..=a.max(b)].iter().copied().collect();
+        } else {
+            self.sidebar.select(vec![page]);
+            self.canvas.go_to = Some(page);
+        }
+    }
+}
+
+fn thumb_sizes(pdf: &Pdf, width: f32) -> Vec<Vec2> {
+    let size = |page: &ObjectId| {
+        let (w, h) = pdf.page_box(*page).size();
+        let k = (width as f64 / w).min(width as f64 * HIGHEST / h);
+        vec2((w * k) as f32, (h * k) as f32)
+    };
+    pdf.pages().iter().map(size).collect()
+}
+
+fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize) -> Option<MenuEntry> {
+    let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
+    let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
+    let delete = delete.on_disabled_hover_text("A PDF needs at least one page.").clicked();
+    let add = ui.button("Add empty page").on_hover_text("Right after this page, in the same size").clicked();
+    if delete {
+        Some(MenuEntry::DeletePages)
+    } else {
+        add.then_some(MenuEntry::AddPageAfter(page))
+    }
+}
+
+/// Shows where something dropped right now would end up, and returns in front of
+/// which page that is.
+fn drop_target(ui: &Ui, area: Rect, dragged_to: Option<Pos2>, cells: &[Rect]) -> Option<usize> {
+    // The heading counts as the space above the first page shown.
+    let mut target = area.expand(4.0);
+    target.min.y -= HEADING;
+    let p = dragged_to.filter(|p| target.contains(*p))?;
+    let middle = |cell: &Rect| cell.top() + (cell.height() - GAP) / 2.0;
+    let at = cells.iter().filter(|cell| middle(cell) < p.y).count();
+    let y = cells.get(at).map_or(cells.last()?.bottom(), Rect::top) - GAP / 2.0;
+    let line = Rect::from_center_size(Pos2::new(area.center().x, y), vec2(area.width() - 16.0, 4.0));
+    ui.painter().rect_filled(line, 2, ACCENT);
+    Some(at)
 }

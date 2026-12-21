@@ -1,8 +1,8 @@
 //! Properties of the selected element, with exact numbers.
 
 use super::{ACCENT, App, adjust::Placement};
-use crate::geom::{Affine, Quad};
-use crate::scene::Selection;
+use crate::geom::{Affine, Point, Quad};
+use crate::scene::{Rgb, Selection};
 use crate::shape::{Kind, Shape, stretch};
 use eframe::egui::{self, Align, Color32, DragValue, Id, Layout, Rect, Response, Ui};
 
@@ -21,7 +21,7 @@ pub struct Typing {
 }
 
 /// Top left corner of the element's bounding box as displayed, in points.
-fn top_left(view: &Affine, quad: &Quad) -> (f64, f64) {
+fn top_left(view: &Affine, quad: &Quad) -> Point {
     let v = quad.map(|p| view.apply(p));
     (v.iter().map(|p| p.0).fold(f64::MAX, f64::min), v.iter().map(|p| p.1).fold(f64::MAX, f64::min))
 }
@@ -32,7 +32,7 @@ fn points(v: &mut f64) -> DragValue<'_> {
 
 /// Colors in a PDF are the numbers on the screen, not amounts of light, for
 /// which egui takes numbers with a fraction.
-fn color_button(ui: &mut Ui, color: &mut [f32; 3]) -> bool {
+fn color_button(ui: &mut Ui, color: &mut Rgb) -> bool {
     let mut bytes = color.map(|v| (v * 255.0).round() as u8);
     let has_changed = ui.color_edit_button_srgb(&mut bytes).changed();
     if has_changed {
@@ -208,7 +208,7 @@ impl App {
     }
 
     /// Color and font of the selected or edited text.
-    fn look(&mut self, sel: &Selection) -> Option<([f32; 3], String)> {
+    fn look(&mut self, sel: &Selection) -> Option<(Rgb, String)> {
         if self.editor.is_some() {
             return self.typed_look();
         }

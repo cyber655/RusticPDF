@@ -51,7 +51,7 @@ impl Affine {
     }
 
     /// The same transform, performed around the point `p`.
-    pub fn around(&self, p: (f64, f64)) -> Affine {
+    pub fn around(&self, p: Point) -> Affine {
         Affine::translate(-p.0, -p.1).then(self).then(&Affine::translate(p.0, p.1))
     }
 
@@ -80,12 +80,12 @@ impl Affine {
         ))
     }
 
-    pub fn apply(&self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub fn apply(&self, (x, y): Point) -> Point {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
     }
 
     /// Transform a direction (no translation).
-    pub fn apply_vec(&self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub fn apply_vec(&self, (x, y): Point) -> Point {
         (self.a * x + self.c * y, self.b * x + self.d * y)
     }
 
@@ -95,20 +95,23 @@ impl Affine {
     }
 }
 
+/// Horizontal and vertical position, or a distance in these directions.
+pub type Point = (f64, f64);
+
 /// Corners of an element: bottom-left, bottom-right, top-right, top-left in
 /// the element's own orientation.
-pub type Quad = [(f64, f64); 4];
+pub type Quad = [Point; 4];
 
 pub fn quad_of(m: &Affine, x0: f64, y0: f64, x1: f64, y1: f64) -> Quad {
     [m.apply((x0, y0)), m.apply((x1, y0)), m.apply((x1, y1)), m.apply((x0, y1))]
 }
 
-pub fn quad_center(q: &Quad) -> (f64, f64) {
+pub fn quad_center(q: &Quad) -> Point {
     ((q[0].0 + q[2].0) / 2.0, (q[0].1 + q[2].1) / 2.0)
 }
 
 /// Point-in-convex-quad test, for either winding, with `slack` units of margin.
-pub fn quad_contains(q: &Quad, p: (f64, f64), slack: f64) -> bool {
+pub fn quad_contains(q: &Quad, p: Point, slack: f64) -> bool {
     let area: f64 =
         (0..4).map(|i| (q[i], q[(i + 1) % 4])).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };

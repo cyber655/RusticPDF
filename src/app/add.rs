@@ -1,5 +1,6 @@
 //! The "Add" menu: new text and pictures.
 
+use super::canvas::PlacedPage;
 use super::{ACCENT, App, Selected};
 use crate::edit::{self, NewText};
 use crate::picture::{ENDINGS, NewPicture};
@@ -75,9 +76,9 @@ impl App {
     }
 
     /// The next click on a page decides where new text goes.
-    pub(super) fn place_text(&mut self, ui: &Ui, bg: &egui::Response, on_page: Option<(ObjectId, Rect)>) {
+    pub(super) fn place_text(&mut self, ui: &Ui, bg: &egui::Response, on_page: Option<PlacedPage>) {
         let pointer = bg.hover_pos().or(bg.interact_pointer_pos());
-        let (Some(pos), Some((page, rect))) = (pointer, on_page) else { return };
+        let (Some(pos), Some(PlacedPage { id: page, rect })) = (pointer, on_page) else { return };
         let Some(scene) = self.scene(page) else { return };
         let zoom = self.canvas.zoom;
         let text = new_text(&scene, rect, zoom, pos);
@@ -92,7 +93,7 @@ impl App {
     }
 
     /// Start new text at a screen position on a page.
-    pub(super) fn type_new_text_at(&mut self, pos: Pos2, (page, rect): (ObjectId, Rect)) {
+    pub(super) fn type_new_text_at(&mut self, pos: Pos2, PlacedPage { id: page, rect }: PlacedPage) {
         if let Some(scene) = self.scene(page) {
             self.type_new_text(page, new_text(&scene, rect, self.canvas.zoom, pos));
         }

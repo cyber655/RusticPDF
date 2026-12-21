@@ -103,6 +103,13 @@ pub struct PageBox {
     pub rotate: i64,
 }
 
+/// What a page consists of.
+pub struct PageContent {
+    pub data: Vec<u8>,
+    /// False if a part is damaged and missing here.
+    pub complete: bool,
+}
+
 impl PageBox {
     /// Size as displayed.
     pub fn size(&self) -> (f64, f64) {
@@ -314,14 +321,13 @@ impl Pdf {
         }
     }
 
-    /// Content streams of a page, joined the way viewers read them, and
-    /// whether that is all: damaged parts are left out.
-    pub fn page_content(&self, id: ObjectId) -> (Vec<u8>, bool) {
-        let (mut out, mut complete) = (vec![], true);
+    /// Content streams of a page, joined the way viewers read them.
+    pub fn page_content(&self, id: ObjectId) -> PageContent {
+        let (mut data, mut complete) = (vec![], true);
         let mut add = |o: &Object| {
             if let Some(d) = self.doc.stream_data(o) {
-                out.extend_from_slice(&d);
-                out.push(b'\n');
+                data.extend_from_slice(&d);
+                data.push(b'\n');
             } else if matches!(self.doc.deref(o), Object::Stream(_)) {
                 complete = false;
             }
@@ -331,7 +337,7 @@ impl Pdf {
             Some(o) => add(o),
             None => {}
         }
-        (out, complete)
+        PageContent { data, complete }
     }
 
     // ---- journal ---------------------------------------------------------

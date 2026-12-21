@@ -894,6 +894,116 @@ fn empty_pages_are_added_with_a_right_click() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// Where the numbers below the pages in the list are, by page.
+fn page_labels(h: &mut Ui) -> std::collections::BTreeMap<usize, Pos2> {
+    let label = |s: &egui::epaint::ClippedShape| match &s.shape {
+        egui::Shape::Text(t) if t.pos.x < 180.0 && s.clip_rect.contains(t.pos) => Some((t.galley.text().parse().ok()?, t.pos)),
+        _ => None,
+    };
+    h.output().shapes.iter().filter_map(label).collect()
+}
+
+/// A point on a page in the list, counted from 1.
+fn thumb(h: &mut Ui, number: usize) -> Pos2 {
+    page_labels(h)[&number] - vec2(0.0, 20.0)
+}
+
+fn click_with(h: &mut Ui, pos: Pos2, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    button(h, pos, true, modifiers);
+    button(h, pos, false, modifiers);
+    h.event_modifiers(Event::PointerMoved(pos), Modifiers::NONE);
+    h.run_steps(2);
+}
+
+fn open_blank<'a>(name: &str, sizes: &[(i32, i32)]) -> (Ui<'a>, Vec<lopdf::ObjectId>) {
+    let mut h = open_page(blank(name, sizes));
+    let pages = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    (h, pages)
+}
+
+#[test]
+fn several_pages_are_selected_with_command_and_shift() {
+    let after = |name: &str, clicks: &[(usize, Modifiers)]| {
+        let (mut h, old) = open_blank(name, &[(595, 300); 6]);
+        for (number, modifiers) in clicks {
+            let at = thumb(&mut h, *number);
+            click_with(&mut h, at, *modifiers);
+        }
+        keys(&mut h, Key::Delete, 1);
+        let left = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+        old.iter().enumerate().filter(|(_, p)| !left.contains(p)).map(|(i, _)| i + 1).collect::<Vec<_>>()
+    };
+    let (none, shift, command) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND);
+    assert_eq!(after("shift", &[(2, none), (4, shift)]), [2, 3, 4]);
+    assert_eq!(after("shift_up", &[(5, none), (3, shift)]), [3, 4, 5]);
+    assert_eq!(after("toggle", &[(1, none), (3, command), (1, command)]), [3]);
+    assert_eq!(after("anchor", &[(1, none), (3, command), (5, shift)]), [3, 4, 5]);
+}
+
+#[test]
+fn selected_pages_are_dragged_together() {
+    let (mut h, old) = open_blank("drag_two", &[(595, 300); 5]);
+    let (first, second, last) = (thumb(&mut h, 1), thumb(&mut h, 2), thumb(&mut h, 5));
+    click(&mut h, first);
+    click_with(&mut h, second, Modifiers::COMMAND);
+    let end = last + vec2(0.0, 60.0);
+    drag(&mut h, first, &[first + vec2(0.0, 30.0), end - vec2(0.0, 5.0), end]);
+    assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), [old[2], old[3], old[4], old[0], old[1]]);
+}
+
+#[test]
+fn page_list_scrolls_while_a_page_is_dragged_to_its_edge() {
+    let (mut h, old) = open_blank("edge_scroll", &[(595, 300); 20]);
+    let first = thumb(&mut h, 1);
+    let (last_shown, _) = page_labels(&mut h).pop_last().unwrap();
+    let bottom = Pos2::new(first.x, app(&mut h).page_area().bottom() - 50.0);
+    h.event(Event::PointerMoved(first));
+    h.step();
+    button(&mut h, first, true, Modifiers::NONE);
+    for y in [30.0, 60.0] {
+        h.event(Event::PointerMoved(first + vec2(0.0, y)));
+        h.step();
+    }
+    h.event(Event::PointerMoved(bottom));
+    h.run_steps(90);
+    button(&mut h, bottom, false, Modifiers::NONE);
+    h.run_steps(2);
+    let new = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
+    let at = new.iter().position(|p| *p == old[0]).unwrap() + 1;
+    assert!(at > last_shown + 2, "dropped at {at}, {last_shown} were visible before");
+}
+
+#[test]
+fn page_list_follows_the_page_in_view() {
+    let (mut h, _) = open_blank("follow", &[(595, 300); 20]);
+    assert!(!page_labels(&mut h).contains_key(&20));
+    wheel(&mut h, -20_000.0);
+    h.run_steps(60);
+    assert!(page_labels(&mut h).contains_key(&20));
+}
+
+#[test]
+fn long_strips_do_not_fill_the_page_list() {
+    let (mut h, _) = open_blank("strip", &[(100, 3000), (595, 842)]);
+    let labels = page_labels(&mut h);
+    let (first, second) = (labels[&1], labels[&2]);
+    assert!(first.y < 350.0 && second.y > first.y, "{first:?} {second:?}");
+}
+
+#[test]
+fn page_menu_takes_the_selection_from_the_page_and_keeps_the_last_page() {
+    let mut h = start(Some("chrome.pdf"));
+    select_picture(&mut h);
+    let only = thumb(&mut h, 1);
+    right_click(&mut h, only);
+    assert!(app(&mut h).selected.is_none());
+    h.get_by_label("Delete page").click();
+    h.run_steps(4);
+    assert!(page_count(&mut h) == 1 && app(&mut h).message_text().is_none(), "the entry does nothing");
+}
+
 #[test]
 fn page_list_is_visible_again_for_every_opened_file() {
     let path = std::env::temp_dir().join(format!("rusticpdf-pages-{}/settings.txt", std::process::id()));
@@ -2210,6 +2320,90 @@ fn a_double_click_marks_the_word() {
         h.run_steps(3);
         assert!(trimmed(&mut h)[0].starts_with("This paragraph has a lot of lines"), "{:?}", trimmed(&mut h));
     }
+}
+
+#[test]
+fn text_is_marked_with_a_shift_click_and_three_clicks() {
+    let mut h = open_paragraph("mark_shift", 0, &PARAGRAPH);
+    cursor_before(&mut h, "few");
+    let to = word(&mut h, "lines") - vec2(3.0, 0.0);
+    h.run_steps(20);
+    click_with(&mut h, to, Modifiers::SHIFT);
+    h.event(Event::Text("x ".into()));
+    h.run_steps(3);
+    assert!(trimmed(&mut h)[0].starts_with("This paragraph has a x lines of"), "{:?}", trimmed(&mut h));
+    h.run_steps(20);
+    let p = word(&mut h, "This");
+    for _ in 0..3 {
+        click(&mut h, p);
+    }
+    h.run_steps(2);
+    h.event(Event::Text("New".into()));
+    h.run_steps(3);
+    assert_eq!(trimmed(&mut h), ["New", "Another paragraph."]);
+}
+
+#[test]
+fn command_with_an_arrow_goes_to_the_ends_of_a_line() {
+    let mut h = open_paragraph("command_arrows", 0, &PARAGRAPH);
+    cursor_before(&mut h, "it ends");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.run_steps(2);
+    type_slowly(&mut h, "!");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowLeft);
+    h.run_steps(2);
+    type_slowly(&mut h, "x");
+    assert_eq!(trimmed(&mut h)[2], "xfile, and it ends here.!");
+}
+
+#[test]
+fn the_cursor_keeps_its_column_only_while_going_up_and_down() {
+    let mut h = open_paragraph("goal", 0, &PARAGRAPH);
+    cursor_before(&mut h, "by the program");
+    // The last line is shorter, but the cursor finds its way back.
+    keys(&mut h, Key::ArrowDown, 1);
+    keys(&mut h, Key::ArrowUp, 1);
+    type_slowly(&mut h, "#");
+    assert!(trimmed(&mut h)[1].contains("#by the"), "{:?}", trimmed(&mut h));
+    keys(&mut h, Key::ArrowUp, 1);
+    keys(&mut h, Key::Home, 1);
+    keys(&mut h, Key::ArrowDown, 1);
+    type_slowly(&mut h, "#");
+    assert!(trimmed(&mut h)[1].starts_with("#at the"), "{:?}", trimmed(&mut h));
+}
+
+#[test]
+fn typing_brings_the_cursor_back_into_view() {
+    let mut h = open_pages("follow_cursor", 0, &[wrapped(72.0, 700.0), wrapped(72.0, 700.0)], None);
+    cursor_before(&mut h, "ends");
+    wheel(&mut h, -500.0);
+    let area = app(&mut h).page_area();
+    let at = word(&mut h, "ends");
+    assert!(!area.contains(at));
+    type_slowly(&mut h, "x");
+    h.run_steps(60);
+    let at = word(&mut h, "xends");
+    assert!(area.contains(at), "{at:?}");
+}
+
+#[test]
+fn text_is_marked_across_two_pages() {
+    let mut h = open_pages("mark_pages", 0, &[wrapped(72.0, 95.0), full_page(2)], None);
+    scroll_to_end_of_first_page(&mut h);
+    type_at_end(&mut h, "ends", LONGER);
+    settle(&mut h);
+    assert_eq!(page_count(&mut h), 3);
+    let s = scene(&mut h, 1);
+    let l = &s.lines[0];
+    let end = l.frame.apply((l.units.last().unwrap().x1, 4.0));
+    let end = app(&mut h).screen_pos(s.page, end).expect("the new page is visible");
+    let from = word(&mut h, "ends") - vec2(3.0, 0.0);
+    h.run_steps(20);
+    drag(&mut h, from, &[from + vec2(20.0, 0.0), end]);
+    type_slowly(&mut h, "#");
+    settle(&mut h);
+    let rest = lines(&mut h, 0);
+    assert!(page_count(&mut h) == 2 && rest.iter().any(|l| l.trim_end().ends_with("it #")), "{rest:#?}");
 }
 
 #[test]
