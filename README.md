@@ -1,13 +1,18 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="112" height="112" alt="">
-
-# RusticPDF
-
-A simple, lightweight PDF editor written in Rust. Edit text, pictures and pages directly in the PDF.
-
-**[⬇ Download the latest version](https://github.com/cyber655/rusticpdf/releases/latest)**<br>
-For macOS, Windows and Linux · [Which file do I need?](#install) · [All versions](https://github.com/cyber655/rusticpdf/releases)
+<p>
+<img src="assets/icon.svg" width="112" height="112" alt=""><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.svg">
+  <img src="assets/title-light.svg" width="240" height="34" alt="RusticPDF">
+</picture><br>
+<b>A simple, lightweight PDF editor written in Rust</b><br>
+<a href="https://github.com/cyber655/rusticpdf/releases/latest"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/download-dark.svg">
+  <img src="assets/download-light.svg" width="320" height="24" alt="Download the latest version">
+</picture></a><br>
+For macOS, Windows and Linux · <a href="#install">Which file do I need?</a> · <a href="https://github.com/cyber655/rusticpdf/releases">All versions</a>
+</p>
 
 [Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
 
@@ -18,7 +23,7 @@ For macOS, Windows and Linux · [Which file do I need?](#install) · [All versio
 </picture>
 </p>
 
-<a href="https://www.detailed-charts.com/"><img src="assets/detailed-charts.svg" width="20" height="20" align="texttop" alt=""></a>
+<a href="https://www.detailed-charts.com/"><img src="assets/detailed-charts.svg" width="20" height="23" align="absmiddle" alt=""></a>
 By the makers of **[detailed-charts.com](https://www.detailed-charts.com/)**:<br>
 Interactive, detailed quarterly charts of listed companies: revenue by segment and more.
 
