@@ -11,9 +11,9 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use pdf_editor::document::Pdf;
-    use pdf_editor::pdfium::{Engine, View};
-    use pdf_editor::print;
+    use rusticpdf::document::Pdf;
+    use rusticpdf::pdfium::{Engine, View};
+    use rusticpdf::print;
     use std::path::{Path, PathBuf};
 
     /// A blue page with a red square in the corner that is at the top left
@@ -126,7 +126,7 @@ mod mac {
 
     pub fn main() {
         let engine = Engine::start().unwrap();
-        let out = std::env::temp_dir().join(format!("pdf-editor-print-{}.pdf", std::process::id()));
+        let out = std::env::temp_dir().join(format!("rusticpdf-print-{}.pdf", std::process::id()));
         // Other files can be given for a wider check.
         let mut files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
         if files.is_empty() {

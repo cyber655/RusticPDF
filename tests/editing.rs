@@ -1,11 +1,11 @@
 //! End-to-end tests: edit, save, reload, render – and compare pixels.
 
-use pdf_editor::document::{Pdf, Resolve};
-use pdf_editor::edit;
-use pdf_editor::geom::{Affine, Quad, quad_contains, quad_of};
-use pdf_editor::pdfium::{Engine, Image, View};
-use pdf_editor::scene::{Granularity, Scene, Selection};
-use pdf_editor::shape::{Shape, Style, stretch};
+use rusticpdf::document::{Pdf, Resolve};
+use rusticpdf::edit;
+use rusticpdf::geom::{Affine, Quad, quad_contains, quad_of};
+use rusticpdf::pdfium::{Engine, Image, View};
+use rusticpdf::scene::{Granularity, Scene, Selection};
+use rusticpdf::shape::{Shape, Style, stretch};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -338,7 +338,7 @@ fn an_empty_page_can_be_written_on_and_saved() {
 
 #[test]
 fn save_is_atomic_and_keeps_the_original_on_failure() {
-    let dir = std::env::temp_dir().join(format!("pdf-editor-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rusticpdf-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.pdf");
     std::fs::write(&path, CHROME).unwrap();
@@ -439,7 +439,7 @@ fn shared_form_changes_only_on_the_edited_page() {
 
 /// Retype the first paragraph of a page so that it gets longer.
 fn lengthen(pdf: &mut Pdf, page: usize, added: &str) -> edit::Typed {
-    use pdf_editor::{flow::{Flow, paragraph}, room::Room};
+    use rusticpdf::{flow::{Flow, paragraph}, room::Room};
     let s = scene(pdf, page);
     let flow = Flow::whole(&s, &paragraph(&s, 0));
     let mut segments = flow.segments(&s);

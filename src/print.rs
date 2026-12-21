@@ -190,7 +190,7 @@ pub fn show_dialog(pdf: &[u8], title: &str) -> anyhow::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn private_folder() -> std::io::Result<std::path::PathBuf> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let folder = std::env::temp_dir().join(format!("pdf-editor-{}-{now}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("rusticpdf-{}-{now}", std::process::id()));
     #[allow(unused_mut)]
     let mut new = std::fs::DirBuilder::new();
     #[cfg(unix)]

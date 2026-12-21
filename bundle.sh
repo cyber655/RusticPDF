@@ -13,22 +13,22 @@ esac
 cargo build --release --locked
 python=$(command -v python3 || command -v python)
 rm -rf dist/new
-app="dist/new/PDF Editor"
+app="dist/new/RusticPDF"
 mkdir -p "$app"
 "$python" licenses.py "$app/Licenses" "$pdfium"
 cp LICENSE NOTICE "$app/"
 case "$pdfium" in
   *windows*)
-    cp target/release/pdf-editor.exe "$app/PDF Editor.exe"
+    cp target/release/rusticpdf.exe "$app/RusticPDF.exe"
     cp "$pdfium/bin/pdfium.dll" "$app/"
-    out="PDF-Editor-$version-windows-$processor.zip"
+    out="RusticPDF-$version-windows-$processor.zip"
     rm -f "dist/$out"
-    (cd dist/new && "$python" -m zipfile -c "../$out" "PDF Editor") ;;
+    (cd dist/new && "$python" -m zipfile -c "../$out" "RusticPDF") ;;
   *linux*)
-    cp target/release/pdf-editor assets/icon.png "$app/"
+    cp target/release/rusticpdf assets/icon.png "$app/"
     cp "$pdfium/lib/libpdfium.so" "$app/"
-    out="PDF-Editor-$version-linux-$processor.tar.gz"
-    tar czf "dist/$out" -C dist/new "PDF Editor" ;;
+    out="RusticPDF-$version-linux-$processor.tar.gz"
+    tar czf "dist/$out" -C dist/new "RusticPDF" ;;
 esac
 rm -rf dist/new
 echo "Built dist/$out"

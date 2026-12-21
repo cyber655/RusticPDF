@@ -2850,31 +2850,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 
 [[package]]
-name = "pdf-editor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "block2 0.6.2",
- "chrono",
- "eframe",
- "egui_kittest",
- "egui_system_font_provider",
- "fontdb",
- "image",
- "libloading 0.9.1",
- "lopdf",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "objc2-pdf-kit",
- "rfd",
- "subsetter",
- "ttf-parser",
- "winresource",
-]
-
-[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3301,6 +3276,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticpdf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2 0.6.2",
+ "chrono",
+ "eframe",
+ "egui_kittest",
+ "egui_system_font_provider",
+ "fontdb",
+ "image",
+ "libloading 0.9.1",
+ "lopdf",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-pdf-kit",
+ "rfd",
+ "subsetter",
+ "ttf-parser",
+ "winresource",
 ]
 
 [[package]]

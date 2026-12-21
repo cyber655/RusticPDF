@@ -85,5 +85,5 @@ fn folder() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?
     };
-    Some(base.join("PDF Editor"))
+    Some(base.join("RusticPDF"))
 }

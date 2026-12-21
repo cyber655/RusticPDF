@@ -3,12 +3,12 @@
 
 use egui_kittest::{Harness, kittest::Queryable};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
-use pdf_editor::app::updates::{Source, Version};
-use pdf_editor::app::{App, Settings};
-use pdf_editor::document::Pdf;
-use pdf_editor::pdfium::Engine;
-use pdf_editor::scene::{Granularity, Scene, Selection};
-use pdf_editor::shape::{Kind, Shape};
+use rusticpdf::app::updates::{Source, Version};
+use rusticpdf::app::{App, Settings};
+use rusticpdf::document::Pdf;
+use rusticpdf::pdfium::Engine;
+use rusticpdf::scene::{Granularity, Scene, Selection};
+use rusticpdf::shape::{Kind, Shape};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -406,7 +406,7 @@ fn pages_are_reordered_by_dragging_and_deleted() {
 
 #[test]
 fn edits_survive_saving_from_the_app() {
-    let path = std::env::temp_dir().join(format!("pdf-editor-ui-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-ui-{}.pdf", std::process::id()));
     let mut h = start(Some("chrome.pdf"));
     let (_, knob, _) = select_picture(&mut h);
     drag(&mut h, knob, &[knob + vec2(20.0, 0.0), knob + vec2(40.0, 5.0)]);
@@ -439,7 +439,7 @@ fn text_can_be_pushed_off_the_page() {
     let p = word(&mut h, "Serif");
     click(&mut h, p);
     let before = lines(&mut h, 0).len();
-    app(&mut h).apply("Move", pdf_editor::geom::Affine::translate(0.0, 5000.0));
+    app(&mut h).apply("Move", rusticpdf::geom::Affine::translate(0.0, 5000.0));
     // The panel is drawn while the change is still unfinished.
     h.run_steps(3);
     settle(&mut h);
@@ -581,7 +581,7 @@ fn enter_key_in_a_number_field_does_not_start_text_editing() {
 
 #[test]
 fn panel_stays_closed_after_a_restart() {
-    let path = std::env::temp_dir().join(format!("pdf-editor-settings-{}/settings.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-settings-{}/settings.txt", std::process::id()));
     let open = || start_with(Some("chrome.pdf"), || Settings::load_from(path.clone()));
     let mut h = open();
     assert!(h.query_by_label("Nothing selected").is_some(), "open unless the user closed it");
@@ -637,7 +637,7 @@ fn blank(name: &str, sizes: &[(i32, i32)]) -> PathBuf {
     }
     let (n, start) = (objects.len() + 1, out.len());
     out += &format!("xref\n0 {n}\n{table}trailer<</Size {n}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF");
-    let path = std::env::temp_dir().join(format!("pdf-editor-{name}-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-{name}-{}.pdf", std::process::id()));
     std::fs::write(&path, out).unwrap();
     path
 }
@@ -896,7 +896,7 @@ fn empty_pages_are_added_with_a_right_click() {
 
 #[test]
 fn page_list_is_visible_again_for_every_opened_file() {
-    let path = std::env::temp_dir().join(format!("pdf-editor-pages-{}/settings.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-pages-{}/settings.txt", std::process::id()));
     let mut h = start_with(Some("forms_and_clips.pdf"), || Settings::load_from(path.clone()));
     let wide = app(&mut h).page_area().width();
     // The panel on the right stays the way the user has set it.
@@ -1005,7 +1005,7 @@ fn history_lists_all_changes_and_jumps_to_any_of_them() {
     type_angle(&mut h, "30");
     h.key_press(Key::Enter);
     h.run_steps(4);
-    let path = std::env::temp_dir().join(format!("pdf-editor-history-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-history-{}.pdf", std::process::id()));
     assert!(app(&mut h).save_to(&path));
     app(&mut h).insert_files(&[fixture("forms_and_clips.pdf")], 1);
     settle(&mut h);
@@ -1183,7 +1183,7 @@ fn content_page(name: &str, rotate: i32, content: &str) -> PathBuf {
     }
     let at = out.len();
     out += &format!("{table}trailer\n<</Size {} /Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n", objects.len() + 1);
-    let path = std::env::temp_dir().join(format!("pdf-editor-{name}-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-{name}-{}.pdf", std::process::id()));
     std::fs::write(&path, out).unwrap();
     path
 }
@@ -1413,7 +1413,7 @@ fn long_new_text_is_wrapped() {
 }
 
 fn picture_file(name: &str, picture: &image::DynamicImage) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("pdf-editor-{}-{name}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-{}-{name}", std::process::id()));
     picture.save(&path).unwrap();
     path
 }
@@ -1448,7 +1448,7 @@ fn pictures_can_be_added() {
             let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
             let (bytes, size) = (pdf.to_bytes().unwrap(), pdf.page_box(s.page).size());
             let px = [size.0 as f32, size.1 as f32];
-            let view = pdf_editor::pdfium::View { page_px: px, origin: [0.0; 2], size: px.map(|v| v as u32) };
+            let view = rusticpdf::pdfium::View { page_px: px, origin: [0.0; 2], size: px.map(|v| v as u32) };
             let image = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap();
             let v = s.page_box.to_view().apply(s.center(&sel));
             for (dx, want) in [(-70.0, [255, 0, 0]), (70.0, right)] {
@@ -1465,7 +1465,7 @@ fn pictures_can_be_added() {
 #[test]
 fn a_file_that_is_no_picture_is_refused() {
     let mut h = start(Some("chrome.pdf"));
-    let path = std::env::temp_dir().join(format!("pdf-editor-fake-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-fake-{}.png", std::process::id()));
     std::fs::write(&path, "not a picture").unwrap();
     app(&mut h).add_picture(&path);
     std::fs::remove_file(path).unwrap();
@@ -2421,9 +2421,9 @@ fn typed_lines_belong_to_the_paragraph() {
         assert_eq!(clicked(&mut h, "Another"), ["Another paragraph."]);
         // Also after it was saved and opened again.
         let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
-        let engine = pdf_editor::pdfium::Engine::start().unwrap();
-        let pdf = pdf_editor::document::Pdf::open(&bytes, &engine).unwrap();
-        let s = pdf_editor::scene::Scene::build(&pdf, pdf.pages()[0], &engine.std_widths);
+        let engine = rusticpdf::pdfium::Engine::start().unwrap();
+        let pdf = rusticpdf::document::Pdf::open(&bytes, &engine).unwrap();
+        let s = rusticpdf::scene::Scene::build(&pdf, pdf.pages()[0], &engine.std_widths);
         assert_eq!((0..s.lines.len()).map(|i| s.breaks(i)).collect::<Vec<_>>(), [0, 0, 0, 1, 1, 1, 0]);
         // And after a change of all of it.
         let before = heights(&mut h);
@@ -2601,7 +2601,7 @@ fn assert_spots(now: &[(f64, f64)], expected: &[(f64, f64)]) {
 /// Where a text starts, along its line.
 fn left_of(h: &mut Ui, text: &str) -> f64 {
     let s = scene(h, 0);
-    let find = |(i, l): (usize, &pdf_editor::scene::Line)| {
+    let find = |(i, l): (usize, &rusticpdf::scene::Line)| {
         let all = s.text(i, 0..l.units.len());
         let at = all[..all.find(text)?].chars().count();
         Some(l.frame.apply((l.units[at].x0, 0.0)).0)
@@ -2980,7 +2980,7 @@ fn open_pages<'a>(name: &str, rotate: i32, contents: &[String], link: Option<[i3
     doc.objects.insert(tree, dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }.into());
     let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
     doc.trailer.set("Root", root);
-    let path = std::env::temp_dir().join(format!("pdf-editor-{name}-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-{name}-{}.pdf", std::process::id()));
     doc.save(&path).unwrap();
     let mut h = start(None);
     app(&mut h).open_path(&path);
@@ -3062,7 +3062,7 @@ fn what_is_below_moves_down_until_a_gap_is_large_enough() {
 
 #[test]
 fn nothing_moves_if_that_is_turned_off() {
-    let path = std::env::temp_dir().join(format!("pdf-editor-room-{}/settings.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-room-{}/settings.txt", std::process::id()));
     let page = wrapped(72.0, 700.0) + &wrapped(72.0, 640.0);
     let mut h = open_pages("off", 0, &[page], None);
     type_at_end(&mut h, "ends", LONGER);
@@ -3273,7 +3273,7 @@ fn a_search_without_a_result_is_answered_only_if_asked() {
 
 #[test]
 fn updates_are_searched_once_a_day_and_never_if_turned_off() {
-    let path = std::env::temp_dir().join(format!("pdf-editor-updates-{}/settings.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rusticpdf-updates-{}/settings.txt", std::process::id()));
     let open = || with_updates(|| Settings::load_from(path.clone()), |_| Ok(Some([999, 0, 0])));
     let found = |h: &mut Ui| {
         app(h).look_for_updates_daily();

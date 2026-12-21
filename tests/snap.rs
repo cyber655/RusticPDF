@@ -15,7 +15,7 @@ mod mac {
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSScreen, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use pdf_editor::snap::{Mouse, install_with};
+    use rusticpdf::snap::{Mouse, install_with};
     use std::sync::Mutex;
 
     static MOUSE: Mutex<(bool, f64, f64)> = Mutex::new((false, 0.0, 0.0));

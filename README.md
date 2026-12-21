@@ -2,9 +2,9 @@
 
 <img src="assets/icon.svg" width="112" height="112" alt="">
 
-# Simple Lightweight PDF Editor built in Rust
+# RusticPDF
 
-Edit text, pictures and pages directly in the PDF.
+A simple, lightweight PDF editor written in Rust. Edit text, pictures and pages directly in the PDF.
 
 [Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
 
@@ -98,8 +98,8 @@ Download the file for your computer from the [latest release](../../releases/lat
 | System | File | Then |
 |---|---|---|
 | **macOS** 13 or newer, Apple Silicon | `macos-arm64.dmg` | Open it and drag the editor into the Applications folder |
-| **Windows** 10 or 11 | `windows-x64.zip` (most computers) or `windows-arm64.zip` | Unpack it and start `PDF Editor.exe` |
-| **Linux** | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `pdf-editor` |
+| **Windows** 10 or 11 | `windows-x64.zip` (most computers) or `windows-arm64.zip` | Unpack it and start `RusticPDF.exe` |
+| **Linux** | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `rusticpdf` |
 
 The editor is not signed, so the system warns you the first time:
 

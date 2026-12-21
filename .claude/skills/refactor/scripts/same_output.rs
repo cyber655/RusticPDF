@@ -4,12 +4,12 @@
 //! If it no longer compiles, the functions it calls have changed: adapt the
 //! calls here before taking the first fingerprint.
 
-use pdf_editor::document::Pdf;
-use pdf_editor::edit;
-use pdf_editor::flow::{Flow, change, joined, paragraph};
-use pdf_editor::geom::Affine;
-use pdf_editor::pdfium::Engine;
-use pdf_editor::scene::{Scene, Selection};
+use rusticpdf::document::Pdf;
+use rusticpdf::edit;
+use rusticpdf::flow::{Flow, change, joined, paragraph};
+use rusticpdf::geom::Affine;
+use rusticpdf::pdfium::Engine;
+use rusticpdf::scene::{Scene, Selection};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Every line and picture gets each of these edits, starting from the original.

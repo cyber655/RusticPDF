@@ -43,7 +43,7 @@ def shipped_packages():
     tree = run("cargo", "tree", "--edges", "normal", "--prefix", "none", "--format", "{p}")
     used = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     packages = json.loads(run("cargo", "metadata", "--format-version", "1"))["packages"]
-    return [p for p in packages if (p["name"], "v" + p["version"]) in used and p["name"] != "pdf-editor"]
+    return [p for p in packages if (p["name"], "v" + p["version"]) in used and p["name"] != "rusticpdf"]
 
 
 def own_texts(package):

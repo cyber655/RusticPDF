@@ -652,7 +652,7 @@ impl App {
         let title = match &self.open {
             Some(o) if o.pdf.is_dirty() => format!("{} – edited", o.name()),
             Some(o) => o.name(),
-            None => "PDF Editor".into(),
+            None => "RusticPDF".into(),
         };
         if title != self.title {
             self.ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
