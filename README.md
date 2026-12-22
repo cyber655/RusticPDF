@@ -6,12 +6,16 @@
   <source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.svg">
   <img src="assets/title-light.svg" width="240" height="34" alt="RusticPDF">
 </picture><br>
-<b>A simple, lightweight PDF editor written in Rust</b><br>
-<a href="https://github.com/cyber655/rusticpdf/releases/latest"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/download-dark.svg">
-  <img src="assets/download-light.svg" width="320" height="24" alt="Download the latest version">
-</picture></a><br>
-For macOS, Windows and Linux · <a href="#install">Which file do I need?</a> · <a href="https://github.com/cyber655/rusticpdf/releases">All versions</a>
+<b>A simple, lightweight PDF editor written in Rust</b>
+</p>
+
+<p>
+<b><a href="#mac">Mac</a>: <code>brew install cyber655/tap/rusticpdf</code></b><br>
+<b><a href="#windows">Windows</a> and <a href="#linux">Linux</a>: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
+</p>
+
+<p>
+<a href="#mac-without-homebrew">Install on a Mac without Homebrew</a> · <a href="#windows">Which file do I need?</a> · <a href="https://github.com/cyber655/rusticpdf/releases">All versions</a>
 </p>
 
 [Features](#features) · [Install](#install) · [Shortcuts](#shortcuts) · [Build](#build) · [How it works](#how-it-works) · [License](#license)
@@ -114,19 +118,55 @@ On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <
 
 ## Install
 
-Download the file for your computer from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest):
+### Mac
 
-| System | File | Then |
+For macOS 13 or newer and Apple Silicon (M1 or newer). With [Homebrew](https://brew.sh), enter this in the **Terminal**:
+
+```sh
+brew install cyber655/tap/rusticpdf
+```
+
+The editor then opens right away, without a security warning. `brew upgrade rusticpdf` updates it later.
+
+#### Mac without Homebrew
+
+This command in the **Terminal** puts the latest version into the Applications folder, also without a warning. Run it again to update:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-macos.sh | sh
+```
+
+Without the Terminal, download `macos-arm64.dmg` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest),
+open it and drag the editor into the Applications folder. macOS blocks it the first time: go to
+**System Settings → Privacy & Security** and click **Open Anyway**.
+
+The editor is not signed by Apple, and macOS blocks such apps when they are marked as downloaded. Browsers set that mark. The
+[Homebrew cask](https://github.com/cyber655/homebrew-tap) removes it, and [`install-macos.sh`](install-macos.sh) never sets it.
+
+### Windows
+
+For Windows 10 or 11. Download the installer from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest),
+open it and follow the steps. It needs no administrator.
+
+| | Most computers | ARM, such as Snapdragon laptops |
 |---|---|---|
-| **macOS** 13 or newer, Apple Silicon (M1 or newer) | `macos-arm64.dmg` | Open it and drag the editor into the Applications folder |
-| **Windows** 10 or 11 | `windows-x64.zip` (most computers) or `windows-arm64.zip` | Unpack it and start `RusticPDF.exe` |
-| **Linux**: Ubuntu 22.04 or newer, and [others](#compatibility) | Ubuntu, Debian, Mint: `linux-x64.deb` (most computers) or `linux-arm64.deb` | Open it with the app center, or run `sudo apt install ./RusticPDF-….deb` |
-| | Others: `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Unpack it and start `rusticpdf` |
+| Installer | `windows-x64-setup.exe` | `windows-arm64-setup.exe` |
+| Without installing: unpack it and start `RusticPDF.exe` | `windows-x64.zip` | `windows-arm64.zip` |
 
-The editor is not signed, so the system warns you the first time:
+The editor is not signed, so Windows may show a blue window the first time. Click **More info**, then **Run anyway**.
 
-- **macOS** blocks it. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
-- **Windows** may show a blue window. Click **More info**, then **Run anyway**.
+To open PDFs with the editor, right-click one and choose **Open with**. The installer adds it there.
+
+### Linux
+
+Download the file from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest):
+
+| | Most computers | ARM | Then |
+|---|---|---|---|
+| Ubuntu 22.04 or newer, Debian, Mint | `linux-x64.deb` | `linux-arm64.deb` | Open it with the app center, or run `sudo apt install ./RusticPDF-….deb` |
+| [Others](#compatibility) | `linux-x64.tar.gz` | `linux-arm64.tar.gz` | Unpack it and start `rusticpdf` |
+
+### Updates
 
 Once a day the editor asks GitHub for a newer version and offers the download. It sends nothing about your files, and the
 menu **Settings** has a switch to turn this off. To look right away, choose **Check for Updates…** in the
@@ -146,7 +186,8 @@ The automatic tests run on macOS 15, Windows Server 2022 (x64), Windows 11 (ARM)
 
 ## Build
 
-You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, use Git Bash.
+You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, use Git Bash, and
+[Inno Setup](https://jrsoftware.org/isdl.php) if you want the installer.
 
 ```sh
 ./fetch-pdfium.sh           # only on Windows and Linux: downloads PDFium
@@ -154,7 +195,7 @@ cargo run --release         # run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
 ./bundle-macos.sh           # builds the .app and .dmg into "dist"
-./bundle.sh                 # the same for Windows (.zip) and Linux (.tar.gz, .deb)
+./bundle.sh                 # the same for Windows (.zip, installer) and Linux (.tar.gz, .deb)
 ```
 
 `vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
@@ -163,7 +204,8 @@ cargo clippy --all-targets  # linter, rules are in Cargo.toml
 [GitHub Actions](.github/workflows/build.yml) tests and builds all systems. It only starts by hand, under
 **Actions → Build → Run workflow**. For a new release, run `./bump-version.sh`: it raises the version and shows the commands
 that push it with its tag, such as `v0.2.0`. Then run the workflow on that tag instead of `main`, and publish the draft that
-appears under Releases.
+appears under Releases. [Another workflow](.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
+[homebrew-tap](https://github.com/cyber655/homebrew-tap).
 
 ## How it works
 

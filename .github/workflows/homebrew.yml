@@ -1,0 +1,40 @@
+# Brings a new release to Homebrew: puts its version and checksum into the cask
+# in the repository homebrew-tap. Starts when a release is published on GitHub.
+# If that failed, start it by hand: Actions > Homebrew > Run workflow. It then
+# takes the newest release.
+name: Homebrew
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: homebrew
+
+jobs:
+  cask:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: cyber655/homebrew-tap
+          # May write to that repository only: its public half is a deploy key there.
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+      - name: Update the cask
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          ./update.sh ${TAG:+"${TAG#v}"}
+          if git diff --quiet; then
+            echo "The cask already has this version."
+            exit
+          fi
+          version=$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/rusticpdf.rb)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "RusticPDF $version" Casks/rusticpdf.rb
+          git push
