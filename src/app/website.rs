@@ -1,13 +1,13 @@
 //! The link to https://www.detailed-charts.com, at the top right and in "About".
 
-use eframe::egui::{self, Align, Color32, FontId, Layout, OpenUrl, Rect, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, OpenUrl, Rect, Sense, Ui, WidgetInfo, pos2, vec2};
 
 pub const URL: &str = "https://www.detailed-charts.com/";
 const NAME: &str = "detailed-charts.com";
 const ICON: f32 = 20.0;
 const GAP: f32 = 6.0;
 /// Narrower windows show just the icon.
-const NAME_FROM: f32 = 1180.0;
+const NAME_FROM: f32 = 1190.0;
 
 /// Puts the link at the right end of a row and `rest` into the space left of it.
 pub fn beside(ui: &mut Ui, rest: impl FnOnce(&mut Ui)) {
@@ -19,7 +19,7 @@ pub fn beside(ui: &mut Ui, rest: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().interact_size.y = height;
         link(ui, style, height);
         if style == LinkStyle::IconAndName {
-            ui.add_space(4.0);
+            ui.add_space(8.0);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), rest);
     });
@@ -34,7 +34,7 @@ pub enum LinkStyle {
 pub fn link(ui: &mut Ui, style: LinkStyle, height: f32) {
     // Black, or white on the dark background of the dark mode.
     let color = ui.visuals().strong_text_color();
-    let name = (style == LinkStyle::IconAndName).then(|| ui.painter().layout_no_wrap(NAME.into(), FontId::proportional(13.0), color));
+    let name = (style == LinkStyle::IconAndName).then(|| ui.painter().layout_no_wrap(NAME.into(), super::theme::medium(13.0), color));
     let width = ICON + name.as_ref().map_or(0.0, |n| GAP + n.size().x);
     let (rect, r) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(egui::Role::Link, true, NAME));

@@ -1,7 +1,7 @@
 //! The window "About RusticPDF": the version, updates and who made it.
 
-use super::{ACCENT, App, website};
-use eframe::egui::{self, Color32, OpenUrl, RichText, TextureHandle, Ui, ViewportCommand};
+use super::{App, theme, website};
+use eframe::egui::{self, OpenUrl, TextureHandle, Ui, ViewportCommand};
 
 pub(super) struct About {
     icon: TextureHandle,
@@ -35,22 +35,21 @@ impl App {
             return;
         }
         let icon = about.icon.clone();
-        let modal = egui::Modal::new(egui::Id::unique("about")).show(&self.ctx.clone(), |ui| {
-            ui.set_width(340.0);
+        let modal = egui::Modal::new(egui::Id::unique("about")).frame(theme::dialog(&self.ctx)).show(&self.ctx.clone(), |ui| {
+            ui.set_width(390.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
                 ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::Vec2::splat(ICON)));
-                ui.heading("RusticPDF");
+                ui.label(theme::title("RusticPDF", 22.0).color(theme::palette(ui).strong));
                 ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
                 ui.add_space(4.0);
                 self.update_status(ui);
-                ui.add_space(4.0);
-                ui.separator();
+                ui.add_space(10.0);
                 advertisement(ui);
-                ui.separator();
+                ui.add_space(10.0);
                 ui.hyperlink_to("Source code on GitHub", env!("CARGO_PKG_REPOSITORY"));
                 ui.weak("© 2026 Tristan Ruecker · Apache License 2.0");
-                ui.add_space(4.0);
+                ui.add_space(10.0);
                 ui.button("Close").clicked()
             })
             .inner
@@ -62,13 +61,19 @@ impl App {
 }
 
 fn advertisement(ui: &mut Ui) {
-    ui.add_space(2.0);
-    ui.label("By the makers of");
+    let frame = egui::Frame::new().fill(theme::palette(ui).field).corner_radius(10).inner_margin(egui::Margin::same(14));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(advertisement_text);
+    });
+}
+
+fn advertisement_text(ui: &mut Ui) {
+    ui.weak("By the makers of");
     website::link(ui, website::LinkStyle::IconAndName, 24.0);
     ui.label("Interactive quarterly charts of the largest listed companies.");
-    let visit = egui::Button::new(RichText::new("Explore the charts").color(Color32::WHITE)).fill(ACCENT);
-    if ui.add(visit).on_hover_text(website::URL).clicked() {
+    ui.add_space(4.0);
+    if theme::primary(ui, "Explore the charts").on_hover_text(website::URL).clicked() {
         ui.ctx().open_url(OpenUrl::new_tab(website::URL));
     }
-    ui.add_space(2.0);
 }

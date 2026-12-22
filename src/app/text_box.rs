@@ -173,7 +173,7 @@ pub(super) fn paint_grips(ui: &Ui, c: &[Pos2; 4]) {
     }
     for corner in c {
         let square = Rect::from_center_size(*corner, Vec2::splat(8.0));
-        ui.painter().rect(square, 1, Color32::WHITE, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
+        ui.painter().rect(square, 2, Color32::WHITE, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
     }
 }
 

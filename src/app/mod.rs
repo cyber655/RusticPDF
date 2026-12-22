@@ -14,6 +14,8 @@ mod settings;
 mod sidebar;
 mod text_box;
 mod textures;
+mod theme;
+mod toolbar_number;
 pub mod updates;
 mod website;
 
@@ -31,9 +33,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use textures::Textures;
+pub use theme::ACCENT;
+use theme::icons;
 use updates::Updates;
-
-pub const ACCENT: Color32 = Color32::from_rgb(37, 120, 235);
 
 pub struct OpenFile {
     pub pdf: Pdf,
@@ -106,6 +108,8 @@ pub struct App {
     paste_in_middle_until: f64,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
+    /// The same for the page number and the zoom in the toolbar.
+    toolbar_typed: Option<toolbar_number::Typed>,
     /// It got the keys pressed in this frame, even if that has just ended it.
     number_has_keys: bool,
     /// The number field that shows its Enter button.
@@ -140,13 +144,7 @@ const REDO: KeyboardShortcut = cmd_shift(Key::Z);
 impl App {
     pub fn new(ctx: &Context, engine: Engine, settings: Settings) -> Self {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        ctx.all_styles_mut(|s| {
-            s.spacing.button_padding = egui::vec2(9.0, 4.0);
-            s.spacing.item_spacing = egui::vec2(8.0, 7.0);
-            // The shadow at scroll edges would tint the page.
-            s.spacing.scroll.fade.strength = 0.0;
-            s.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-        });
+        theme::install(ctx);
         Self {
             ctx: ctx.clone(),
             textures: Textures::new(engine.clone()),
@@ -173,6 +171,7 @@ impl App {
             chosen: None,
             paste_in_middle_until: 0.0,
             typing: None,
+            toolbar_typed: None,
             number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,
@@ -474,7 +473,8 @@ impl App {
 
         // Esc has already taken the focus from a number field at this point, but
         // it only cancels the number.
-        if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || self.typing.is_some() {
+        let in_number = self.typing.is_some() || self.toolbar_typed.is_some();
+        if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || in_number {
             return;
         }
         self.copy_or_paste();
@@ -524,7 +524,9 @@ impl App {
         ];
         let name = choices.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let mut chosen = self.granularity;
-        let list = egui::ComboBox::from_id_salt("granularity").selected_text(name).width(84.0);
+        let list = egui::ComboBox::from_id_salt("granularity").selected_text(name).width(90.0);
+        let list = list.popup_style(theme::menu_style.into());
+        let list = list.icon(|ui, rect, state, _| theme::paint_icon(ui, rect, icons::DOWN, 13.0, state.fg_stroke.color));
         let r = list.show_ui(ui, |ui| {
             for (g, name) in choices {
                 ui.selectable_value(&mut chosen, g, name);
@@ -551,60 +553,81 @@ impl App {
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
         let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some();
-        // In a small window only the buttons remain.
-        let width = ui.available_width();
-        let (show_label, show_page) = (width > 998.0, width > 903.0);
+        // Set again by the field itself if it still has the focus.
+        let typed = self.toolbar_typed.take();
+        // In a small window only the icons remain.
+        let pages = self.open.as_ref().map_or(0, |o| o.pdf.pages().len());
+        let width = ui.available_width() - toolbar_number::extra_width(pages);
+        let (show_label, show_names, show_page) = (width > 1054.0, width > 960.0, width > 818.0);
+        let button = |ui: &mut Ui, enabled: bool, icon: char, name: &str, tip: &str| {
+            if show_names {
+                return ui.add_enabled(enabled, theme::quiet((theme::icon(icon), name))).on_hover_text(tip);
+            }
+            theme::icon_button(ui, enabled, icon, name).on_hover_text(format!("{name}  {tip}"))
+        };
         ui.horizontal(|ui| {
-            if ui.button("Open…").on_hover_text(open_tip).clicked() {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = 8.0;
+            if button(ui, true, icons::OPEN, "Open…", &open_tip).clicked() {
                 self.start(Next::OpenDialog);
             }
             ui.add_enabled_ui(has_file, |ui| {
-                if ui.add_enabled(dirty, egui::Button::new("Save")).on_hover_text(save_tip).clicked() {
+                if button(ui, dirty, icons::SAVE, "Save", &save_tip).clicked() {
                     self.save();
                 }
-                if ui.button("Save as…").on_hover_text(save_as_tip).clicked() {
+                if ui.add(theme::quiet("Save as…")).on_hover_text(save_as_tip).clicked() {
                     self.save_as();
                 }
-                if ui.button("Print…").on_hover_text(print_tip).clicked() {
+                if button(ui, true, icons::PRINT, "Print…", &print_tip).clicked() {
                     self.print();
                 }
-                ui.separator();
+                divider(ui);
                 self.add_button(ui);
                 let history = self.open.as_ref().map(|o| &o.pdf);
                 let undo = history.and_then(|p| p.undo_label()).map(|l| format!("Undo: {l}  {undo_tip}"));
                 let redo = history.and_then(|p| p.redo_label()).map(|l| format!("Redo: {l}  {redo_tip}"));
-                let button = |ui: &mut Ui, text, tip: &Option<String>| {
-                    let r = ui.add_enabled(tip.is_some(), egui::Button::new(text));
+                let step = |ui: &mut Ui, icon, name, tip: &Option<String>| {
+                    let r = theme::icon_button(ui, tip.is_some(), icon, name);
                     r.on_hover_text(tip.clone().unwrap_or_default()).clicked()
                 };
-                if button(ui, "Undo", &undo) {
+                if step(ui, icons::UNDO, "Undo", &undo) {
                     self.undo();
                 }
-                if button(ui, "Redo", &redo) {
+                if step(ui, icons::REDO, "Redo", &redo) {
                     self.redo();
                 }
                 self.history_button(ui);
-                ui.separator();
+                divider(ui);
                 if show_label {
-                    ui.label("Select text by");
+                    ui.add_space(6.0);
+                    ui.weak("Select text by");
+                    ui.add_space(6.0);
                 }
                 self.granularity_choice(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Stays on until the user zooms.
-                    let fit = egui::Button::new("Fit").selected(has_file && self.canvas.fit);
-                    if ui.add(fit).on_hover_text("Fit the page width and center the page").clicked() {
-                        self.canvas.fit_width();
+                    // Stays on until the user zooms or clicks it again.
+                    let fitting = has_file && self.canvas.fit;
+                    let tip = if fitting { "Stop fitting the page width" } else { "Fit the page width and center the page" };
+                    let fit = theme::quiet((theme::icon(icons::FIT), "Fit")).selected(fitting).frame_when_inactive(fitting);
+                    if ui.add(fit).on_hover_text(tip).clicked() {
+                        if fitting {
+                            self.canvas.fit = false;
+                        } else {
+                            self.canvas.fit_width();
+                        }
                     }
-                    if ui.button("+").on_hover_text("Zoom in").clicked() {
+                    ui.add_space(4.0);
+                    if theme::icon_button(ui, true, icons::PLUS, "Zoom in").on_hover_text("Zoom in").clicked() {
                         self.canvas.zoom_by(1.25);
                     }
-                    ui.label(format!("{:.0} %", self.canvas.zoom * 100.0));
-                    if ui.button("−").on_hover_text("Zoom out").clicked() {
+                    self.zoom_number(ui, typed.as_ref());
+                    if theme::icon_button(ui, true, icons::MINUS, "Zoom out").on_hover_text("Zoom out").clicked() {
                         self.canvas.zoom_by(0.8);
                     }
-                    if let Some(o) = self.open.as_ref().filter(|_| show_page) {
-                        ui.separator();
-                        ui.label(format!("Page {} of {}", self.canvas.current + 1, o.pdf.pages().len()));
+                    if has_file && show_page {
+                        divider(ui);
+                        ui.add_space(6.0);
+                        self.page_number(ui, typed.as_ref());
                     }
                 });
             });
@@ -615,18 +638,18 @@ impl App {
         let Some(next) = self.confirm.clone() else { return };
         let name = self.open.as_ref().map(|o| o.name()).unwrap_or_default();
         let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(&self.ctx.clone(), |ui| {
-            ui.set_width(340.0);
+        let modal = egui::Modal::new(egui::Id::unique("unsaved")).frame(theme::dialog(&self.ctx));
+        let modal = modal.show(&self.ctx.clone(), |ui| {
+            ui.set_width(360.0);
             ui.heading(format!("Save changes to “{name}”?"));
-            ui.label("Your changes will be lost if you don't save them.");
-            ui.add_space(8.0);
+            ui.weak("Your changes will be lost if you don't save them.");
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if ui.button("Don't save").clicked() {
                     choice = Some(1);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let save = egui::Button::new(egui::RichText::new("Save").color(Color32::WHITE)).fill(ACCENT);
-                    if ui.add(save).clicked() {
+                    if theme::primary(ui, "Save").clicked() {
                         choice = Some(0);
                     }
                     if ui.button("Cancel").clicked() {
@@ -665,19 +688,21 @@ impl App {
             .order(egui::Order::Foreground)
             .sense(egui::Sense::click())
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0]);
-        let fill = match m.kind {
-            MessageKind::Error => Color32::from_rgb(176, 42, 48),
-            MessageKind::Hint => Color32::from_gray(45),
+        let (fill, icon) = match m.kind {
+            MessageKind::Error => (Color32::from_rgb(190, 44, 56), icons::WARNING),
+            MessageKind::Hint => (theme::palette(ui).toast, icons::INFO),
         };
         let clicked = area
             .show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 9)).show(
-                    ui,
-                    |ui| {
-                        ui.set_max_width(560.0);
-                        ui.label(egui::RichText::new(&m.text).color(Color32::WHITE));
-                    },
-                );
+                let frame = egui::Frame::new().fill(fill).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10));
+                frame.show(ui, |ui| {
+                    ui.set_max_width(560.0);
+                    ui.horizontal(|ui| {
+                        let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                        theme::paint_icon(ui, place, icon, 18.0, Color32::from_white_alpha(200));
+                        ui.add(egui::Label::new(egui::RichText::new(&m.text).color(Color32::WHITE)).wrap());
+                    });
+                });
             })
             .response
             .clicked();
@@ -720,20 +745,15 @@ impl App {
         if self.menus_in_window {
             self.menu_bar(ui);
         }
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(5.0);
-            website::beside(ui, |ui| self.toolbar(ui));
-            ui.add_space(3.0);
-        });
+        let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin::symmetric(8, 8));
+        egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
         if self.open.is_some() {
             self.show_sidebar(ui);
             self.show_panel(ui);
         }
-        // Grey, so that white pages stand out.
-        let visuals = ui.visuals();
-        let desk = if visuals.dark_mode { visuals.extreme_bg_color } else { Color32::from_gray(205) };
-        let frame = egui::Frame::new().fill(desk);
+        // Darker than the panels, so that white pages stand out.
+        let frame = egui::Frame::new().fill(theme::palette(ui).desk);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if self.open.is_some() {
                 self.show_canvas(ui);
@@ -754,24 +774,60 @@ impl App {
     fn show_welcome(&mut self, ui: &mut Ui) {
         let hovering = self.ctx.input(|i| !i.raw.hovered_files.is_empty());
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.36);
-            ui.heading(if hovering { "Drop to open" } else { "Drop a PDF here" });
-            ui.add_space(6.0);
-            if ui.button("Open…").clicked() {
+            ui.add_space(((ui.available_height() - 330.0) * 0.45).max(16.0));
+            welcome_picture(ui);
+            ui.add_space(22.0);
+            ui.label(theme::title(if hovering { "Drop to open" } else { "Drop a PDF here" }, 24.0).color(theme::palette(ui).strong));
+            ui.weak("or choose one from your computer");
+            ui.add_space(12.0);
+            if theme::primary(ui, "Open…").clicked() {
                 self.start(Next::OpenDialog);
             }
-            ui.add_space((ui.available_height() - 140.0).max(20.0));
-            self.update_settings(ui);
+            ui.add_space((ui.available_height() - 44.0).max(20.0));
+            theme::centered_row(ui, "about", |ui| self.update_settings(ui));
         });
         if hovering {
             let r = ui.max_rect().shrink(14.0);
-            ui.painter().rect_stroke(r, 10, (2.0, ACCENT), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(r, 14, (2.0, theme::palette(ui).primary), egui::StrokeKind::Inside);
         }
     }
 
     /// Open a file the way the user would, asking about unsaved changes first.
     pub fn request_open(&mut self, path: PathBuf) {
         self.start(Next::Open(path));
+    }
+}
+
+/// Between the groups of the toolbar.
+fn divider(ui: &mut Ui) {
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), (1.0, theme::palette(ui).field_pressed));
+    ui.add_space(6.0);
+}
+
+/// A page with a selected line: what this app is for.
+fn welcome_picture(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(132.0, 154.0), egui::Sense::hover());
+    let p = ui.painter();
+    let palette = theme::palette(ui);
+    p.rect(rect, 8, Color32::WHITE, (1.0, palette.page_border), egui::StrokeKind::Outside);
+    let bar = |y: f32, width: f32, height: f32, color| {
+        let at = rect.min + egui::vec2(20.0, y);
+        let bar = egui::Rect::from_min_size(at, egui::vec2(width, height));
+        p.rect_filled(bar, height / 2.0, color);
+        bar
+    };
+    let gray = Color32::from_rgb(222, 222, 225);
+    bar(22.0, 52.0, 9.0, Color32::from_rgb(24, 24, 27));
+    let selected = bar(58.0, 92.0, 9.0, ACCENT).expand2(egui::vec2(9.0, 10.0));
+    for (y, width) in [(94.0, 92.0), (109.0, 84.0), (124.0, 56.0)] {
+        bar(y, width, 6.0, gray);
+    }
+    p.rect(selected, 0, ACCENT.gamma_multiply(0.1), (1.5, ACCENT), egui::StrokeKind::Middle);
+    for corner in [selected.left_top(), selected.right_top(), selected.left_bottom(), selected.right_bottom()] {
+        let grip = egui::Rect::from_center_size(corner, egui::Vec2::splat(8.0));
+        p.rect(grip, 2, Color32::WHITE, (1.5, ACCENT), egui::StrokeKind::Middle);
     }
 }
 

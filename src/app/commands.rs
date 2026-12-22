@@ -3,7 +3,7 @@
 
 use super::updates::Reason;
 use super::clipboard::{COPY, PASTE};
-use super::{App, Next, OPEN, PRINT, REDO, SAVE, SAVE_AS, UNDO, cmd, website};
+use super::{App, Next, OPEN, PRINT, REDO, SAVE, SAVE_AS, UNDO, cmd, theme, website};
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
 use std::cell::Cell;
@@ -171,7 +171,8 @@ impl App {
         let state = self.menu_state();
         let mut chosen = None;
         egui::Panel::top("menus").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
+            let entries = egui::menu::MenuConfig::new().style(theme::menu_style);
+            egui::MenuBar::new().style(theme::menu_style).config(entries).ui(ui, |ui| {
                 for (title, items) in menus(false) {
                     ui.menu_button(title, |ui| show_items(ui, &items, &state, &mut chosen));
                 }

@@ -4,7 +4,7 @@ use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
 use super::align::{self, Aligned, Edges};
 use super::text_box::{self, Grip, Side};
-use super::{ACCENT, App, Selected, new_pages_hint};
+use super::{ACCENT, App, Selected, new_pages_hint, theme};
 use crate::edit::{self, Cut, Format, NewText, Notes};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
@@ -31,6 +31,10 @@ pub struct CanvasState {
     /// Index of the page in view.
     pub current: usize,
     pub go_to: Option<ObjectId>,
+    /// The page the view went to, and how far it was scrolled then. It is the
+    /// page in view until the user moves, even if it is too close to the end of
+    /// the file to get to the top.
+    arrived: Option<(ObjectId, Vec2)>,
     pub near_thumbs: HashSet<ObjectId>,
     zoom_request: f32,
     center_request: bool,
@@ -65,6 +69,7 @@ impl Default for CanvasState {
             fit_page: 0,
             current: 0,
             go_to: None,
+            arrived: None,
             near_thumbs: HashSet::new(),
             zoom_request: 1.0,
             center_request: false,
@@ -327,7 +332,6 @@ impl TextEditor {
         cursor.marks().then(|| cursor.range())
     }
 
-    /// Only the marked text, or everything if there is none.
     pub(super) fn set_color(&mut self, color: Rgb) {
         match self.marked().filter(|m| m.len() < self.text.chars().count()) {
             Some(marked) => self.format.set_color(marked, color),
@@ -903,8 +907,8 @@ const MARGIN: f32 = 28.0;
 const PAGE_GAP: f32 = 18.0;
 /// The page at this fraction of the view's height counts as the current one.
 const CURRENT_LINE: f32 = 0.4;
-const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 16.0;
+pub const MIN_ZOOM: f32 = 0.1;
+pub const MAX_ZOOM: f32 = 16.0;
 const KNOB: f32 = 6.0;
 const KNOB_DISTANCE: f32 = 26.0;
 
@@ -1048,7 +1052,8 @@ impl App {
         if std::mem::take(&mut self.canvas.center_request) {
             jump = Some(vec2(0.0, jump.unwrap_or(self.canvas.offset).y));
         }
-        if let Some(i) = self.canvas.go_to.take().and_then(|p| pages.iter().position(|q| *q == p)) {
+        let went_to = self.canvas.go_to.take().and_then(|p| pages.iter().position(|q| *q == p));
+        if let Some(i) = went_to {
             let x = jump.unwrap_or(self.canvas.offset).x;
             jump = Some(vec2(x, layout.pages[i].0 - PAGE_GAP));
             self.canvas.fit_page = i;
@@ -1095,7 +1100,7 @@ impl App {
                 if let Some(open) = &self.open {
                     self.textures.page(ui, &open.pdf, id, rect);
                 }
-                ui.painter().rect_stroke(rect, 0, (1.0, Color32::from_gray(150)), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(rect, 0, (1.0, theme::palette(ui).page_border), egui::StrokeKind::Outside);
             }
             self.textures.retain(&near, &self.canvas.near_thumbs);
             self.canvas.current = layout.at(viewport.top() + viewport.height() * CURRENT_LINE);
@@ -1104,6 +1109,17 @@ impl App {
         });
         self.canvas.scroll_id = Some(out.id);
         let offset = out.state.clamped_offset() - vec2(overhang / 2.0, 0.0);
+        if let Some(i) = went_to {
+            self.canvas.arrived = Some((pages[i], offset));
+        } else if self.canvas.fit && zoom != old_zoom {
+            // Fitting to another width is not a move of the user.
+            self.canvas.arrived = self.canvas.arrived.map(|(page, _)| (page, offset));
+        }
+        let stays = |(page, at): &(ObjectId, Vec2)| (at.y - offset.y).abs() < 1.0 && self.page_rect(*page).is_some();
+        self.canvas.arrived = self.canvas.arrived.filter(stays);
+        if let Some(i) = self.canvas.arrived.and_then(|(page, _)| pages.iter().position(|p| *p == page)) {
+            self.canvas.current = i;
+        }
         if !self.canvas.fit || (jump.is_none() && offset.y != self.canvas.offset.y) {
             self.canvas.fit_page = self.canvas.current;
         }
@@ -1325,7 +1341,7 @@ impl App {
             let font = FontId::proportional(14.0);
             let galley = ui.painter().layout_no_wrap(label, font, Color32::WHITE);
             let back = Align2::LEFT_BOTTOM.anchor_size(at, galley.size()).expand(5.0);
-            ui.painter().rect_filled(back, 4, Color32::from_gray(40));
+            ui.painter().rect_filled(back.expand2(vec2(3.0, 0.0)), 6, theme::palette(ui).toast);
             ui.painter().galley(back.min + Vec2::splat(5.0), galley, Color32::WHITE);
         }
     }
@@ -1667,7 +1683,7 @@ impl App {
         if bg.secondary_clicked() {
             e.menu = TextMenu { copy: e.to_copy(self.granularity), can_paste: (self.clipboard_has_text)() };
         }
-        bg.context_menu(|ui| {
+        theme::context_menu(bg).show(|ui| {
             if let Some((label, text)) = &e.menu.copy
                 && ui.add(egui::Button::new(*label).shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked()
             {
@@ -1910,7 +1926,7 @@ impl Handles {
         for c in grips {
             p.rect(
                 Rect::from_center_size(c, Vec2::splat(8.0)),
-                1,
+                2,
                 Color32::WHITE,
                 line,
                 egui::StrokeKind::Middle,

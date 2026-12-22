@@ -100,7 +100,7 @@ impl App {
     pub(super) fn page_menu(&mut self, bg: &egui::Response) {
         let Some((pos, page)) = self.canvas.paste_at else { return };
         let mut paste = false;
-        let is_open = bg.context_menu(|ui| paste = paste_button(ui)).is_some();
+        let is_open = super::theme::context_menu(bg).show(|ui| paste = paste_button(ui)).is_some();
         if paste || !is_open {
             self.canvas.paste_at = None;
         }

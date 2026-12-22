@@ -1,6 +1,7 @@
 //! The list of all changes. A click goes back (or forward) to that point.
 
-use super::{ACCENT, App};
+use super::theme::{self, icons};
+use super::App;
 use crate::flow::BREAK;
 use crate::scene::{Scene, Selection};
 use crate::shape::Shape;
@@ -10,7 +11,7 @@ use eframe::egui::{
 };
 
 const WIDTH: f32 = 340.0;
-const ROW: f32 = 40.0;
+const ROW: f32 = 46.0;
 
 /// What a change was made to, for the second line of an entry.
 pub fn subject(scene: &Scene, sel: &Selection) -> String {
@@ -55,12 +56,12 @@ struct Row {
 
 impl App {
     pub(super) fn history_button(&mut self, ui: &mut Ui) {
-        let button = ui.button("History").on_hover_text("All changes since the file was opened");
+        let button = ui.add(theme::quiet((theme::icon(icons::HISTORY), "History"))).on_hover_text("All changes since the file was opened");
         if button.clicked() {
             // Text that is still being typed belongs in the list.
             self.finish_edits();
         }
-        let popup = egui::Popup::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let popup = theme::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
         popup.show(|ui| self.history_list(ui, button.clicked()));
     }
 
@@ -141,31 +142,31 @@ fn history_row(ui: &mut Ui, row: &Row, i: usize, now: usize) -> egui::Response {
     if !ui.is_rect_visible(rect) {
         return r;
     }
-    let visuals = ui.visuals();
+    let (visuals, palette) = (ui.visuals(), theme::palette(ui));
     if i == now {
-        ui.painter().rect_filled(rect, 5, ACCENT);
+        ui.painter().rect_filled(rect, 7, palette.primary);
     } else if r.hovered() {
-        ui.painter().rect_filled(rect, 5, visuals.widgets.hovered.weak_bg_fill);
+        ui.painter().rect_filled(rect, 7, visuals.widgets.hovered.weak_bg_fill);
     }
     // Changes that are undone at the moment are faded.
     let (strong, weak) = match i {
-        _ if i == now => (Color32::WHITE, Color32::from_white_alpha(200)),
+        _ if i == now => (palette.on_primary, palette.on_primary.gamma_multiply(0.75)),
         _ if i > now => (visuals.weak_text_color(), visuals.weak_text_color().gamma_multiply(0.7)),
         _ => (visuals.strong_text_color(), visuals.weak_text_color()),
     };
-    let inner = rect.shrink2(vec2(8.0, 4.0));
+    let inner = rect.shrink2(vec2(10.0, 6.0));
     let painter = ui.painter();
-    let small = FontId::proportional(11.5);
+    let small = FontId::proportional(12.0);
     let time = painter.text(inner.right_top(), Align2::RIGHT_TOP, &row.time, small.clone(), weak);
-    let note_at = Pos2::new(inner.right(), inner.top() + 17.0);
+    let note_at = Pos2::new(inner.right(), inner.top() + 18.0);
     let note = painter.text(note_at, Align2::RIGHT_TOP, &row.note, small, weak);
-    let line = |y: f32, text: &str, size: f32, color: Color32, width: f32| {
-        let mut job = LayoutJob::simple_singleline(text.into(), FontId::proportional(size), color);
+    let line = |y: f32, text: &str, font: FontId, color: Color32, width: f32| {
+        let mut job = LayoutJob::simple_singleline(text.into(), font, color);
         job.wrap = TextWrapping::truncate_at_width(width);
         painter.galley(Pos2::new(inner.left(), y), painter.layout_job(job), color);
     };
-    line(inner.top(), &row.title, 13.5, strong, time.left() - inner.left() - 8.0);
-    line(inner.top() + 17.0, &row.about, 11.5, weak, note.left() - inner.left() - 8.0);
+    line(inner.top(), &row.title, theme::medium(13.5), strong, time.left() - inner.left() - 8.0);
+    line(inner.top() + 18.0, &row.about, FontId::proportional(12.0), weak, note.left() - inner.left() - 8.0);
     r
 }
 

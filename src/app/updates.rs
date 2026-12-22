@@ -4,9 +4,9 @@
 //! The address comes from `repository` in Cargo.toml. Without one there is
 //! nothing to look for, and the interface does not offer it.
 
-use super::{ACCENT, App};
+use super::{App, theme};
 use anyhow::{Context as _, Result, bail};
-use eframe::egui::{self, Color32, OpenUrl, RichText, Ui};
+use eframe::egui::{self, OpenUrl, Ui};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -156,23 +156,21 @@ impl App {
     /// A line below the toolbar once there is a newer version.
     pub(super) fn update_bar(&mut self, ui: &mut Ui) {
         let Some(version) = self.updates.newer.filter(|_| !self.updates.later) else { return };
-        egui::Panel::top("update").show(ui, |ui| {
-            ui.add_space(3.0);
+        let frame = egui::Frame::new().fill(theme::palette(ui).tint).inner_margin(egui::Margin::symmetric(16, 7));
+        egui::Panel::top("update").frame(frame).show(ui, |ui| {
             // As high as a button, so that everything shares one center line.
             let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
             ui.spacing_mut().interact_size.y = height;
             ui.horizontal(|ui| {
                 ui.label(format!("Version {} is available.", text(version)));
-                let download = egui::Button::new(RichText::new("Download").color(Color32::WHITE)).fill(ACCENT);
                 let page = latest_page(self.updates.source.repository);
-                if ui.add(download).on_hover_text(&page).clicked() {
+                if theme::primary(ui, "Download").on_hover_text(&page).clicked() {
                     self.ctx.open_url(OpenUrl::new_tab(page));
                 }
-                if ui.button("Later").clicked() {
+                if ui.add(theme::quiet("Later")).clicked() {
                     self.updates.later = true;
                 }
             });
-            ui.add_space(3.0);
         });
     }
 
@@ -187,9 +185,8 @@ impl App {
         }
         if let Some(version) = self.updates.newer {
             ui.strong(format!("Version {} is ready to download.", text(version)));
-            let download = egui::Button::new(RichText::new("Download latest version").color(Color32::WHITE)).fill(ACCENT);
             let page = latest_page(self.updates.source.repository);
-            if ui.add(download).on_hover_text(&page).clicked() {
+            if theme::primary(ui, "Download latest version").on_hover_text(&page).clicked() {
                 self.ctx.open_url(OpenUrl::new_tab(page));
             }
             return;
@@ -207,7 +204,7 @@ impl App {
     /// The version and the settings for updates, on the welcome screen.
     pub(super) fn update_settings(&mut self, ui: &mut Ui) {
         ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
-        if ui.button("About RusticPDF").clicked() {
+        if ui.add(theme::quiet("About RusticPDF")).clicked() {
             self.open_about();
         }
         if self.updates.source.repository.is_empty() {
@@ -215,10 +212,10 @@ impl App {
         }
         let idle = self.updates.is_idle();
         let label = if idle { "Check for updates" } else { "Checking…" };
-        if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+        if ui.add_enabled(idle, theme::quiet(label)).clicked() {
             self.look_for_updates(Reason::Asked);
         }
-        let daily = ui.checkbox(&mut self.settings.look_for_updates, "Check once a day");
+        let daily = theme::checkbox(ui, &mut self.settings.look_for_updates, "Check once a day");
         if daily.on_hover_text("Asks GitHub for the newest version. Nothing about your files is sent.").changed() {
             self.settings.save();
         }

@@ -593,7 +593,7 @@ fn panel_stays_closed_after_a_restart() {
     let open = || start_with(Some("chrome.pdf"), || Settings::load_from(path.clone()));
     let mut h = open();
     assert!(h.query_by_label("Nothing selected").is_some(), "open unless the user closed it");
-    let at = h.get_by_label("»").rect().center();
+    let at = h.get_by_label("Hide this panel").rect().center();
     click(&mut h, at);
     h.run_steps(3);
     assert!(h.query_by_label("Nothing selected").is_none());
@@ -801,20 +801,152 @@ fn granularity_is_chosen_from_a_list() {
 
 #[test]
 fn toolbar_fits_into_small_windows() {
-    // Many pages make the longest page number.
-    let long = blank("long", &[(595, 842); 1200]);
-    let mut h = start(None);
-    app(&mut h).open_path(&long);
-    std::fs::remove_file(long).unwrap();
-    for width in [825.0, 900.0, 925.0, 945.0, 990.0, 1015.0, 1045.0, 1240.0] {
-        h.set_size(vec2(width, 480.0));
-        h.run_steps(4);
-        // Zooming out is the leftmost button on the right, next to the page number.
-        let page = h.query_by_label("Page 1 of 1200").map(|n| n.rect().left());
-        let right = page.unwrap_or(h.get_by_label("−").rect().left());
-        let left = granularity_list(&h).rect().right();
-        assert!(left < right, "{width}: {left} {right}");
+    // The toolbar has to make room for long page numbers.
+    for pages in [30, 249, 1200] {
+        let file = blank("long", &vec![(595, 842); pages]);
+        let mut h = start(None);
+        app(&mut h).open_path(&file);
+        std::fs::remove_file(file).unwrap();
+        for width in (825..1400).step_by(5).map(|w| w as f32) {
+            h.set_size(vec2(width, 480.0));
+            h.run_steps(4);
+            // The zoom is the leftmost thing on the right, next to the page number.
+            let page = h.query_by_label("Page").map(|n| n.rect().left());
+            let right = page.unwrap_or(h.get_by_label("Zoom out").rect().left());
+            let left = granularity_list(&h).rect().right();
+            assert!(left + 8.0 < right, "{pages} pages, {width}: {left} {right}");
+        }
+        h.set_size(vec2(1240.0, 860.0));
+        shot(&mut h, &format!("36_toolbar_{pages}_pages"));
     }
+}
+
+fn type_page(h: &mut Ui, number: &str, key: Key) {
+    type_in_toolbar(h, "Page number", number, key);
+}
+
+/// Click a number in the toolbar, type another one and press a key.
+fn type_in_toolbar(h: &mut Ui, name: &str, number: &str, key: Key) {
+    let field = h.get_by_label(name).rect().center();
+    click(h, field);
+    h.run_steps(2);
+    h.event(Event::Text(number.into()));
+    h.run_steps(2);
+    h.key_press(key);
+    settle(h);
+}
+
+#[test]
+fn a_typed_page_number_goes_to_that_page() {
+    let file = blank("go_to", &[(595, 842); 30]);
+    let mut h = start(None);
+    app(&mut h).open_path(&file);
+    std::fs::remove_file(file).unwrap();
+    settle(&mut h);
+    let shown = |h: &Ui| h.get_by_label("Page number").value().unwrap();
+    assert_eq!(shown(&h), "1");
+    type_page(&mut h, "20", Key::Enter);
+    shot(&mut h, "33_page_number");
+    assert_eq!((app(&mut h).current_index(), shown(&h)), (19, "20".into()));
+    let page = app(&mut h).open.as_ref().unwrap().pdf.pages()[19];
+    let top = app(&mut h).page_rect(page).unwrap().top() - app(&mut h).page_area().top();
+    assert!((0.0..40.0).contains(&top), "the page starts at the top: {top}");
+    // Esc, a click elsewhere and letters change nothing.
+    type_page(&mut h, "3", Key::Escape);
+    assert_eq!((app(&mut h).current_index(), shown(&h)), (19, "20".into()));
+    let field = h.get_by_label("Page number").rect().center();
+    click(&mut h, field);
+    h.event(Event::Text("5".into()));
+    h.run_steps(2);
+    shot(&mut h, "34_page_number_typed");
+    assert_eq!(shown(&h), "5");
+    let empty = app(&mut h).page_area().center();
+    click(&mut h, empty);
+    h.run_steps(3);
+    assert_eq!((app(&mut h).current_index(), shown(&h)), (19, "20".into()));
+    type_page(&mut h, "x", Key::Enter);
+    assert_eq!(app(&mut h).current_index(), 19);
+    // The last page counts as the one in view even if others are above it.
+    for _ in 0..6 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
+        h.run_steps(3);
+    }
+    for (typed, index) in [("99", 29), ("28", 27), ("0", 0), ("2", 1)] {
+        type_page(&mut h, typed, Key::Enter);
+        assert_eq!((app(&mut h).current_index(), shown(&h)), (index, (index + 1).to_string()));
+    }
+    // Until the user moves.
+    type_page(&mut h, "30", Key::Enter);
+    let middle = app(&mut h).page_area().center();
+    h.event(Event::PointerMoved(middle));
+    wheel(&mut h, 600.0);
+    assert!(app(&mut h).current_index() < 28);
+}
+
+#[test]
+fn a_typed_zoom_is_applied() {
+    let mut h = start(Some("chrome.pdf"));
+    let shown = |h: &Ui| h.get_by_label("Zoom").value().unwrap();
+    // Screen points per PDF point.
+    let zoom = |h: &mut Ui| {
+        let pdf = &app(h).open.as_ref().unwrap().pdf;
+        let page = pdf.pages()[0];
+        let width = pdf.page_box(page).size().0 as f32;
+        app(h).page_rect(page).unwrap().width() / width
+    };
+    let fitted = (shown(&h), zoom(&mut h));
+    // Enter alone, Esc and letters keep the page fitted.
+    let field = h.get_by_label("Zoom").rect().center();
+    click(&mut h, field);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    type_in_toolbar(&mut h, "Zoom", "50", Key::Escape);
+    type_in_toolbar(&mut h, "Zoom", "x", Key::Enter);
+    assert_eq!((shown(&h), zoom(&mut h)), fitted);
+    let cases = [("50", "50 %", 0.5), ("150%", "150 %", 1.5), ("62,5", "62 %", 0.625), ("5", "10 %", 0.1), ("9999", "1600 %", 16.0)];
+    for (typed, text, wanted) in cases {
+        type_in_toolbar(&mut h, "Zoom", typed, Key::Enter);
+        assert_eq!(shown(&h), text);
+        let zoom = zoom(&mut h);
+        assert!((zoom / wanted - 1.0).abs() < 0.01, "{typed}: {zoom}");
+    }
+    shot(&mut h, "35_zoom_typed");
+    // From one field right into the other and back.
+    click(&mut h, field);
+    h.event(Event::Text("70".into()));
+    h.run_steps(2);
+    type_page(&mut h, "1", Key::Enter);
+    assert_eq!(shown(&h), "1600 %");
+    let page = h.get_by_label("Page number").rect().center();
+    click(&mut h, page);
+    h.run_steps(2);
+    type_in_toolbar(&mut h, "Zoom", "80", Key::Enter);
+    assert_eq!(shown(&h), "80 %");
+}
+
+#[test]
+fn typing_a_page_number_leaves_the_page_alone() {
+    let mut h = start(Some("chrome.pdf"));
+    let before = lines(&mut h, 0);
+    let p = word(&mut h, "brown");
+    click(&mut h, p);
+    let selected = app(&mut h).selected.clone();
+    assert!(selected.is_some());
+    // Neither key is for the selected text.
+    for key in [Key::Backspace, Key::Escape, Key::Enter] {
+        type_page(&mut h, "1", key);
+        assert_eq!(app(&mut h).selected, selected, "{key:?}");
+        h.run_steps(3);
+    }
+    // Text that is being typed is finished first.
+    click_twice(&mut h, p);
+    h.event(Event::Text("!".into()));
+    h.run_steps(2);
+    type_page(&mut h, "1", Key::Enter);
+    let after = lines(&mut h, 0);
+    assert_ne!(after, before, "what was typed stays");
+    assert!(app(&mut h).open.as_ref().unwrap().pdf.is_dirty());
+    assert!(after.iter().all(|l| !l.contains("!1") && !l.contains("1!")), "{after:?}");
 }
 
 fn page_count(h: &mut Ui) -> usize {
@@ -900,6 +1032,38 @@ fn empty_pages_are_added_with_a_right_click() {
     settle(&mut h);
     assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), old);
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn empty_pages_are_added_with_the_button_below_the_list() {
+    let (mut h, old) = open_blank("new_page", &[(595, 842), (842, 595), (300, 842)]);
+    let second = thumb(&mut h, 2);
+    click(&mut h, second);
+    settle(&mut h);
+    let buttons = ["Add PDF…", "New page", "Delete the selected pages"];
+    let places = buttons.map(|b| h.get_by_label(b).rect());
+    assert!(places.windows(2).all(|p| p[0].right() <= p[1].left()), "side by side: {places:?}");
+    h.get_by_label("New page").click();
+    settle(&mut h);
+    shot(&mut h, "33_new_page");
+    let current = app(&mut h).current_index();
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    let new = pdf.pages()[2];
+    assert_eq!(pdf.pages(), [old[0], old[1], new, old[2]], "right after the page in view");
+    assert_eq!(pdf.page_box(new), pdf.page_box(old[1]));
+    assert_eq!(current, 2, "the new page is in view");
+
+    // As narrow as the list gets.
+    let edge = Pos2::new(app(&mut h).page_area().left() - 1.0, 400.0);
+    let path: Vec<Pos2> = (1..=10).map(|i| edge - vec2(15.0, 0.0) * i as f32).collect();
+    drag(&mut h, edge, &path);
+    settle(&mut h);
+    shot(&mut h, "34_narrow_list");
+    let list = app(&mut h).page_area().left();
+    assert!(list < 140.0, "the list is narrow: {list}");
+    let places = buttons.map(|b| h.get_by_label(b).rect());
+    assert!(places.windows(2).all(|p| p[0].right() <= p[1].left()), "side by side: {places:?}");
+    assert!(places[2].right() <= list);
 }
 
 /// Where the numbers below the pages in the list are, by page.
@@ -992,6 +1156,82 @@ fn page_list_follows_the_page_in_view() {
     assert!(page_labels(&mut h).contains_key(&20));
 }
 
+/// Pulls the right edge of the page list to these places, one after the other.
+fn resize_list(h: &mut Ui, path: &[f32], mut check: impl FnMut(&mut Ui)) {
+    let y = app(h).page_area().center().y;
+    let mut x = app(h).page_area().left() - 2.0;
+    h.event(Event::PointerMoved(Pos2::new(x, y)));
+    h.step();
+    button(h, Pos2::new(x, y), true, Modifiers::NONE);
+    for to in path {
+        while x != *to {
+            x += (to - x).clamp(-9.0, 9.0);
+            h.event(Event::PointerMoved(Pos2::new(x, y)));
+            h.step();
+            check(h);
+        }
+        h.step();
+        assert!((app(h).page_area().left() - to).abs() < 2.0, "pulled to {to} from {x}, but at {}", app(h).page_area().left());
+    }
+    button(h, Pos2::new(x, y), false, Modifiers::NONE);
+    h.run_steps(30);
+    check(h);
+}
+
+#[test]
+fn page_list_stays_at_the_page_while_it_is_resized() {
+    let mixed = (0..120).map(|i| if i % 3 == 0 { (842, 595) } else { (595, 842) }).collect();
+    // Of these, several fit into the view.
+    let low = vec![(595, 300); 120];
+    for (name, sizes) in [("resize_mixed", mixed), ("resize_low", low)] {
+        resize_list_of(name, &sizes);
+    }
+}
+
+fn resize_list_of(name: &str, sizes: &[(i32, i32)]) {
+    let (mut h, _) = open_blank(name, sizes);
+    // At the top, it stays there.
+    let first = page_labels(&mut h)[&1];
+    let start = app(&mut h).page_area().left();
+    resize_list(&mut h, &[320.0, 140.0, start], |h| assert!(page_labels(h).contains_key(&1)));
+    assert!((page_labels(&mut h)[&1] - first).length() < 1.5);
+
+    for page in [17, 90, 120] {
+        type_page(&mut h, &page.to_string(), Key::Enter);
+        h.run_steps(60);
+        let before = page_labels(&mut h)[&page];
+        resize_list(&mut h, &[320.0, 140.0, 250.0, start], |h| {
+            let shown = page_labels(h);
+            assert!(shown.contains_key(&page), "page {page} is gone, there are {:?}", shown.keys());
+            assert_eq!(app(h).current_index() + 1, page);
+        });
+        let after = page_labels(&mut h)[&page];
+        // At the end of the list, the space below the last page counts.
+        assert!((after - before).length() < 3.0, "page {page} was at {before:?} and is at {after:?}");
+    }
+
+    // Scrolled to somewhere else, the pages shown there stay.
+    let over_list = Pos2::new(90.0, 400.0);
+    for _ in 0..10 {
+        h.event(Event::PointerMoved(over_list));
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 1000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(30);
+    }
+    let shown: Vec<_> = page_labels(&mut h).into_keys().collect();
+    assert!(shown[0] > 1 && !shown.contains(&120), "{shown:?}");
+    let middle = shown[shown.len() / 2];
+    resize_list(&mut h, &[320.0, 140.0, start], |h| {
+        let now = page_labels(h);
+        assert!(now.keys().any(|n| n.abs_diff(middle) <= 1), "{middle} is gone, there are {:?}", now.keys());
+    });
+}
+
 #[test]
 fn long_strips_do_not_fill_the_page_list() {
     let (mut h, _) = open_blank("strip", &[(100, 3000), (595, 842)]);
@@ -1018,7 +1258,7 @@ fn page_list_is_visible_again_for_every_opened_file() {
     let mut h = start_with(Some("forms_and_clips.pdf"), || Settings::load_from(path.clone()));
     let wide = app(&mut h).page_area().width();
     // The panel on the right stays the way the user has set it.
-    let right = h.get_by_label("»").rect().center();
+    let right = h.get_by_label("Hide this panel").rect().center();
     click(&mut h, right);
     h.run_steps(3);
     // A page is selected in the list when it is folded away.
@@ -1199,11 +1439,36 @@ fn fit_button_shows_whether_the_page_is_being_fitted() {
         h.get_by_label("Fit").click();
         h.run_steps(3);
         assert!(is_on(&h));
-        // Fitting again does not turn it off.
-        h.get_by_label("Fit").click();
+        // The shortcut does not turn it off.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
         h.run_steps(3);
         assert!(is_on(&h));
     }
+}
+
+#[test]
+fn a_click_on_fit_turns_it_off_and_leaves_the_page_as_it_is() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT;
+    let is_on = |h: &Ui| h.get_by_label("Fit").accesskit_node().toggled() == Some(Toggled::True);
+    let mut h = start(Some("chrome.pdf"));
+    let page = app(&mut h).open.as_ref().unwrap().pdf.pages()[0];
+    wheel(&mut h, -150.0);
+    let before = app(&mut h).page_rect(page).unwrap();
+    h.get_by_label("Fit").click();
+    h.run_steps(3);
+    assert!(!is_on(&h));
+    assert_eq!(app(&mut h).page_rect(page), Some(before));
+    // The page no longer follows the width of the window.
+    h.set_size(vec2(900.0, 700.0));
+    h.run_steps(3);
+    let width = app(&mut h).page_rect(page).unwrap().width();
+    assert!((width - before.width()).abs() < 0.1, "{width} {before:?}");
+    h.get_by_label("Fit").click();
+    h.run_steps(3);
+    assert!(is_on(&h));
+    let width = app(&mut h).page_rect(page).unwrap().width();
+    assert!((width - before.width()).abs() > 10.0, "{width} {before:?}");
 }
 
 #[test]

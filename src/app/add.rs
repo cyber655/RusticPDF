@@ -1,6 +1,7 @@
 //! The "Add" menu: new text and pictures.
 
 use super::canvas::PlacedPage;
+use super::theme::{self, icons};
 use super::{ACCENT, App, Selected};
 use crate::edit::{self, NewText};
 use crate::picture::{ENDINGS, NewPicture};
@@ -19,15 +20,15 @@ const MIDDLE: f64 = 0.35;
 
 impl App {
     pub(super) fn add_button(&mut self, ui: &mut Ui) {
-        let button = ui.button("Add").on_hover_text("Add text or a picture to the page");
-        egui::Popup::menu(&button).show(|ui| {
-            if ui.button("Text").clicked() {
+        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text or a picture to the page");
+        theme::menu(&button).show(|ui| {
+            if ui.button((theme::icon(icons::TEXT), "Text")).clicked() {
                 self.finish_edits();
                 self.selected = None;
                 self.placing_text = true;
                 self.notify("Click where the text should start. Esc cancels.");
             }
-            if ui.button("Picture…").clicked() {
+            if ui.button((theme::icon(icons::PICTURE), "Picture…")).clicked() {
                 let dialog = rfd::FileDialog::new().add_filter("Pictures", &ENDINGS);
                 if let Some(path) = dialog.pick_file() {
                     self.add_picture(&path);

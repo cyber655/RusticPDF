@@ -1,8 +1,9 @@
 //! Page list: select, reorder, add and delete pages, and drop other PDFs in.
 
-use super::{ACCENT, App, platform};
+use super::theme::{self, Side, icons};
+use super::{App, platform};
 use crate::document::Pdf;
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, vec2};
 use lopdf::ObjectId;
 use std::collections::HashSet;
 
@@ -18,6 +19,17 @@ pub struct SidebarState {
     /// Insert position under a file that is being dragged in.
     pub file_target: Option<usize>,
     last_current: Option<ObjectId>,
+    /// How the list was shown last. None until it has been.
+    shown: Option<Shown>,
+}
+
+/// How the page list was shown in the last frame.
+#[derive(Clone, Copy)]
+struct Shown {
+    width: f32,
+    /// How far it was scrolled down.
+    top: f32,
+    scroll_id: egui::Id,
 }
 
 impl SidebarState {
@@ -87,11 +99,14 @@ enum MenuEntry {
 }
 
 /// Height of the page number below a page.
-const LABEL: f32 = 20.0;
+const LABEL: f32 = 24.0;
 const GAP: f32 = 12.0;
 const HEADING: f32 = 40.0;
+const ADD_PDF: &str = "Add PDF…";
+/// In a narrower list, the button to add a PDF is just an icon.
+const NAME_FROM: f32 = 161.0;
 /// Space beside the pages, for both sides together.
-const SIDES: f32 = 34.0;
+const SIDES: f32 = 44.0;
 /// Pages are at most this much higher than the list is wide, because long
 /// strips (receipts) must not fill all of it.
 const HIGHEST: f64 = 1.8;
@@ -148,6 +163,7 @@ impl App {
         self.selected = None;
         self.canvas.go_to = Some(page);
         self.sidebar.select(vec![page]);
+        self.sidebar.active = true;
     }
 
     pub(super) fn show_sidebar(&mut self, ui: &mut Ui) {
@@ -157,41 +173,25 @@ impl App {
             self.ctx.request_repaint_after_secs(0.03);
         }
 
+        let margin = egui::Margin { left: 8, right: 8, top: 8, bottom: 0 };
+        let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(margin);
         if self.sidebar.folded {
             // Files dropped now are inserted after the page in view.
             self.sidebar.file_target = None;
             self.canvas.near_thumbs.clear();
-            egui::Panel::left("pages_closed").resizable(false).exact_size(40.0).show(ui, |ui| {
-                ui.add_space(8.0);
-                self.fold_pages_button(ui);
-            });
+            let panel = egui::Panel::left("pages_closed").resizable(false).exact_size(44.0);
+            panel.frame(frame).show(ui, |ui| self.fold_pages_button(ui));
             return;
         }
         let panel = egui::Panel::left("pages").default_size(180.0).size_range(130.0..=320.0);
-        panel.show(ui, |ui| {
-            ui.add_space(8.0);
+        panel.frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.fold_pages_button(ui);
-                ui.heading("Pages");
+                ui.label(theme::title("Pages", 16.0).color(theme::palette(ui).strong));
             });
-            egui::Panel::bottom("page_buttons").show(ui, |ui| {
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    let add = ui.button("Add PDF…").on_hover_text(
-                        "Insert another PDF after the current page. You can also drop files between the pages.",
-                    );
-                    if add.clicked()
-                        && let Some(files) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_files()
-                    {
-                        self.insert_files(&files, self.current_index() + 1);
-                    }
-                    let any = !self.sidebar.selected.is_empty();
-                    let del = ui.add_enabled(any, egui::Button::new("Delete"));
-                    if del.on_hover_text("Delete the selected pages").clicked() {
-                        self.delete_pages();
-                    }
-                });
-                ui.add_space(3.0);
+            let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8));
+            egui::Panel::bottom("page_buttons").frame(frame).show(ui, |ui| {
+                ui.horizontal(|ui| self.page_buttons(ui));
             });
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
                 self.page_list(ui, files);
@@ -199,11 +199,45 @@ impl App {
         });
     }
 
+    fn page_buttons(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let tip = "Insert another PDF after the current page. You can also drop files between the pages.";
+        let add = if ui.available_width() < NAME_FROM {
+            theme::icon_button(ui, true, icons::ADD_PDF, ADD_PDF)
+        } else {
+            // Less than usual, so that all three fit into the list as it is at first.
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding.x = 7.0;
+                ui.add(theme::quiet((theme::icon(icons::ADD_PDF), ADD_PDF)))
+            })
+            .inner
+        };
+        if add.on_hover_text(tip).clicked()
+            && let Some(files) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_files()
+        {
+            self.insert_files(&files, self.current_index() + 1);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let any = !self.sidebar.selected.is_empty();
+            let delete = theme::icon_button(ui, any, icons::DELETE, "Delete the selected pages");
+            if delete.on_hover_text("Delete the selected pages").clicked() {
+                self.delete_pages();
+            }
+            let new = theme::icon_button(ui, true, icons::ADD_PAGE, "New page");
+            if new.on_hover_text("Add an empty page after the current one, in the same size").clicked()
+                && let Some(open) = &self.open
+                && let Some(&current) = open.pdf.pages().get(self.current_index())
+            {
+                self.add_page(current);
+            }
+        });
+    }
+
     /// Folds the page list away or back. In the same place either way.
     fn fold_pages_button(&mut self, ui: &mut Ui) {
         let folded = self.sidebar.folded;
-        let (icon, tip) = if folded { ("»", "Show the page list") } else { ("«", "Hide the page list") };
-        if ui.button(icon).on_hover_text(tip).clicked() {
+        let tip = if folded { "Show the page list" } else { "Hide the page list" };
+        if theme::fold_button(ui, Side::Left, !folded, tip).clicked() {
             self.sidebar.folded = !folded;
             // The Delete key must not remove pages that cannot be seen.
             self.sidebar.leave();
@@ -218,7 +252,15 @@ impl App {
         let dragged_to = if self.sidebar.dragging { self.ctx.input(|i| i.pointer.latest_pos()) } else { files.pos() };
         let scroll = if self.sidebar.dragging || files.is_hovering() { self.edge_scroll(area, dragged_to) } else { 0.0 };
 
-        let list = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut list = egui::ScrollArea::vertical().auto_shrink(false);
+        if let Some(shown) = self.sidebar.shown.filter(|shown| shown.width != area.width()) {
+            let before = thumb_sizes(&open.pdf, shown.width - SIDES);
+            let top = top_after_resize(&before, &sizes, shown.top, area.height(), self.canvas.current);
+            list = list.vertical_scroll_offset(top);
+            // A scroll animation that is still running aims at the old place.
+            egui::containers::scroll_area::State::default().store(&self.ctx, shown.scroll_id);
+        }
+        let list = list.show(ui, |ui| {
             if scroll != 0.0 {
                 ui.scroll_with_delta(vec2(0.0, scroll));
             }
@@ -229,9 +271,10 @@ impl App {
             input.drop_at = drop_target(ui, area, dragged_to, &cells);
             input
         });
+        self.sidebar.shown = Some(Shown { width: area.width(), top: list.state.clamped_offset().y, scroll_id: list.id });
         let input = list.inner;
         if files.is_hovering() && input.drop_at.is_some() {
-            ui.painter().rect_stroke(area.shrink(1.0), 4, (2.0, ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(area.shrink(1.0), 4, (2.0, theme::palette(ui).primary), StrokeKind::Inside);
         }
         if files.is_hovering() || files.pos().is_some() {
             self.sidebar.file_target = input.drop_at;
@@ -285,7 +328,7 @@ impl App {
                 self.sidebar.select_for_action(page);
                 input.menu_opened = true;
             }
-            r.context_menu(|ui| {
+            theme::context_menu(&r).show(|ui| {
                 if let Some(entry) = page_menu(ui, page, self.sidebar.selected.len(), pages.len()) {
                     input.chosen = Some(entry);
                     ui.close();
@@ -300,21 +343,32 @@ impl App {
     }
 
     fn draw_page(&mut self, ui: &Ui, page: ObjectId, rect: Rect, number: usize, is_current: bool) {
+        let palette = theme::palette(ui);
+        let is_selected = self.sidebar.selected.contains(&page);
+        if is_selected {
+            let tile = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() + LABEL)).expand2(vec2(9.0, 0.0));
+            ui.painter().rect_filled(Rect::from_min_max(tile.min - vec2(0.0, 9.0), tile.max), 9, palette.tint);
+        }
         ui.painter().rect_filled(rect, 0, Color32::WHITE);
         if let Some(open) = &self.open {
             self.textures.thumb(ui, &open.pdf, page, rect);
         }
-        let visuals = ui.visuals();
-        let (width, border, label) = if self.sidebar.selected.contains(&page) {
-            (3.0, ACCENT, ACCENT)
-        } else if is_current {
-            (1.5, visuals.strong_text_color(), visuals.strong_text_color())
-        } else {
-            (1.0, Color32::from_gray(140), visuals.weak_text_color())
+        let (width, border) = if is_selected { (1.5, palette.primary) } else { (1.0, palette.page_border) };
+        ui.painter().rect_stroke(rect, 0, (width, border), StrokeKind::Outside);
+        // The number of the page in view is on a filled background.
+        let label = match (is_current, is_selected) {
+            (true, true) => palette.on_primary,
+            (true, false) => palette.surface,
+            (false, true) => palette.on_tint,
+            (false, false) => palette.weak,
         };
-        ui.painter().rect_stroke(rect, 1, (width, border), StrokeKind::Outside);
-        let at = Pos2::new(rect.center().x, rect.bottom() + 4.0);
-        ui.painter().text(at, Align2::CENTER_TOP, number, FontId::proportional(12.0), label);
+        let galley = ui.painter().layout_no_wrap(number.to_string(), theme::medium(12.0), label);
+        let middle = Pos2::new(rect.center().x, rect.bottom() + LABEL / 2.0 + 1.0);
+        if is_current {
+            let pill = Rect::from_center_size(middle, vec2((galley.size().x + 12.0).max(22.0), 17.0));
+            ui.painter().rect_filled(pill, 8.5, if is_selected { palette.primary } else { palette.strong });
+        }
+        ui.painter().galley(Align2::CENTER_CENTER.anchor_size(middle, galley.size()).min, galley, label);
     }
 
     fn apply_list_input(&mut self, input: ListInput, pages: &[ObjectId]) {
@@ -381,6 +435,37 @@ fn thumb_sizes(pdf: &Pdf, width: f32) -> Vec<Vec2> {
     pdf.pages().iter().map(size).collect()
 }
 
+/// Top edge and height of every page in the list, with the gap above it.
+fn page_spans(sizes: &[Vec2]) -> Vec<(f32, f32)> {
+    let mut bottom = 0.0;
+    let span = |size: &Vec2| {
+        let top = bottom;
+        let height = GAP + size.y + LABEL;
+        bottom += height;
+        (top, height)
+    };
+    sizes.iter().map(span).collect()
+}
+
+/// How far the list has to be scrolled down after its pages got other sizes, so
+/// that the current page stays where it is. If that one is out of sight, the
+/// page in the middle of the list stays.
+fn top_after_resize(before: &[Vec2], after: &[Vec2], top: f32, view: f32, current: usize) -> f32 {
+    let (before, after) = (page_spans(before), page_spans(after));
+    let is_visible = |(y, height): &(f32, f32)| *y < top + view && y + height > top;
+    let in_middle = || before.iter().position(|(y, height)| y + height > top + view / 2.0);
+    let page = before.get(current).filter(|span| is_visible(span)).map(|_| current).or_else(in_middle);
+    let Some(page) = page else { return top };
+    let ((old_y, old_height), (new_y, new_height)) = (before[page], after[page]);
+    // A page at the top of the view grows down, one at the bottom grows up, and
+    // those between them both ways. So a page that is visible as a whole stays so.
+    let free = view - old_height;
+    let part = if free > 0.0 { ((old_y - top) / free).clamp(0.0, 1.0) } else { 0.0 };
+    let on_screen = old_y + part * old_height - top;
+    let end = after.last().map_or(0.0, |(y, height)| y + height + GAP);
+    (new_y + part * new_height - on_screen).clamp(0.0, (end - view).max(0.0))
+}
+
 fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize) -> Option<MenuEntry> {
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
     let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
@@ -404,6 +489,6 @@ fn drop_target(ui: &Ui, area: Rect, dragged_to: Option<Pos2>, cells: &[Rect]) ->
     let at = cells.iter().filter(|cell| middle(cell) < p.y).count();
     let y = cells.get(at).map_or(cells.last()?.bottom(), Rect::top) - GAP / 2.0;
     let line = Rect::from_center_size(Pos2::new(area.center().x, y), vec2(area.width() - 16.0, 4.0));
-    ui.painter().rect_filled(line, 2, ACCENT);
+    ui.painter().rect_filled(line, 2, theme::palette(ui).primary);
     Some(at)
 }
