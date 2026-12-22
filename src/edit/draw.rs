@@ -5,6 +5,7 @@ use super::{Category, NewResource, append, free_name, from_view, put, put_name};
 use crate::document::Pdf;
 use crate::geom::{Point, Quad};
 use crate::scene::{Bounds, Rgb, Scene};
+use crate::shape::outline;
 use anyhow::Result;
 use lopdf::dictionary;
 
@@ -19,6 +20,8 @@ pub enum Mark {
 
 /// Where the line through text is, from the lower to the upper end of its outline.
 const STRIKE: (f64, f64) = (0.395, 0.45);
+/// Lines of other programs are not at the same height, but still near the middle.
+const MIDDLE: std::ops::Range<f64> = 0.25..0.65;
 /// A mark may be this much larger than the text, in points.
 const SLACK: f64 = 1.0;
 
@@ -45,8 +48,8 @@ pub fn mark_text(pdf: &mut Pdf, scene: &Scene, quads: &[Quad], mark: Mark, color
     append(pdf, scene, out, added)
 }
 
-/// The marks on some text: filled areas that do not go beyond it.
-pub fn marks_on(scene: &Scene, quads: &[Quad]) -> Vec<usize> {
+/// The marks of one kind on some text: filled areas that do not go beyond it.
+pub fn marks_on(scene: &Scene, quads: &[Quad], mark: Mark) -> Vec<usize> {
     let mut text = Bounds::EMPTY;
     quads.iter().for_each(|q| text.add(q));
     let is_inside = |b: &Bounds| {
@@ -56,7 +59,21 @@ pub fn marks_on(scene: &Scene, quads: &[Quad]) -> Vec<usize> {
         let d = &scene.drawings[*i];
         d.is_visible() && !d.is_white && is_inside(&d.area) && d.paint.as_ref().is_some_and(|p| p.fill.is_some())
     };
-    (0..scene.drawings.len()).filter(is_mark).collect()
+    let is_kind = |i: &usize| is_strike(scene, *i, quads) == (mark == Mark::Strike);
+    (0..scene.drawings.len()).filter(is_mark).filter(is_kind).collect()
+}
+
+/// Whether a drawing stays in the middle of the lines of text.
+fn is_strike(scene: &Scene, i: usize, quads: &[Quad]) -> bool {
+    let is_in_middle = |p: &Point| {
+        quads.iter().any(|[a, _, _, d]| {
+            let up = (d.0 - a.0, d.1 - a.1);
+            let height = ((p.0 - a.0) * up.0 + (p.1 - a.1) * up.1) / (up.0 * up.0 + up.1 * up.1);
+            MIDDLE.contains(&height)
+        })
+    };
+    let paths = outline(scene, i);
+    !paths.is_empty() && paths.iter().flatten().all(is_in_middle)
 }
 
 fn put_polygon(out: &mut Vec<u8>, points: &[Point]) {

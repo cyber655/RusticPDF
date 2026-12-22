@@ -173,7 +173,7 @@ fn is_long(thickness: f64, length: f64) -> bool {
 }
 
 /// The path of a drawing in page space, curves as many short lines.
-fn outline(scene: &Scene, i: usize) -> Vec<Points> {
+pub(crate) fn outline(scene: &Scene, i: usize) -> Vec<Points> {
     const STEPS: usize = 8;
     let d = &scene.drawings[i];
     let Some(paint) = &d.paint else { return vec![] };

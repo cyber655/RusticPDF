@@ -5157,8 +5157,10 @@ fn text_is_highlighted_and_struck_through() {
     let mut h = open_texts("marks", 0, &[(72.0, 700.0, 14.0, "Marked words"), (72.0, 600.0, 14.0, "Plain words")]);
     let at = word(&mut h, "Marked words");
     click(&mut h, at);
-    assert!(h.query_by_label("Remove marks").is_none());
+    assert!(h.query_by_label("Remove highlight").is_none() && h.query_by_label("Remove strike").is_none());
     click_button(&mut h, "Highlight in yellow");
+    settle(&mut h);
+    assert!(h.query_by_label("Remove highlight").is_some() && h.query_by_label("Remove strike").is_none());
     click_button(&mut h, "Strike through");
     settle(&mut h);
     shot(&mut h, "marks");
@@ -5176,11 +5178,17 @@ fn text_is_highlighted_and_struck_through() {
     // The other text has no marks.
     let other = word(&mut h, "Plain words");
     click(&mut h, other);
-    assert!(h.query_by_label("Remove marks").is_none());
+    assert!(h.query_by_label("Remove highlight").is_none() && h.query_by_label("Remove strike").is_none());
     click(&mut h, at);
-    click_button(&mut h, "Remove marks");
+    // Each kind is removed on its own.
+    click_button(&mut h, "Remove strike");
+    settle(&mut h);
+    assert_eq!(scene(&mut h, 0).drawings.len(), 1);
+    assert!(h.query_by_label("Strike through").is_some());
+    click_button(&mut h, "Remove highlight");
     settle(&mut h);
     assert!(scene(&mut h, 0).drawings.is_empty());
+    app(&mut h).undo();
     app(&mut h).undo();
     assert_eq!(scene(&mut h, 0).drawings.len(), 2);
 }

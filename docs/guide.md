@@ -43,8 +43,8 @@ stays that way if the font has such letters. The PDF gets a copy of the letters 
 While typing, mark letters to change only those.
 
 **Marking text.** “Mark” in the panel on the right highlights the selected text or strikes it through, while typing only the
-marked letters. The marks are shapes on top of the page, so they stay where they are when the text moves. “Remove marks”
-takes them away again.
+marked letters. The marks are shapes on top of the page, so they stay where they are when the text moves. Select the
+text again to take them away with “Remove strike” or “Remove highlight”.
 
 **Line spacing** of a paragraph is set in the panel on the right, from 0.7 to 2.5. What is below makes way.
 

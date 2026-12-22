@@ -26,7 +26,9 @@ fn outlines(scene: &Scene, sel: &Selection) -> Vec<Quad> {
 impl App {
     /// The buttons to mark the selected or edited text.
     pub(super) fn mark_buttons(&mut self, ui: &mut Ui, color: Rgb) {
+        let is_struck = self.has_mark(Mark::Strike);
         let mut chosen = None;
+        let mut removed = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (name, rgb) in COLORS {
@@ -36,18 +38,25 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            if ui.button("Strike through").clicked() {
+            if is_struck {
+                if ui.button("Remove strike").clicked() {
+                    removed = Some(Mark::Strike);
+                }
+            } else if ui.button("Strike through").clicked() {
                 chosen = Some((Mark::Strike, color));
             }
         });
         if let Some((mark, color)) = chosen {
             self.mark_text(mark, color);
         }
-        if self.editor.is_none() && !self.marks().is_empty() {
+        if self.has_mark(Mark::Highlight) {
             ui.add_space(2.0);
-            if ui.button("Remove marks").clicked() {
-                self.remove_marks();
+            if ui.button("Remove highlight").clicked() {
+                removed = Some(Mark::Highlight);
             }
+        }
+        if let Some(mark) = removed {
+            self.remove_marks(mark);
         }
     }
 
@@ -80,10 +89,10 @@ impl App {
         open.pdf.commit_about(label, about);
     }
 
-    /// The marks on the selected text.
-    fn marks(&mut self) -> Vec<usize> {
-        let Some((scene, quads)) = self.selected_outlines() else { return vec![] };
-        edit::marks_on(&scene, &quads)
+    /// Whether the selected text has such a mark. While typing, only new ones are made.
+    fn has_mark(&mut self, mark: Mark) -> bool {
+        self.editor.is_none()
+            && self.selected_outlines().is_some_and(|(scene, quads)| !edit::marks_on(&scene, &quads, mark).is_empty())
     }
 
     fn selected_outlines(&mut self) -> Option<(Rc<Scene>, Vec<Quad>)> {
@@ -94,16 +103,16 @@ impl App {
         Some((scene, quads))
     }
 
-    fn remove_marks(&mut self) {
+    fn remove_marks(&mut self, mark: Mark) {
         self.finish_adjust();
         let Some((scene, quads)) = self.selected_outlines() else { return };
-        let marks = edit::marks_on(&scene, &quads);
+        let marks = edit::marks_on(&scene, &quads, mark);
         let Some(open) = self.open.as_mut().filter(|_| !marks.is_empty()) else { return };
         if let Err(e) = edit::delete(&mut open.pdf, &scene, &Selection::Drawing(marks)) {
             open.pdf.rollback();
             self.error(e);
             return;
         }
-        open.pdf.commit("Remove marks");
+        open.pdf.commit(if mark == Mark::Highlight { "Remove highlight" } else { "Remove strike" });
     }
 }
