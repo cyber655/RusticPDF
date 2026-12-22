@@ -1,0 +1,81 @@
+# Guide
+
+What the editor can do, in detail. [Back to the overview](../README.md)
+
+## Shortcuts
+
+| Keys | |
+|---|---|
+| <kbd>⌘</kbd> <kbd>O</kbd> | Open |
+| <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save / Save as |
+| <kbd>⌘</kbd> <kbd>P</kbd> | Print |
+| <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo |
+| <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text / Paste text or a picture |
+| <kbd>Enter</kbd> | Edit the selected text, or finish typing |
+| <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
+| <kbd>Esc</kbd> | Discard what was typed |
+| <kbd>Delete</kbd> | Delete the selected text, picture, shape or pages |
+| Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
+| <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
+| <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis |
+| Pinch or <kbd>⌘</kbd> scroll | Zoom |
+
+On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste and print.
+
+## Functions
+
+**Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
+(the default), the whole paragraph is one text box, and words also move up again when there is room.
+
+**Text boxes.** Pull the left or right side of the frame to make a text narrower or wider, and a corner to make the letters
+larger or smaller. The panel takes an exact font size. The width stays after saving. A click on the empty space beside a
+line selects its text, too.
+
+**Lists** are one text, too: every item wraps on its own, and the items below move along with their bullets.
+<kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number.
+
+**New lines** typed with <kbd>Shift</kbd> <kbd>Enter</kbd> stay part of the paragraph, also after saving.
+
+**Fonts.** The panel on the right shows the font. Click it to choose another one from this computer; bold and italic text
+stays that way if the font has such letters. The PDF gets a copy of the letters it uses, so it looks the same everywhere.
+While typing, mark letters to change only those.
+
+**Line spacing** of a paragraph is set in the panel on the right, from 0.7 to 2.5. What is below makes way.
+
+**Making room** moves text, pictures, lines, boxes and links. Large gaps are used up first, and footers stay. What no longer
+fits goes to a new page right after this one. A box or table frame *around* the text does not grow with it.
+“Move what is below down” in the panel on the right turns this off.
+
+**Copy and paste** also works with a right-click. It copies the marked text, or else the selected paragraph, line or word.
+Pasting puts text where the pointer is: into the text there, or as new text. A picture copied in another program, such as
+Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
+
+**Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
+
+**Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
+to the place of the last text there. In that place, new text also gets its font, size and color. On an empty page, it looks
+like the text at the end of the page before, wherever it is. Text you drag also snaps with its right edge. The sides of a
+text box snap to other text on the same page, too. Hold <kbd>Alt</kbd> to place it freely.
+
+**Pictures.** Drag the round handle to turn, a corner to resize.
+
+**Turning** works for text and pictures. The panel takes an exact angle, down to 0.01°, and has buttons for steps of 0.1°, 1° and
+90°. While dragging the round handle, <kbd>Alt</kbd> makes it ten times slower and <kbd>⇧</kbd> turns in steps of 15°.
+
+**Lines and boxes.** Click one where there is no text. Pull a line at its ends and a box at its sides or corners; the lines
+keep their thickness. A box made of separate lines is selected as a whole, the lines of a table one by one.
+
+**Pages.** Drop PDFs between the pages in the list on the left to insert them. The buttons below the list add another
+PDF or an empty page after the current one, and delete the selected pages. A right-click on a page works, too.
+
+**Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
+same way.
+
+**Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
+
+**Printing** opens the macOS dialog with a preview. Pages are centered on the paper in original size and only made smaller if
+they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where you can print it.
+
+**Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before.
+
+**Window** (macOS). Dragging it to the top of the screen makes it fill the screen; dragging it away brings the old size back.

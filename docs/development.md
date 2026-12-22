@@ -1,0 +1,56 @@
+# Development
+
+How the editor is built and released. [Back to the overview](../README.md)
+
+## Build
+
+You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, use Git Bash, and
+[Inno Setup](https://jrsoftware.org/isdl.php) if you want the installer.
+
+```sh
+./fetch-pdfium.sh           # only on Windows and Linux: downloads PDFium
+cargo run --release         # run it directly
+cargo test                  # core and interface tests
+cargo clippy --all-targets  # linter, rules are in Cargo.toml
+./bundle-macos.sh           # builds the .app and .dmg into "dist"
+./bundle.sh                 # the same for Windows (.zip, installer) and Linux (.tar.gz, .deb)
+```
+
+`vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries).
+
+[GitHub Actions](../.github/workflows/build.yml) tests and builds all systems. It only starts by hand, under
+**Actions → Build → Run workflow**. For a new release, run `./bump-version.sh`: it raises the version and shows the commands
+that push it with its tag, such as `v0.2.0`. Then run the workflow on that tag instead of `main`, and publish the draft that
+appears under Releases. [Another workflow](../.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
+[homebrew-tap](https://github.com/cyber655/homebrew-tap).
+
+## How it works
+
+PDFium draws the pages but never edits them: its own editing functions lose gradients, clips and shadows when saving.
+Instead, [`src/edit.rs`](../src/edit.rs) replaces just the drawing commands of the element you change and leaves every other
+byte of the page alone. [`src/lib.rs`](../src/lib.rs) has an overview of the modules.
+
+## Supported systems
+
+| | Intel / AMD (x64) | ARM (arm64) |
+|---|---|---|
+| **macOS** 13 or newer | No | Yes: all Macs with an M chip (M1, M2, M3, M4 and newer) |
+| **Windows** 10 or 11 | Yes | Yes, such as Snapdragon laptops |
+| **Ubuntu** 22.04 or newer | Yes | Yes |
+| **Other Linux** with glibc 2.35 or newer, such as Debian 12, Linux Mint 21 or Fedora 36 | Yes | Yes |
+
+Linux needs a desktop with X11 or Wayland. Systems without glibc, such as Alpine, and 32-bit systems are not supported.
+The automatic tests run on macOS 15, Windows Server 2022 (x64), Windows 11 (ARM), Ubuntu 22.04 and Ubuntu 26.04.
+
+## Installing on a Mac
+
+The editor is not signed by Apple, and macOS blocks such apps when they are marked as downloaded. Browsers set that mark. The
+[Homebrew cask](https://github.com/cyber655/homebrew-tap) removes it, and [`install-macos.sh`](../install-macos.sh) never sets it.
+
+## Licenses of others
+
+PDFium, the Adobe Glyph List, the font [Figtree](https://github.com/erikdkennedy/figtree) and the
+[Phosphor](https://phosphoricons.com) icons keep their own licenses, see `vendor/pdfium/LICENSE`, `vendor/pdfium/licenses`,
+the top of `assets/glyphlist.txt` and `assets/fonts`. The finished app contains these and the licenses of all Rust libraries
+in the folder `Licenses` (on a Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).
