@@ -1,9 +1,9 @@
 # Tests and builds the editor on every system. The finished files can be
 # downloaded from the page of each run. It only starts by hand: on GitHub under
-# Actions > Build > Run workflow. Started on a tag like "v0.2.0" instead of a
+# Actions > Deploy > Run workflow. Started on a tag like "v0.2.0" instead of a
 # branch, it also makes a draft of a release, which becomes public when you
 # publish it on GitHub.
-name: Build
+name: Deploy
 
 on:
   workflow_dispatch:
