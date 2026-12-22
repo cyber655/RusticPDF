@@ -56,6 +56,7 @@ mod mac {
         let menus: Vec<_> = bar.itemArray().iter().map(|i| i.submenu().unwrap()).collect();
         let names: Vec<String> = menus.iter().skip(1).map(|m| m.title().to_string()).collect();
         assert_eq!(names, ["File", "Edit", "View", "Settings", "Help"]);
+        assert_eq!(menus[0].itemArray().lastObject().unwrap().title().to_string(), "Quit RusticPDF");
         // Quitting must go through the app, or unsaved changes would be lost.
         let all = [Command::About, Command::CheckForUpdates, Command::Website, Command::Quit];
         assert_eq!(click_all(&menus[0], &commands), all);

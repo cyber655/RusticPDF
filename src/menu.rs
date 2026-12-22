@@ -163,7 +163,8 @@ pub fn extend(bar: &NSMenu, send: impl Fn(Command) + 'static, state: Rc<Cell<Sta
     std::mem::forget(target);
 }
 
-/// Replaces "About" at the top and adds the other items below it.
+/// Replaces "About" at the top, adds the other items below it and spells the name
+/// of the app right: the windowing library takes it from the executable.
 fn extend_app_menu(menu: &NSMenu, target: &Target) {
     if menu.numberOfItems() > 0 {
         menu.removeItemAtIndex(0);
@@ -176,9 +177,12 @@ fn extend_app_menu(menu: &NSMenu, target: &Target) {
     for (i, (title, command)) in (0..).zip(items) {
         menu.insertItem_atIndex(&target.entry(title, None, command), i);
     }
-    // By itself, it would end the app without asking about unsaved changes.
     for item in menu.itemArray() {
-        if item.action() == Some(sel!(terminate:)) {
+        if item.action() == Some(sel!(hide:)) {
+            item.setTitle(&NSString::from_str("Hide RusticPDF"));
+        } else if item.action() == Some(sel!(terminate:)) {
+            item.setTitle(&NSString::from_str("Quit RusticPDF"));
+            // By itself, it would end the app without asking about unsaved changes.
             target.connect(&item, Command::Quit);
         }
     }
