@@ -4412,6 +4412,26 @@ fn a_click_installs_a_newer_version_and_another_one_starts_it() {
 }
 
 #[test]
+fn an_installation_is_not_called_a_search() {
+    let mut h = with_installer(None, |_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        Ok(())
+    });
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::About).unwrap();
+    settle(&mut h);
+    h.get_by_label("Update now").click();
+    h.run_steps(3);
+    // Searching has to wait for it.
+    send.send(Command::CheckForUpdates).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Installing version 999.0.0…").count(), 2, "in the bar and in the window");
+    assert!(h.query_all_by_label_contains("Checking").next().is_none());
+    settle(&mut h);
+    assert!(h.query_by_label("Restart now").is_some());
+}
+
+#[test]
 fn the_command_for_the_terminal_is_offered_if_the_installation_fails() {
     let mut h = with_installer(None, |_| Err(anyhow::anyhow!("no internet")));
     let (send, _) = app(&mut h).connect_menu();

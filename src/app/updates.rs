@@ -90,7 +90,11 @@ impl Default for Updates {
 
 impl Updates {
     pub fn is_idle(&self) -> bool {
-        self.check.is_none() && !matches!(self.installation, Some(Installation::Running(_)))
+        self.check.is_none() && !self.is_installing()
+    }
+
+    fn is_installing(&self) -> bool {
+        matches!(self.installation, Some(Installation::Running(_)))
     }
 
     fn offer(&self) -> Offer {
@@ -161,7 +165,7 @@ impl App {
 
     pub(super) fn look_for_updates(&mut self, reason: Reason) {
         let source = self.updates.source;
-        if source.repository.is_empty() || self.updates.check.is_some() {
+        if source.repository.is_empty() || !self.updates.is_idle() {
             return;
         }
         let (send, result) = channel();
@@ -255,7 +259,10 @@ impl App {
     /// The text of the button that looks for updates, and whether it can be
     /// clicked. It counts down for a moment after there was nothing newer.
     fn search_button(&self) -> (String, bool) {
-        if !self.updates.is_idle() {
+        if self.updates.is_installing() {
+            return ("Installing…".into(), false);
+        }
+        if self.updates.check.is_some() {
             return ("Checking…".into(), false);
         }
         let left = self.updates.paused_until.map_or(0.0, |t| t - self.ctx.input(|i| i.time));
@@ -320,7 +327,7 @@ impl App {
         if self.updates.source.repository.is_empty() {
             return;
         }
-        if !self.updates.is_idle() {
+        if self.updates.check.is_some() && !self.updates.is_installing() {
             ui.label("Checking for updates…");
             return;
         }
@@ -331,7 +338,10 @@ impl App {
                 Offer::Download => (format!("Version {number} is ready to download."), "Download latest version"),
                 Offer::Install => (format!("Version {number} is ready to install."), "Update now"),
                 Offer::Wait => {
-                    ui.label("Installing the new version…");
+                    theme::centered_row(ui, "installing", |ui| {
+                        ui.spinner();
+                        ui.label(format!("Installing version {number}…"));
+                    });
                     return;
                 }
                 Offer::Restart => (format!("Version {number} is ready to use."), "Restart now"),
