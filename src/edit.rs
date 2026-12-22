@@ -2134,6 +2134,48 @@ pub fn add_picture(pdf: &mut Pdf, scene: &Scene, picture: NewPicture, at: Point,
     append(pdf, scene, out, vec![NewResource { category: Category::XObject, name, object: id }])
 }
 
+/// Put handwriting on the page, all of it as one shape. A line consists of the
+/// points where the pen was, as displayed.
+pub fn add_handwriting(pdf: &mut Pdf, scene: &Scene, lines: &[Vec<Point>], color: Rgb, thickness: f64) -> Result<()> {
+    let to_page = from_view(scene)?;
+    // More digits would only make the file larger.
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let mut out = vec![];
+    put(&mut out, &color.map(f64::from), "RG");
+    put(&mut out, &[thickness], "w");
+    // Round ends and corners.
+    put(&mut out, &[1.0], "J");
+    put(&mut out, &[1.0], "j");
+    for line in lines {
+        let line: Vec<Point> = line.iter().map(|p| to_page.apply(*p)).map(|(x, y)| (round(x), round(y))).collect();
+        put_smooth(&mut out, &line);
+    }
+    put(&mut out, &[], "S");
+    append(pdf, scene, out, vec![])
+}
+
+/// A path without corners: it goes through the middle between two points each,
+/// and is pulled towards the points themselves.
+fn put_smooth(out: &mut Vec<u8>, line: &[Point]) {
+    let Some((first, rest)) = line.split_first() else { return };
+    put(out, &[first.0, first.1], "m");
+    let Some(last) = rest.last() else {
+        // A dot. Some programs do not draw a line without any length.
+        put(out, &[first.0 + 0.01, first.1], "l");
+        return;
+    };
+    let mut from = *first;
+    for pair in rest.windows(2) {
+        let (pull, next) = (pair[0], pair[1]);
+        let to = ((pull.0 + next.0) / 2.0, (pull.1 + next.1) / 2.0);
+        let toward = |p: Point| (p.0 + (pull.0 - p.0) * 2.0 / 3.0, p.1 + (pull.1 - p.1) * 2.0 / 3.0);
+        let (a, b) = (toward(from), toward(to));
+        put(out, &[a.0, a.1, b.0, b.1, to.0, to.1], "c");
+        from = to;
+    }
+    put(out, &[last.0, last.1], "l");
+}
+
 fn from_view(scene: &Scene) -> Result<Affine> {
     scene.page_box.to_view().invert().context("This page cannot be edited")
 }

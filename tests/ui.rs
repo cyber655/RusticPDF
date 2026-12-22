@@ -4937,3 +4937,36 @@ fn the_list_of_fonts_takes_the_keys_while_typing() {
     keys(&mut h, Key::Enter, 1);
     assert_eq!(trimmed(&mut h).join(" "), PARAGRAPH.map(|p| p.3).join(" "));
 }
+
+#[test]
+fn handwriting_becomes_one_shape() {
+    let mut h = open_page(blank("handwriting", &[(595, 842)]));
+    let write = |h: &mut Ui| {
+        click_button(h, "Add");
+        click_button(h, "Handwriting");
+        let at = on_page(h, 0, 200.0, 300.0);
+        let wave: Vec<Pos2> =
+            (1..=30).map(|i| at + vec2(i as f32 * 5.0, (i as f32 * 0.7).sin() * 30.0)).collect();
+        drag(h, at, &wave);
+        let dot = on_page(h, 0, 250.0, 200.0);
+        click(h, dot);
+    };
+    // Esc leaves nothing behind.
+    write(&mut h);
+    keys(&mut h, Key::Escape, 1);
+    assert!(scene(&mut h, 0).drawings.is_empty() && !dirty(&mut h));
+
+    write(&mut h);
+    shot(&mut h, "handwriting");
+    assert!(!dirty(&mut h), "it is not finished yet");
+    // Undo only takes back the dot.
+    app(&mut h).undo();
+    keys(&mut h, Key::Enter, 1);
+    let s = scene(&mut h, 0);
+    let shape = Shape::of(&s, &[0]).unwrap();
+    assert!(s.drawings.len() == 1 && dirty(&mut h));
+    assert!(shape.height < 90.0 && shape.thickness.is_some_and(|t| near(t, 1.8)), "{shape:?}");
+    assert_eq!(app(&mut h).selected.as_ref().unwrap().sel, Selection::Drawing(vec![0]));
+    app(&mut h).undo();
+    assert!(scene(&mut h, 0).drawings.is_empty());
+}

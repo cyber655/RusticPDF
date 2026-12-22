@@ -1,4 +1,4 @@
-//! The "Add" menu: new text and pictures.
+//! The "Add" menu: new text, pictures and handwriting.
 
 use super::canvas::PlacedPage;
 use super::theme::{self, icons};
@@ -20,7 +20,7 @@ const MIDDLE: f64 = 0.35;
 
 impl App {
     pub(super) fn add_button(&mut self, ui: &mut Ui) {
-        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text or a picture to the page");
+        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text, a picture or handwriting to the page");
         theme::menu(&button).show(|ui| {
             if ui.button((theme::icon(icons::TEXT), "Text")).clicked() {
                 self.finish_edits();
@@ -33,6 +33,9 @@ impl App {
                 if let Some(path) = dialog.pick_file() {
                     self.add_picture(&path);
                 }
+            }
+            if ui.button((theme::scribble(), "Handwriting")).clicked() {
+                self.start_handwriting();
             }
         });
     }

@@ -240,6 +240,17 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: char, size: f32, color: Color32) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::new(size, icon_family()), color);
 }
 
+/// The icon for handwriting: a line with loops. The font has nothing like it.
+pub fn scribble<'a>() -> Atom<'a> {
+    Atom::paint(Vec2::splat(ICON), |ui, args| {
+        let point = |i: usize| {
+            let turn = i as f32 * 0.3;
+            args.rect.center() + vec2(-5.5 + 0.7 * turn - 1.8 * turn.sin(), -3.5 * turn.cos())
+        };
+        ui.painter().line((0..=52).map(point).collect(), Stroke::new(1.3, args.fallback_text_color));
+    })
+}
+
 /// A check mark in a filled circle: something is as it should be.
 pub fn check_mark(ui: &mut Ui, circle: Color32, mark: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());

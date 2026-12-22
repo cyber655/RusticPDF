@@ -8,6 +8,7 @@ mod canvas;
 mod clipboard;
 pub mod commands;
 mod fonts;
+mod handwriting;
 mod history;
 pub mod install;
 mod panel;
@@ -93,6 +94,9 @@ pub struct App {
     editor: Option<TextEditor>,
     /// The next click on a page puts new text there.
     placing_text: bool,
+    /// What is being written by hand. The mouse draws on the page until it is finished.
+    handwriting: Option<handwriting::Handwriting>,
+    pen: handwriting::Pen,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -166,6 +170,8 @@ impl App {
             adjust: None,
             editor: None,
             placing_text: false,
+            handwriting: None,
+            pen: handwriting::Pen::default(),
             granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),
@@ -241,6 +247,7 @@ impl App {
                 self.known_sides = text_box::KnownSides::default();
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
+                self.handwriting = None;
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
@@ -254,6 +261,7 @@ impl App {
     fn finish_edits(&mut self) {
         self.finish_adjust();
         self.finish_text_editor(Ending::Keep);
+        self.finish_handwriting();
     }
 
     fn start(&mut self, next: Next) {
@@ -340,6 +348,9 @@ impl App {
         // Undo during a change cancels just that change.
         if self.editor.is_some() {
             self.finish_text_editor(Ending::Discard);
+            return;
+        }
+        if self.undo_line() {
             return;
         }
         self.finish_adjust();
@@ -511,6 +522,7 @@ impl App {
             if std::mem::take(&mut self.placing_text) {
                 self.message = None;
             }
+            self.discard_handwriting();
             self.selected = None;
         }
         if key(Key::Delete) || key(Key::Backspace) {
@@ -522,7 +534,11 @@ impl App {
         }
         // Taken away, or the same key press would end typing again.
         if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-            self.edit_selected_text();
+            if self.handwriting.is_some() {
+                self.finish_handwriting();
+            } else {
+                self.edit_selected_text();
+            }
         }
         let Some(selected) = self.selected.clone() else { return };
         let step = if mods.alt { 0.1 } else if mods.shift { 10.0 } else { 1.0 };
@@ -579,7 +595,7 @@ impl App {
         let print_tip = tip(&PRINT);
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
-        let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some();
+        let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
         // Set again by the field itself if it still has the focus.
         let typed = self.toolbar_typed.take();
         // In a small window only the icons remain.
@@ -797,6 +813,7 @@ impl App {
         // After the panels: they decide where a dropped file goes.
         self.dropped_files();
         self.settle_adjust(&ctx);
+        self.handwriting_bar();
         self.confirm_dialog();
         self.about_window();
         self.show_message(ui);

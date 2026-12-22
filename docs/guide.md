@@ -9,11 +9,11 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>O</kbd> | Open |
 | <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save / Save as |
 | <kbd>⌘</kbd> <kbd>P</kbd> | Print |
-| <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo |
+| <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo; the last line while writing by hand |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text / Paste text or a picture |
-| <kbd>Enter</kbd> | Edit the selected text, or finish typing |
+| <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |
 | <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
-| <kbd>Esc</kbd> | Discard what was typed |
+| <kbd>Esc</kbd> | Discard what was typed or written by hand |
 | <kbd>Delete</kbd> | Delete the selected text, picture, shape or pages |
 | Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
@@ -51,6 +51,10 @@ Pasting puts text where the pointer is: into the text there, or as new text. A p
 Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
 
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
+
+**Handwriting.** “Add → Handwriting” lets you write on the page with the mouse or a pen, for example to sign it. A small bar
+above the page has colors and widths. “Done” or <kbd>Enter</kbd> turns everything you wrote into one shape: move and resize it,
+or change its color and thickness in the panel on the right. This is a drawing, not a digital signature with a certificate.
 
 **Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
 to the place of the last text there. In that place, new text also gets its font, size and color. On an empty page, it looks

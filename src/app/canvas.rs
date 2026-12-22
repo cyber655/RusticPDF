@@ -1171,6 +1171,10 @@ impl App {
             self.place_text(ui, bg, pointer.and_then(on_page));
             return;
         }
+        if self.handwriting.is_some() {
+            self.write(ui, bg, visible);
+            return;
+        }
 
         let handles = self.handles(visible);
         if bg.drag_started_by(PointerButton::Primary)
