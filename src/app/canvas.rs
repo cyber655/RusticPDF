@@ -148,7 +148,7 @@ const SMALLEST: f64 = 1.0;
 /// The cursor in the edited text, in characters. What is between its ends is
 /// marked.
 #[derive(Clone, Copy, PartialEq, Default)]
-struct Cursor {
+pub(super) struct Cursor {
     /// The end that stays where it is while marking.
     anchor: usize,
     /// The end that moves.
@@ -260,6 +260,8 @@ pub struct TextEditor {
     new: Option<(Rc<Scene>, NewText)>,
     /// Something was typed.
     touched: bool,
+    /// Opened again after the text was marked, see `type_again`.
+    is_reopened: bool,
     /// Color, size and so on, and what of that is on the page already.
     pub(super) format: Format,
     shown_format: Format,
@@ -1524,6 +1526,7 @@ impl App {
             flow,
             goal: None,
             touched: false,
+            is_reopened: false,
             format: Format::default(),
             shown_format: Format::default(),
             carets,
@@ -1555,6 +1558,29 @@ impl App {
             self.selected = Some(Selected { page, sel: Selection::Text { line, units } });
         }
         self.editor = Some(editor);
+    }
+
+    /// The text being typed and the cursor in it, for `type_again`.
+    pub(super) fn typed(&self) -> Option<(String, Cursor)> {
+        self.editor.as_ref().map(|e| (e.text.clone(), e.set_cursor.unwrap_or(e.last_cursor)))
+    }
+
+    /// Go on typing after a change to the page, with the same letters marked.
+    pub(super) fn type_again(&mut self, (text, cursor): (String, Cursor)) {
+        self.start_typing(None, None);
+        let Some(e) = &mut self.editor else { return };
+        if e.text.trim_end() != text.trim_end() {
+            self.finish_text_editor(Ending::Discard);
+            return;
+        }
+        let cursor = cursor.up_to(e.carets.len() - 1);
+        (e.set_cursor, e.last_cursor, e.is_reopened) = (Some(cursor), cursor, true);
+    }
+
+    /// Whether the text was only opened again and nothing has happened since.
+    /// Undo then means what was done before.
+    pub(super) fn is_just_reopened(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.is_reopened && !e.touched && e.format == Format::default())
     }
 
     /// Start typing in the text at a screen position on a page. Returns false if

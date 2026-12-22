@@ -44,8 +44,8 @@ While typing, mark letters to change only those.
 
 **Marking text.** “Mark” in the panel on the right highlights the selected text or strikes it through, while typing only the
 marked letters. The marks are shapes on top of the page, so they stay where they are when the text moves. A new
-color replaces the old one. “Remove strike” and “Remove highlight” take the marks off the selected text again, or while
-typing off the marked letters.
+color replaces the old one. “Remove” next to the colors and “Remove strike” take the marks off the selected text again, or
+while typing off the marked letters. These stay marked, so you can go on with them.
 
 **Line spacing** of a paragraph is set in the panel on the right, from 0.7 to 2.5. What is below makes way.
 

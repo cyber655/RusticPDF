@@ -1,13 +1,13 @@
 //! Highlighting text and striking it through.
 
-use super::canvas::Ending;
+use super::canvas::{Cursor, Ending};
 use super::handwriting::dot;
 use super::{App, Selected};
 use crate::edit::{self, Mark};
 use crate::geom::Quad;
 use crate::scene::{Rgb, Scene, Selection};
 use anyhow::Result;
-use eframe::egui::{Color32, Ui};
+use eframe::egui::{Button, Color32, Ui, vec2};
 use lopdf::ObjectId;
 use std::rc::Rc;
 
@@ -27,7 +27,7 @@ fn outlines(scene: &Scene, sel: &Selection) -> Vec<Quad> {
 impl App {
     /// The buttons to mark the selected or edited text.
     pub(super) fn mark_buttons(&mut self, ui: &mut Ui, color: Rgb) {
-        let is_struck = self.has_mark(Mark::Strike);
+        let (is_highlighted, is_struck) = (self.has_mark(Mark::Highlight), self.has_mark(Mark::Strike));
         let mut chosen = None;
         let mut removed = None;
         ui.horizontal(|ui| {
@@ -39,22 +39,21 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            if is_struck {
-                if ui.button("Remove strike").clicked() {
-                    removed = Some(Mark::Strike);
-                }
-            } else if ui.button("Strike through").clicked() {
-                chosen = Some((Mark::Strike, color));
-            }
-        });
-        if let Some((mark, color)) = chosen {
-            self.mark_text(mark, color);
-        }
-        if self.has_mark(Mark::Highlight) {
-            ui.add_space(2.0);
-            if ui.button("Remove highlight").clicked() {
+            if is_highlighted && ui.button("Remove").on_hover_text("Remove the highlight").clicked() {
                 removed = Some(Mark::Highlight);
             }
+        });
+        // As wide with both labels.
+        let label = if is_struck { "Remove strike" } else { "Strike through" };
+        if ui.add(Button::new(label).min_size(vec2(112.0, 0.0))).clicked() {
+            if is_struck {
+                removed = Some(Mark::Strike);
+            } else {
+                chosen = Some((Mark::Strike, color));
+            }
+        }
+        if let Some((mark, color)) = chosen {
+            self.mark_text(mark, color);
         }
         if let Some(mark) = removed {
             self.remove_marks(mark);
@@ -68,6 +67,9 @@ impl App {
                 return None;
             }
             let marked = self.editor.as_ref()?.marked_quads();
+            if marked.1.is_empty() {
+                return None;
+            }
             self.finish_text_editor(Ending::Keep);
             return Some(marked);
         }
@@ -77,6 +79,7 @@ impl App {
     }
 
     fn mark_text(&mut self, mark: Mark, color: Rgb) {
+        let typed = self.typed();
         let Some((page, quads)) = self.text_to_mark().filter(|(_, quads)| !quads.is_empty()) else { return };
         let Some(scene) = self.scene(page) else { return };
         let about = self.selected.as_ref().map(|s| super::history::subject(&scene, &s.sel)).unwrap_or_default();
@@ -89,7 +92,7 @@ impl App {
             done = edit::mark_text(&mut open.pdf, &scene, &quads, mark, color);
         }
         let label = if mark == Mark::Highlight { "Highlight text" } else { "Strike through" };
-        self.finish_marking(done, label, about);
+        self.finish_marking(done, label, about, typed);
     }
 
     /// Whether there is such a mark on the selected text, or while typing on
@@ -111,21 +114,26 @@ impl App {
     }
 
     fn remove_marks(&mut self, mark: Mark) {
+        let typed = self.typed();
         let Some((page, quads)) = self.text_to_mark() else { return };
         let Some(scene) = self.scene(page) else { return };
         let Some(open) = &mut self.open else { return };
         let done = edit::unmark_text(&mut open.pdf, &scene, &quads, mark);
         let label = if mark == Mark::Highlight { "Remove highlight" } else { "Remove strike" };
-        self.finish_marking(done, label, String::new());
+        self.finish_marking(done, label, String::new(), typed);
     }
 
-    fn finish_marking(&mut self, done: Result<()>, label: &'static str, about: String) {
+    /// Store the change. Who was typing goes on with the same letters marked.
+    fn finish_marking(&mut self, done: Result<()>, label: &str, about: String, typed: Option<(String, Cursor)>) {
         let Some(open) = &mut self.open else { return };
         if let Err(e) = done {
             open.pdf.rollback();
             self.error(e);
-            return;
+        } else {
+            open.pdf.commit_about(label, about);
         }
-        open.pdf.commit_about(label, about);
+        if let Some(typed) = typed {
+            self.type_again(typed);
+        }
     }
 }

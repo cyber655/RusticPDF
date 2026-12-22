@@ -387,8 +387,11 @@ impl App {
     pub fn undo(&mut self) {
         // Undo during a change cancels just that change.
         if self.editor.is_some() {
+            let is_unchanged = self.is_just_reopened();
             self.finish_text_editor(Ending::Discard);
-            return;
+            if !is_unchanged {
+                return;
+            }
         }
         if self.undo_line() {
             return;
@@ -510,7 +513,8 @@ impl App {
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Longer shortcuts first: ⌘S would also match ⇧⌘S.
         // While typing, undo belongs to the text field.
-        let typing = self.editor.is_some() || self.is_typing_search() || self.form_editor.is_some();
+        let in_text = self.editor.is_some() && !self.is_just_reopened();
+        let typing = in_text || self.is_typing_search() || self.form_editor.is_some();
         let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
         let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);

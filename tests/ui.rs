@@ -5157,10 +5157,10 @@ fn text_is_highlighted_and_struck_through() {
     let mut h = open_texts("marks", 0, &[(72.0, 700.0, 14.0, "Marked words"), (72.0, 600.0, 14.0, "Plain words")]);
     let at = word(&mut h, "Marked words");
     click(&mut h, at);
-    assert!(h.query_by_label("Remove highlight").is_none() && h.query_by_label("Remove strike").is_none());
+    assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Remove strike").is_none());
     click_button(&mut h, "Highlight in yellow");
     settle(&mut h);
-    assert!(h.query_by_label("Remove highlight").is_some() && h.query_by_label("Remove strike").is_none());
+    assert!(h.query_by_label("Remove").is_some() && h.query_by_label("Remove strike").is_none());
     click_button(&mut h, "Strike through");
     settle(&mut h);
     shot(&mut h, "marks");
@@ -5178,14 +5178,14 @@ fn text_is_highlighted_and_struck_through() {
     // The other text has no marks.
     let other = word(&mut h, "Plain words");
     click(&mut h, other);
-    assert!(h.query_by_label("Remove highlight").is_none() && h.query_by_label("Remove strike").is_none());
+    assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Remove strike").is_none());
     click(&mut h, at);
     // Each kind is removed on its own.
     click_button(&mut h, "Remove strike");
     settle(&mut h);
     assert_eq!(scene(&mut h, 0).drawings.len(), 1);
     assert!(h.query_by_label("Strike through").is_some());
-    click_button(&mut h, "Remove highlight");
+    click_button(&mut h, "Remove");
     settle(&mut h);
     assert!(scene(&mut h, 0).drawings.is_empty());
     app(&mut h).undo();
@@ -5209,10 +5209,37 @@ fn marks_are_replaced_and_removed_while_typing() {
     click_twice(&mut h, at);
     h.event(Event::Text("!".into()));
     h.run_steps(3);
-    click_button(&mut h, "Remove highlight");
+    click_button(&mut h, "Remove");
     settle(&mut h);
     assert!(scene(&mut h, 0).text(0, 0..13).contains('!'), "what was typed stays");
     assert!(scene(&mut h, 0).drawings.is_empty());
+}
+
+#[test]
+fn marked_letters_stay_marked_after_striking_them_through() {
+    let mut h = open_texts("strike", 0, &[(72.0, 700.0, 14.0, "Marked words")]);
+    let at = word(&mut h, "words");
+    double_click(&mut h, at);
+    click_button(&mut h, "Strike through");
+    let struck = scene(&mut h, 0);
+    assert_eq!(struck.drawings.len(), 1);
+    assert!(struck.drawings[0].area.x0 > 100.0, "only the second word");
+    shot(&mut h, "strike_typing");
+    // The same button takes it off the same word again.
+    click_button(&mut h, "Remove strike");
+    assert!(scene(&mut h, 0).drawings.is_empty());
+    click_button(&mut h, "Strike through");
+    assert_eq!(scene(&mut h, 0).drawings.len(), 1);
+    // Nothing was typed since, so this is about the line.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert!(scene(&mut h, 0).drawings.is_empty());
+    // The word is still marked: typing replaces it.
+    double_click(&mut h, at);
+    click_button(&mut h, "Strike through");
+    h.event(Event::Text("lines".into()));
+    h.run_steps(3);
+    assert_eq!(lines(&mut h, 0)[0].trim_end(), "Marked lines");
 }
 
 // ---- drawing shapes ------------------------------------------------------
