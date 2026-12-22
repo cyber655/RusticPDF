@@ -80,6 +80,11 @@ same way.
 **Printing** opens the macOS dialog with a preview. Pages are centered on the paper in original size and only made smaller if
 they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where you can print it.
 
-**Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before.
+**Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before. The arrow next to “Save” has “Save as” and “Save with password”.
+
+**Passwords.** The editor asks for the password when you open a protected PDF, and keeps it when you save. “Save with
+password…”, behind the arrow next to “Save” or in the menu “File”, asks for a new password and then where to save the file. For
+a protected file, you can change or remove the password there. The file is encrypted with AES-256, which current PDF programs can open. To insert a protected PDF into another one,
+save it without its password first. On Windows and Linux, the copy that opens for printing is not encrypted.
 
 **Window** (macOS). Dragging it to the top of the screen makes it fill the screen; dragging it away brings the old size back.

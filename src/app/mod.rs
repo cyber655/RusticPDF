@@ -12,6 +12,7 @@ mod handwriting;
 mod history;
 pub mod install;
 mod panel;
+mod password;
 mod platform;
 mod settings;
 mod sidebar;
@@ -24,7 +25,7 @@ mod website;
 
 use crate::document::Pdf;
 use crate::edit;
-use crate::pdfium::Engine;
+use crate::pdfium::{Engine, PasswordNeeded};
 use crate::scene::{Granularity, Scene, Selection};
 use adjust::Adjust;
 use canvas::{CanvasState, Ending, TextEditor};
@@ -108,6 +109,8 @@ pub struct App {
     pub updates: Updates,
     /// The window "About RusticPDF", while it is open.
     about: Option<about::About>,
+    /// The window that asks for a password, while it is open.
+    password_window: Option<password::PasswordWindow>,
     /// The connection to the menus at the top of the screen.
     menu: Option<commands::Menu>,
     /// Whether the menus are in the window instead. Tests change it.
@@ -182,6 +185,7 @@ impl App {
             settings,
             updates: Updates::default(),
             about: None,
+            password_window: None,
             menu: None,
             menus_in_window: !cfg!(target_os = "macos"),
             chosen: None,
@@ -239,20 +243,26 @@ impl App {
         Some(scene)
     }
 
+    /// Asks for the password if the file is protected.
     pub fn open_path(&mut self, path: &Path) {
-        match Pdf::open_path(path, &self.engine) {
+        self.open_protected(path, None);
+    }
+
+    fn open_protected(&mut self, path: &Path, password: Option<&str>) {
+        match Pdf::open_protected_path(path, password, &self.engine) {
             Ok(pdf) => {
                 self.textures.clear();
                 self.scenes.clear();
                 self.known_sides = text_box::KnownSides::default();
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
-                self.handwriting = None;
+                (self.handwriting, self.password_window) = (None, None);
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
                 self.open = Some(OpenFile { pdf, path: path.to_path_buf(), opened: std::time::SystemTime::now() });
             }
+            Err(e) if e.is::<PasswordNeeded>() => self.ask_for_password(path, password.is_some()),
             Err(e) => self.error(e),
         }
     }
@@ -262,6 +272,11 @@ impl App {
         self.finish_adjust();
         self.finish_text_editor(Ending::Keep);
         self.finish_handwriting();
+    }
+
+    /// Whether a window is open that has to be answered or closed first.
+    fn has_window(&self) -> bool {
+        self.confirm.is_some() || self.about.is_some() || self.password_window.is_some()
     }
 
     fn start(&mut self, next: Next) {
@@ -299,19 +314,19 @@ impl App {
         self.save_to(&path)
     }
 
-    /// Asks for the place.
-    fn save_as(&mut self) {
+    /// Asks for the place. Returns true once the file is safely on disk.
+    fn save_as(&mut self) -> bool {
         self.finish_edits();
-        let Some(open) = &self.open else { return };
+        let Some(open) = &self.open else { return false };
         let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(open.name());
         if let Some(dir) = open.path.parent() {
             dialog = dialog.set_directory(dir);
         }
-        let Some(mut path) = dialog.save_file() else { return };
+        let Some(mut path) = dialog.save_file() else { return false };
         if path.extension().is_none() {
             path.set_extension("pdf");
         }
-        self.save_to(&path);
+        self.save_to(&path)
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
@@ -320,8 +335,9 @@ impl App {
         match open.pdf.save(path, &self.engine) {
             Ok(()) => {
                 open.path = path.to_path_buf();
-                let mut text = format!("Saved “{}”", open.name());
-                if std::mem::take(&mut open.pdf.was_encrypted) {
+                let protection = if open.pdf.has_password() { " with a password" } else { "" };
+                let mut text = format!("Saved “{}”{protection}", open.name());
+                if std::mem::take(&mut open.pdf.was_restricted) {
                     text += ". The copy no longer has the original's access restrictions.";
                 }
                 self.notify(text);
@@ -462,7 +478,7 @@ impl App {
     }
 
     fn shortcuts(&mut self) {
-        if self.confirm.is_some() || self.about.is_some() {
+        if self.has_window() {
             return;
         }
         let ctx = self.ctx.clone();
@@ -589,9 +605,25 @@ impl App {
         }
     }
 
+    /// A small arrow next to "Save" with everything else about saving.
+    fn save_menu(&mut self, ui: &mut Ui) {
+        let button = theme::icon_button(ui, true, icons::DOWN, "More about saving").on_hover_text("Save as a copy or with a password");
+        theme::menu(&button).show(|ui| {
+            let save_as = egui::Button::new("Save as…").shortcut_text(ui.ctx().format_shortcut(&SAVE_AS));
+            if ui.add(save_as).clicked() {
+                self.save_as();
+            }
+            let is_protected = self.open.as_ref().is_some_and(|o| o.pdf.has_password());
+            let label = if is_protected { "Change or remove password…" } else { "Save with password…" };
+            if ui.button(label).clicked() {
+                self.choose_password();
+            }
+        });
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
         let tip = |s: &KeyboardShortcut| self.ctx.format_shortcut(s);
-        let (open_tip, save_tip, save_as_tip) = (tip(&OPEN), tip(&SAVE), tip(&SAVE_AS));
+        let (open_tip, save_tip) = (tip(&OPEN), tip(&SAVE));
         let print_tip = tip(&PRINT);
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
@@ -618,9 +650,7 @@ impl App {
                 if button(ui, dirty, icons::SAVE, "Save", &save_tip).clicked() {
                     self.save();
                 }
-                if ui.add(theme::quiet("Save as…")).on_hover_text(save_as_tip).clicked() {
-                    self.save_as();
-                }
+                self.save_menu(ui);
                 if button(ui, true, icons::PRINT, "Print…", &print_tip).clicked() {
                     self.print();
                 }
@@ -816,6 +846,7 @@ impl App {
         self.handwriting_bar();
         self.confirm_dialog();
         self.about_window();
+        self.show_password_window();
         self.show_message(ui);
         self.update_title();
         self.update_menu();

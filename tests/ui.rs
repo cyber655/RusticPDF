@@ -4970,3 +4970,27 @@ fn handwriting_becomes_one_shape() {
     app(&mut h).undo();
     assert!(scene(&mut h, 0).drawings.is_empty());
 }
+
+#[test]
+fn a_protected_file_asks_for_its_password() {
+    let path = blank("protected", &[(595, 842)]);
+    let mut pdf = Pdf::open_path(&path, &ENGINE).unwrap();
+    pdf.set_password(Some("secret".into()));
+    pdf.save(&path, &ENGINE).unwrap();
+
+    let mut h = start(None);
+    app(&mut h).open_path(&path);
+    settle(&mut h);
+    let enter = |h: &mut Ui, password: &str| {
+        h.event(Event::Text(password.into()));
+        h.run_steps(2);
+        keys(h, Key::Enter, 1);
+        settle(h);
+    };
+    enter(&mut h, "wrong");
+    assert!(app(&mut h).open.is_none() && h.query_by_label("This password is wrong.").is_some());
+    shot(&mut h, "password-wrong");
+    enter(&mut h, "secret");
+    assert!(app(&mut h).open.as_ref().is_some_and(|o| o.pdf.has_password()));
+    std::fs::remove_file(path).unwrap();
+}

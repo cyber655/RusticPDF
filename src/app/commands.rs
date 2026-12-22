@@ -20,6 +20,7 @@ pub enum Command {
     Open,
     Save,
     SaveAs,
+    SaveWithPassword,
     Print,
     Undo,
     Redo,
@@ -50,6 +51,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Line,
         Entry("Save", Some(SAVE), Command::Save),
         Entry("Save As…", Some(SAVE_AS), Command::SaveAs),
+        Entry("Save With Password…", None, Command::SaveWithPassword),
         Line,
         Entry("Print…", Some(PRINT), Command::Print),
     ];
@@ -100,6 +102,8 @@ pub struct State {
     has_file: bool,
     /// A window with a question or "About" is open.
     busy: bool,
+    /// It asks for a password, which many people paste.
+    asks_for_password: bool,
     granularity: Granularity,
     make_room: bool,
     daily_updates: bool,
@@ -110,6 +114,7 @@ impl State {
         use Command::*;
         match command {
             About | CheckForUpdates | Website | Repository => true,
+            Paste if self.asks_for_password => true,
             Quit | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
             _ => self.has_file && !self.busy,
         }
@@ -143,7 +148,8 @@ impl App {
     fn menu_state(&self) -> State {
         State {
             has_file: self.open.is_some(),
-            busy: self.confirm.is_some() || self.about.is_some(),
+            busy: self.has_window(),
+            asks_for_password: self.password_window.is_some(),
             granularity: self.granularity,
             make_room: self.settings.make_room,
             daily_updates: self.settings.look_for_updates,
@@ -201,7 +207,8 @@ impl App {
             Command::Quit => self.start(Next::Quit),
             Command::Open => self.start(Next::OpenDialog),
             Command::Save => _ = self.save(),
-            Command::SaveAs => self.save_as(),
+            Command::SaveAs => _ = self.save_as(),
+            Command::SaveWithPassword => self.choose_password(),
             Command::Print => self.print(),
             // As if typed, because a text field with the cursor comes first.
             Command::Undo => self.press(Key::Z, Modifiers::COMMAND),

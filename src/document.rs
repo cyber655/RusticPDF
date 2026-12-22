@@ -4,9 +4,14 @@
 use crate::pdfium::Engine;
 use crate::sysfont::SystemFonts;
 use anyhow::{Context, Result, bail};
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
-use std::collections::{HashMap, HashSet};
+use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+use lopdf::{
+    Dictionary, Document, EncryptionState, EncryptionVersion, LoadOptions, Object, ObjectId, Permissions, Stream,
+    StringFormat, dictionary,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Upper bound for a single decompressed stream (guards against zip bombs).
 const MAX_STREAM: usize = 512 << 20;
@@ -168,8 +173,12 @@ pub struct Pdf {
     saved_revision: u64,
     pub fonts: SystemFonts,
     embedded: HashMap<fontdb::ID, [ObjectId; 6]>,
-    /// The file was encrypted (with an empty password); saving drops that.
-    pub was_encrypted: bool,
+    /// The file limits what may be done with it; saving drops that.
+    pub was_restricted: bool,
+    /// Needed to open the file once it is saved.
+    password: Option<String>,
+    /// The same for the file that is on disk now.
+    saved_password: Option<String>,
 }
 
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
@@ -179,25 +188,40 @@ const MAX_UNDO: usize = 200;
 
 impl Pdf {
     pub fn open(bytes: &[u8], engine: &Engine) -> Result<Pdf> {
-        let owned = bytes.to_vec();
+        Self::open_protected(bytes, None, engine)
+    }
+
+    /// Without the right password for a protected file, the error is
+    /// [`PasswordNeeded`](crate::pdfium::PasswordNeeded).
+    pub fn open_protected(bytes: &[u8], password: Option<&str>, engine: &Engine) -> Result<Pdf> {
+        let mut pdf = Self::read(bytes, password, engine)?;
+        // Saving must not take away the protection unasked.
+        pdf.password = password.map(str::to_owned);
+        pdf.saved_password.clone_from(&pdf.password);
+        Ok(pdf)
+    }
+
+    fn read(bytes: &[u8], password: Option<&str>, engine: &Engine) -> Result<Pdf> {
+        let copy = || (bytes.to_vec(), password.map(str::to_owned));
+        let (owned, key) = copy();
         // PDFium goes first: it reports passwords reliably, and its page count
         // reveals whether the strict parser below missed anything.
-        let expected = match engine.run(move |p| p.page_count(&owned)) {
+        let expected = match engine.run(move |p| p.page_count(&owned, key.as_deref())) {
             Ok(n) => n,
             // Badly damaged files: whatever our own parser finds is a bonus.
             Err(e) => {
-                return match Self::parse(bytes) {
-                    Ok(pdf) if !pdf.pages.is_empty() && !pdf.was_encrypted => Ok(pdf),
+                return match Self::parse(bytes, password) {
+                    Ok(pdf) if !pdf.pages.is_empty() && !pdf.was_restricted => Ok(pdf),
                     _ => Err(e),
                 };
             }
         };
-        match Self::parse(bytes) {
+        match Self::parse(bytes, password) {
             Ok(pdf) if pdf.pages.len() == expected && expected > 0 => Ok(pdf),
             _ => {
-                let owned = bytes.to_vec();
-                let mut pdf = Self::parse(&engine.run(move |p| p.repair(&owned))?)?;
-                pdf.was_encrypted = bytes.windows(8).any(|w| w == b"/Encrypt");
+                let (owned, key) = copy();
+                let mut pdf = Self::parse(&engine.run(move |p| p.repair(&owned, key.as_deref()))?, None)?;
+                pdf.was_restricted = password.is_none() && bytes.windows(8).any(|w| w == b"/Encrypt");
                 if pdf.pages.is_empty() {
                     bail!("the file contains no pages");
                 }
@@ -207,17 +231,26 @@ impl Pdf {
     }
 
     pub fn open_path(path: &Path, engine: &Engine) -> Result<Pdf> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let bytes = std::fs::read(path).with_context(|| format!("Could not read “{name}”"))?;
-        Self::open(&bytes, engine).with_context(|| format!("Could not open “{name}”"))
+        Self::open_protected_path(path, None, engine)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Pdf> {
-        let mut doc = Document::load_mem(bytes)?;
+    pub fn open_protected_path(path: &Path, password: Option<&str>, engine: &Engine) -> Result<Pdf> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let bytes = std::fs::read(path).with_context(|| format!("Could not read “{name}”"))?;
+        Self::open_protected(&bytes, password, engine).with_context(|| format!("Could not open “{name}”"))
+    }
+
+    fn parse(bytes: &[u8], password: Option<&str>) -> Result<Pdf> {
+        let options = LoadOptions { password: password.map(str::to_owned), ..LoadOptions::default() };
+        let mut doc = Document::load_mem_with_options(bytes, options)?;
         let was_encrypted = doc.is_encrypted() || doc.encryption_state.is_some();
         if doc.is_encrypted() && doc.encryption_state.is_none() {
-            doc.decrypt("")?;
+            doc.decrypt(password.unwrap_or_default())?;
         }
+        // Encryption without a password is only there for restrictions.
+        let allows_all = |s: &EncryptionState| s.permissions().contains(Permissions::all());
+        let was_restricted =
+            was_encrypted && (password.is_none() || !doc.encryption_state.as_ref().is_some_and(allows_all));
         doc.trailer.remove(b"Encrypt");
         doc.encryption_state = None;
         doc.max_id = doc.objects.keys().map(|k| k.0).max().unwrap_or(0).max(doc.max_id);
@@ -236,7 +269,9 @@ impl Pdf {
             saved_revision: 0,
             fonts: SystemFonts::default(),
             embedded: HashMap::new(),
-            was_encrypted,
+            was_restricted,
+            password: None,
+            saved_password: None,
         };
         pdf.flatten_page_tree()?;
         pdf.pending_max_id = pdf.doc.max_id;
@@ -468,11 +503,25 @@ impl Pdf {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.revision() != self.saved_revision
+        self.revision() != self.saved_revision || self.password != self.saved_password
     }
 
     pub fn mark_saved(&mut self) {
         self.saved_revision = self.revision();
+        self.saved_password.clone_from(&self.password);
+    }
+
+    // ---- password --------------------------------------------------------
+
+    pub fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    /// Protect the file with a password from the next time it is saved, or no
+    /// longer. This is no change of the document, so it cannot be undone. Returns
+    /// the old password.
+    pub fn set_password(&mut self, password: Option<String>) -> Option<String> {
+        std::mem::replace(&mut self.password, password)
     }
 
     // ---- pages -----------------------------------------------------------
@@ -665,12 +714,26 @@ impl Pdf {
         if let Some(l) = layers {
             catalog.set("OCProperties", l);
         }
-        assemble(copy.out, &[id], catalog, None, max_id, "1.7")
+        write(assemble(copy.out, &[id], catalog, None, max_id, "1.7"))
     }
 
-    /// The finished file. Contains only what is still in use, so deleted pages
-    /// and replaced text are really gone.
+    /// The finished document, never encrypted.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        Ok(write(self.finished()?))
+    }
+
+    /// The file to save: encrypted if it has a password.
+    pub fn to_file(&self) -> Result<Vec<u8>> {
+        let mut doc = self.finished()?;
+        if let Some(password) = &self.password {
+            encrypt(&mut doc, password).context("The file could not be protected with this password")?;
+        }
+        Ok(write(doc))
+    }
+
+    /// Contains only what is still in use, so deleted pages and replaced text
+    /// are really gone.
+    fn finished(&self) -> Result<Document> {
         let mut copy = Copier::new(&self.doc, &self.page_nodes);
         for p in &self.pages {
             copy.allow_page(*p);
@@ -689,9 +752,9 @@ impl Pdf {
     /// original. The result is checked with PDFium before it replaces anything.
     pub fn save(&mut self, path: &Path, engine: &Engine) -> Result<()> {
         use std::io::Write;
-        let bytes = self.to_bytes()?;
-        let (check, expected) = (bytes.clone(), self.pages.len());
-        let found = engine.run(move |p| p.page_count(&check)).context("Saving was stopped")?;
+        let bytes = self.to_file()?;
+        let (check, key, expected) = (bytes.clone(), self.password.clone(), self.pages.len());
+        let found = engine.run(move |p| p.page_count(&check, key.as_deref())).context("Saving was stopped")?;
         if found != expected {
             bail!("Saving was stopped: the new file would have {found} instead of {expected} pages");
         }
@@ -719,7 +782,38 @@ impl Pdf {
     }
 }
 
-/// Write a complete file with a flat page tree.
+/// Encrypt with AES-256, as defined in PDF 2.0. Who has the password may do everything.
+fn encrypt(doc: &mut Document, password: &str) -> Result<()> {
+    const FILTER: &[u8] = b"StdCF";
+    let random = |bytes: &mut [u8]| getrandom::fill(bytes).map_err(|e| anyhow::anyhow!("No random numbers: {e}"));
+    let (mut key, mut id) = ([0_u8; 32], [0_u8; 16]);
+    random(&mut key)?;
+    random(&mut id)?;
+    let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+    let state = EncryptionState::try_from(EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(FILTER.to_vec(), filter)]),
+        file_encryption_key: &key,
+        stream_filter: FILTER.to_vec(),
+        string_filter: FILTER.to_vec(),
+        owner_password: password,
+        user_password: password,
+        permissions: Permissions::all(),
+    })?;
+    doc.encrypt(&state)?;
+    // Encrypted files must have one.
+    let id = Object::String(id.to_vec(), StringFormat::Hexadecimal);
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    Ok(())
+}
+
+fn write(mut doc: Document) -> Vec<u8> {
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).expect("writing to memory cannot fail");
+    bytes
+}
+
+/// A complete document with a flat page tree.
 fn assemble(
     objects: Vec<(ObjectId, Object)>,
     pages: &[ObjectId],
@@ -727,7 +821,7 @@ fn assemble(
     info: Option<Object>,
     max_id: u32,
     version: &str,
-) -> Vec<u8> {
+) -> Document {
     let mut out = Document::with_version(version);
     out.objects.extend(objects);
     out.max_id = max_id;
@@ -748,9 +842,7 @@ fn assemble(
     if let Some(i) = info {
         out.trailer.set("Info", i);
     }
-    let mut bytes = vec![];
-    out.save_to(&mut bytes).expect("writing to memory cannot fail");
-    bytes
+    out
 }
 
 /// Copies objects and everything they refer to, but only the allowed pages:

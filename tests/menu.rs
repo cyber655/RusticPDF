@@ -73,7 +73,8 @@ mod mac {
         app.open_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chrome.pdf").as_ref());
         app.granularity = Granularity::Word;
         app.update_menu();
-        assert_eq!(click_all(&menus[1], &commands), [Command::Open, Command::Save, Command::SaveAs, Command::Print]);
+        let file = [Command::Open, Command::Save, Command::SaveAs, Command::SaveWithPassword, Command::Print];
+        assert_eq!(click_all(&menus[1], &commands), file);
         let edit = [Command::Undo, Command::Redo, Command::Cut, Command::Copy, Command::Paste, Command::Delete];
         assert_eq!(click_all(&menus[2], &commands), edit);
         assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth]);

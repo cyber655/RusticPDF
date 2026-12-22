@@ -11,6 +11,18 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+/// The error for a protected file whose password is missing or wrong.
+#[derive(Clone, Copy, Debug)]
+pub struct PasswordNeeded;
+
+impl std::fmt::Display for PasswordNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the file is protected with a password")
+    }
+}
+
+impl std::error::Error for PasswordNeeded {}
+
 type Doc = *mut c_void;
 type Page = *mut c_void;
 type Bitmap = *mut c_void;
@@ -152,28 +164,31 @@ impl Pdfium {
         Ok(Self { api })
     }
 
-    fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<Opened<'a>> {
-        // SAFETY: `Opened` borrows `bytes`, keeping them alive long enough.
-        let doc = unsafe {
-            (self.api.FPDF_LoadMemDocument64)(bytes.as_ptr().cast(), bytes.len(), std::ptr::null())
-        };
+    fn open<'a>(&'a self, bytes: &'a [u8], password: Option<&str>) -> Result<Opened<'a>> {
+        let password = password.map(CString::new).transpose().context("This password cannot be used")?;
+        let password_ptr = password.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+        // SAFETY: `Opened` borrows `bytes`, keeping them alive long enough. The
+        // password is only read during the call.
+        let doc = unsafe { (self.api.FPDF_LoadMemDocument64)(bytes.as_ptr().cast(), bytes.len(), password_ptr) };
         if doc.is_null() {
-            bail!(match unsafe { (self.api.FPDF_GetLastError)() } {
-                4 => "the file is protected with a password",
-                _ => "the file is not a readable PDF",
-            });
+            const ERR_PASSWORD: c_ulong = 4;
+            if unsafe { (self.api.FPDF_GetLastError)() } == ERR_PASSWORD {
+                return Err(PasswordNeeded.into());
+            }
+            bail!("the file is not a readable PDF");
         }
         Ok(Opened { api: &self.api, doc, _bytes: bytes })
     }
 
-    pub fn page_count(&self, bytes: &[u8]) -> Result<usize> {
-        let doc = self.open(bytes)?;
+    pub fn page_count(&self, bytes: &[u8], password: Option<&str>) -> Result<usize> {
+        let doc = self.open(bytes, password)?;
         Ok(unsafe { (self.api.FPDF_GetPageCount)(doc.doc) }.max(0) as usize)
     }
 
-    /// Load and re-save a damaged file, which rebuilds its structure.
-    pub fn repair(&self, bytes: &[u8]) -> Result<Vec<u8>> {
-        let doc = self.open(bytes)?;
+    /// Load and re-save a damaged file, which rebuilds its structure. The result
+    /// is no longer encrypted.
+    pub fn repair(&self, bytes: &[u8], password: Option<&str>) -> Result<Vec<u8>> {
+        let doc = self.open(bytes, password)?;
         let mut w = FileWrite { version: 1, write: write_block, out: vec![] };
         if unsafe { (self.api.FPDF_SaveAsCopy)(doc.doc, &mut w, SAVE_COMPLETE_AND_DECRYPTED) } == 0 {
             bail!("PDFium could not repair the file");
@@ -182,7 +197,7 @@ impl Pdfium {
     }
 
     pub fn render(&self, bytes: &[u8], page: usize, view: View) -> Result<Image> {
-        let doc = self.open(bytes)?;
+        let doc = self.open(bytes, None)?;
         let [w, h] = view.size;
         let stride = w as usize * 4;
         let mut rgba = vec![255u8; stride * h as usize];

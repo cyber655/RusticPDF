@@ -3290,6 +3290,7 @@ dependencies = [
  "egui_kittest",
  "egui_system_font_provider",
  "fontdb",
+ "getrandom",
  "image",
  "libloading 0.9.1",
  "lopdf",

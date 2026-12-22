@@ -38,6 +38,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
 - **Lines and boxes**: move, resize, recolor or delete them.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
+- **Passwords**: open protected PDFs, and add, change or remove a password.
 - **Pages**: reorder, add or delete them, or drop in other PDFs.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.

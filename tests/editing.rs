@@ -3,7 +3,7 @@
 use rusticpdf::document::{Pdf, Resolve};
 use rusticpdf::edit;
 use rusticpdf::geom::{Affine, Quad, quad_contains, quad_of};
-use rusticpdf::pdfium::{Engine, Image, View};
+use rusticpdf::pdfium::{Engine, Image, PasswordNeeded, View};
 use rusticpdf::scene::{Granularity, Scene, Selection};
 use rusticpdf::shape::{Shape, Style, stretch};
 use std::collections::HashSet;
@@ -984,4 +984,35 @@ fn columns_stay_apart_with_a_new_font() {
     let before = gap(&pdf);
     change_font(&mut pdf, 0, &family);
     assert!((gap(&pdf) - before).abs() < 4.0, "{before} {}", gap(&pdf));
+}
+
+#[test]
+fn a_password_protects_the_saved_file() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-password-{}.pdf", std::process::id()));
+    let mut pdf = open(CHROME);
+    let text = lines(&scene(&pdf, 0));
+    let before = shot(&pdf, 0);
+    pdf.set_password(Some("Größe 5".into()));
+    assert!(pdf.is_dirty());
+    pdf.save(&path, &ENGINE).unwrap();
+    assert!(!pdf.is_dirty());
+
+    let bytes = std::fs::read(&path).unwrap();
+    for wrong in [None, Some("wrong")] {
+        let Err(e) = Pdf::open_protected(&bytes, wrong, &ENGINE) else { panic!("{wrong:?} opens it") };
+        assert!(e.is::<PasswordNeeded>(), "{e:#}");
+    }
+    let mut again = Pdf::open_protected(&bytes, Some("Größe 5"), &ENGINE).unwrap();
+    assert!(again.has_password() && !again.is_dirty() && !again.was_restricted);
+    assert_eq!(lines(&scene(&again, 0)), text);
+    assert_eq!(diff(&again, 0, &before, &shot(&again, 0), &[]), 0);
+
+    // Without it, everybody can open the file again.
+    again.set_password(None);
+    assert!(again.is_dirty());
+    again.save(&path, &ENGINE).unwrap();
+    let plain = open(&std::fs::read(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    assert!(!plain.has_password());
+    assert_eq!(lines(&scene(&plain, 0)), text);
 }
