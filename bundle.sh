@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds the editor for Windows (.zip) or Linux (.tar.gz, and .deb where
-# dpkg-deb exists, as on Ubuntu) into "dist", on that system. On Windows, run it
-# in Git Bash. For macOS there is bundle-macos.sh.
+# Builds the editor for Windows (.zip, and an installer where Inno Setup exists)
+# or Linux (.tar.gz, and .deb where dpkg-deb exists, as on Ubuntu) into "dist",
+# on that system. On Windows, run it in Git Bash. For macOS there is
+# bundle-macos.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -64,6 +65,27 @@ CONTROL
   dpkg-deb --build --root-owner-group -Zxz "$root" "$deb"
 }
 
+# Prints where the compiler of Inno Setup is. Its installer does not add it to
+# the PATH.
+find_inno_setup() {
+  local file
+  command -v iscc && return
+  for file in "/c/Program Files"*"/Inno Setup "*/ISCC.exe "$(cygpath "${LOCALAPPDATA:-}")/Programs/Inno Setup "*/ISCC.exe; do
+    if [ -f "$file" ]; then
+      echo "$file"
+      return
+    fi
+  done
+  return 1
+}
+
+# Makes an installer out of the folder $app, see bundle-windows.iss.
+build_setup() {
+  # Otherwise Git Bash takes the options for paths and changes them.
+  MSYS2_ARG_CONV_EXCL='*' "$inno_setup" /Qp "/DVersion=$version" "/DProcessor=$processor" \
+    "/DApp=$app" "/DName=$1" bundle-windows.iss
+}
+
 cargo build --release --locked
 python=$(command -v python3 || command -v python)
 rm -rf dist/new
@@ -77,7 +99,13 @@ case "$pdfium" in
     cp "$pdfium/bin/pdfium.dll" "$app/"
     out="RusticPDF-$version-windows-$processor.zip"
     rm -f "dist/$out"
-    (cd dist/new && "$python" -m zipfile -c "../$out" "RusticPDF") ;;
+    (cd dist/new && "$python" -m zipfile -c "../$out" "RusticPDF")
+    if inno_setup=$(find_inno_setup); then
+      build_setup "${out%.zip}-setup"
+      echo "Built dist/${out%.zip}-setup.exe"
+    else
+      echo "No installer: Inno Setup is not installed (https://jrsoftware.org/isdl.php)" >&2
+    fi ;;
   *linux*)
     cp target/release/rusticpdf assets/icon.png "$app/"
     cp "$pdfium/lib/libpdfium.so" "$app/"

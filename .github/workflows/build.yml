@@ -87,7 +87,8 @@ jobs:
           path: dist/RusticPDF-*
           if-no-files-found: error
 
-  # The finished package installs and starts on the newest Ubuntu LTS.
+  # The finished package installs and starts on the newest Ubuntu LTS, and the
+  # installer on Windows.
   install:
     needs: build
     name: install-${{ matrix.name }}
@@ -99,20 +100,45 @@ jobs:
         include:
           - { name: linux-x64, runner: ubuntu-26.04 }
           - { name: linux-arm64, runner: ubuntu-26.04-arm }
+          - { name: windows-x64, runner: windows-2022 }
+          - { name: windows-arm64, runner: windows-11-arm }
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.name }}
           path: dist
       - name: Install
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y ./dist/*.deb xvfb
       - name: Still runs after 20 seconds
+        if: runner.os == 'Linux'
         run: |
           code=0
           timeout 20 xvfb-run -a rusticpdf || code=$?
           test "$code" = 124
+      - name: Install, start and remove
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist/*-setup.exe).FullName
+          $installed = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /LOG=setup.log" -Wait -PassThru
+          Get-Content setup.log
+          if ($installed.ExitCode -ne 0) { throw "The installer ended with $($installed.ExitCode)" }
+
+          # Started the way Windows opens a PDF with it.
+          $command = (Get-Item HKCU:\Software\Classes\RusticPDF.pdf\shell\open\command).GetValue("")
+          $folder = "$env:LOCALAPPDATA\Programs\RusticPDF"
+          if ($command -ne "`"$folder\RusticPDF.exe`" `"%1`"") { throw "Wrong command for PDFs: $command" }
+          $app = Start-Process "$folder\RusticPDF.exe" -PassThru
+          if ($app.WaitForExit(20000)) { throw "The app ended with $($app.ExitCode)" }
+          $app.Kill()
+          $app.WaitForExit()
+
+          Start-Process "$folder\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          if (Test-Path "$folder\RusticPDF.exe") { throw "The app is still there" }
+          if (Test-Path HKCU:\Software\Classes\RusticPDF.pdf) { throw "The entry for PDFs is still there" }
 
   release:
     if: github.ref_type == 'tag'
