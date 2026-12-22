@@ -4478,7 +4478,7 @@ fn the_menu_opens_about_and_looks_for_updates() {
 #[test]
 fn about_shows_how_the_search_ended() {
     for (latest, answer) in [
-        ((|_| Ok(None)) as fn(&str) -> _, "You have the newest version."),
+        ((|_| Ok(None)) as fn(&str) -> _, "You already have the latest version."),
         (|_| Err(anyhow::anyhow!("no internet")), "Could not look for updates: no internet"),
     ] {
         let mut h = with_updates(Settings::default, latest);
@@ -4591,7 +4591,7 @@ fn the_window_has_menus_where_the_screen_has_none() {
 
 #[test]
 fn a_search_without_a_result_is_answered_only_if_asked() {
-    let newest = "You have the newest version, ";
+    let newest = "You already have the latest version, ";
     for (latest, answer) in [
         ((|_| Ok(Some([0, 0, 1]))) as fn(&str) -> _, newest),
         (|_| Ok(None), newest),
@@ -4606,6 +4606,23 @@ fn a_search_without_a_result_is_answered_only_if_asked() {
         assert!(app(&mut h).message_text().unwrap().starts_with(answer));
         assert!(h.query_by_label("Download").is_none());
     }
+}
+
+#[test]
+fn another_search_is_possible_after_a_countdown() {
+    let mut h = with_updates(Settings::default, |_| Ok(None));
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::CheckForUpdates).unwrap();
+    settle(&mut h);
+    shot(&mut h, "about-latest");
+    assert!(h.query_all_by_label_contains("Check again in").next().is_some());
+    assert!(h.query_all_by_label("Check for updates").next().is_none());
+    let start = h.ctx.input(|i| i.time);
+    while h.ctx.input(|i| i.time) < start + 5.5 {
+        h.step();
+    }
+    assert!(h.query_all_by_label("Check for updates").next().is_some());
+    assert!(h.query_by_label("You already have the latest version.").is_some());
 }
 
 #[test]

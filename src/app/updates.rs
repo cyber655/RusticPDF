@@ -13,6 +13,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 pub type Version = [u32; 3];
 
+/// Seconds until the user can search again after there was nothing newer.
+const PAUSE: f64 = 5.0;
+
 /// Where new versions come from. Tests replace it.
 #[derive(Clone, Copy)]
 pub struct Source {
@@ -65,12 +68,23 @@ pub struct Updates {
     later: bool,
     /// How the last search ended: the reason if it failed.
     ended: Option<Result<(), String>>,
+    /// When the button for another search works again.
+    paused_until: Option<f64>,
 }
 
 impl Default for Updates {
     fn default() -> Self {
         let source = Source { repository: env!("CARGO_PKG_REPOSITORY"), latest: latest_on_github };
-        Self { source, installer: Installer::find(), installation: None, check: None, newer: None, later: false, ended: None }
+        Self {
+            source,
+            installer: Installer::find(),
+            installation: None,
+            check: None,
+            newer: None,
+            later: false,
+            ended: None,
+            paused_until: None,
+        }
     }
 }
 
@@ -208,14 +222,16 @@ impl App {
     pub(super) fn poll_updates(&mut self) {
         self.poll_installation();
         let Some(check) = &self.updates.check else { return };
+        let by_user = check.reason == Reason::Asked;
         // "About" shows the answer itself.
-        let asked = check.reason == Reason::Asked && self.about.is_none();
+        let asked = by_user && self.about.is_none();
         let result = match check.result.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("the search was interrupted")),
         };
         self.updates.check = None;
+        self.updates.paused_until = None;
         self.updates.ended = Some(result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
         match result {
             Ok(latest) => {
@@ -223,14 +239,33 @@ impl App {
                 self.settings.save();
                 self.updates.newer = latest.filter(|v| Some(*v) > parse(env!("CARGO_PKG_VERSION")));
                 self.updates.later = false;
+                if by_user && self.updates.newer.is_none() {
+                    self.updates.paused_until = Some(self.ctx.input(|i| i.time) + PAUSE);
+                }
                 if asked && self.updates.newer.is_none() {
-                    self.notify(concat!("You have the newest version, ", env!("CARGO_PKG_VERSION"), "."));
+                    self.confirm_success(concat!("You already have the latest version, ", env!("CARGO_PKG_VERSION"), "."));
                 }
             }
             // Being offline at the start is nothing to bother the user with.
             Err(e) if asked => self.error(e.context("Could not look for updates")),
             Err(_) => {}
         }
+    }
+
+    /// The text of the button that looks for updates, and whether it can be
+    /// clicked. It counts down for a moment after there was nothing newer.
+    fn search_button(&self) -> (String, bool) {
+        if !self.updates.is_idle() {
+            return ("Checking…".into(), false);
+        }
+        let left = self.updates.paused_until.map_or(0.0, |t| t - self.ctx.input(|i| i.time));
+        if left <= 0.0 {
+            return ("Check for updates".into(), true);
+        }
+        let seconds = left.ceil();
+        // When the next number is due.
+        self.ctx.request_repaint_after_secs((left - seconds + 1.0) as f32 + 0.01);
+        (format!("Check again in {seconds} s"), false)
     }
 
     /// What a click on the button of an offer does, or why it is needed.
@@ -309,11 +344,16 @@ impl App {
             return;
         }
         match &self.updates.ended {
-            Some(Ok(())) => _ = ui.label("You have the newest version."),
+            Some(Ok(())) => theme::centered_row(ui, "latest", |ui| {
+                let p = theme::palette(ui);
+                theme::check_mark(ui, p.primary, p.on_primary);
+                ui.label("You already have the latest version.");
+            }),
             Some(Err(e)) => _ = ui.colored_label(ui.visuals().error_fg_color, format!("Could not look for updates: {e}")),
             None => {}
         }
-        if ui.button("Check for updates").clicked() {
+        let (label, enabled) = self.search_button();
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             self.look_for_updates(Reason::Asked);
         }
     }
@@ -327,9 +367,8 @@ impl App {
         if self.updates.source.repository.is_empty() {
             return;
         }
-        let idle = self.updates.is_idle();
-        let label = if idle { "Check for updates" } else { "Checking…" };
-        if ui.add_enabled(idle, theme::quiet(label)).clicked() {
+        let (label, enabled) = self.search_button();
+        if ui.add_enabled(enabled, theme::quiet(label)).clicked() {
             self.look_for_updates(Reason::Asked);
         }
         let daily = theme::checkbox(ui, &mut self.settings.look_for_updates, "Check once a day");

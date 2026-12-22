@@ -10,8 +10,8 @@
 </p>
 
 <p>
-<b><a href="#mac">Mac</a>: <code>brew install cyber655/tap/rusticpdf</code></b><br>
-<b><a href="#windows">Windows</a> and <a href="#linux">Linux</a>: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
+<b>Mac: <code>brew install cyber655/tap/rusticpdf</code></b><br>
+<b>Windows and Linux: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
 </p>
 
 [Features](#features) · [Install](#install)

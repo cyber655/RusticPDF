@@ -240,6 +240,14 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: char, size: f32, color: Color32) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::new(size, icon_family()), color);
 }
 
+/// A check mark in a filled circle: something is as it should be.
+pub fn check_mark(ui: &mut Ui, circle: Color32, mark: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 8.0, circle);
+    let points = [vec2(-3.5, 0.3), vec2(-1.1, 2.7), vec2(3.6, -2.4)].map(|v| rect.center() + v);
+    ui.painter().line(points.to_vec(), Stroke::new(1.7, mark));
+}
+
 /// A button that is flat until the pointer is over it.
 pub fn quiet<'a>(atoms: impl IntoAtoms<'a>) -> Button<'a> {
     Button::new(atoms).frame_when_inactive(false)

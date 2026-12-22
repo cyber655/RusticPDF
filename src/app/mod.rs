@@ -70,6 +70,8 @@ enum Next {
 #[derive(Clone, Copy, PartialEq)]
 enum MessageKind {
     Hint,
+    /// Shown with a check mark.
+    Success,
     Error,
 }
 
@@ -194,6 +196,13 @@ impl App {
     fn notify(&mut self, text: impl Into<String>) {
         let until = self.ctx.input(|i| i.time) + 4.0;
         self.message = Some(Message { text: text.into(), kind: MessageKind::Hint, until });
+    }
+
+    fn confirm_success(&mut self, text: impl Into<String>) {
+        self.notify(text);
+        if let Some(m) = &mut self.message {
+            m.kind = MessageKind::Success;
+        }
     }
 
     fn error(&mut self, e: anyhow::Error) {
@@ -405,7 +414,7 @@ impl App {
         self.canvas.go_to = Some(added[0]);
         self.sidebar.select(added);
         // Do not hide the error of a file that failed next to one that worked.
-        if self.message.as_ref().is_none_or(|m| m.kind == MessageKind::Hint) || names.len() == paths.len() {
+        if self.message.as_ref().is_none_or(|m| m.kind != MessageKind::Error) || names.len() == paths.len() {
             self.notify(format!("Added {pages} from {}", names.join(", ")));
         }
     }
@@ -706,9 +715,11 @@ impl App {
             .order(egui::Order::Foreground)
             .sense(egui::Sense::click())
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0]);
+        let toast = theme::palette(ui).toast;
         let (fill, icon) = match m.kind {
-            MessageKind::Error => (Color32::from_rgb(190, 44, 56), icons::WARNING),
-            MessageKind::Hint => (theme::palette(ui).toast, icons::INFO),
+            MessageKind::Error => (Color32::from_rgb(190, 44, 56), Some(icons::WARNING)),
+            MessageKind::Hint => (toast, Some(icons::INFO)),
+            MessageKind::Success => (toast, None),
         };
         let clicked = area
             .show(ui.ctx(), |ui| {
@@ -716,8 +727,12 @@ impl App {
                 frame.show(ui, |ui| {
                     ui.set_max_width(560.0);
                     ui.horizontal(|ui| {
-                        let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
-                        theme::paint_icon(ui, place, icon, 18.0, Color32::from_white_alpha(200));
+                        if let Some(icon) = icon {
+                            let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                            theme::paint_icon(ui, place, icon, 18.0, Color32::from_white_alpha(200));
+                        } else {
+                            theme::check_mark(ui, Color32::WHITE, fill);
+                        }
                         ui.add(egui::Label::new(egui::RichText::new(&m.text).color(Color32::WHITE)).wrap());
                     });
                 });
