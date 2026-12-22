@@ -9,6 +9,7 @@ mod clipboard;
 pub mod commands;
 mod draw;
 mod fonts;
+mod form;
 mod handwriting;
 mod history;
 pub mod install;
@@ -101,6 +102,8 @@ pub struct App {
     /// What is being written by hand. The mouse draws on the page until it is finished.
     handwriting: Option<handwriting::Handwriting>,
     pen: handwriting::Pen,
+    /// The field of a form that is being filled in.
+    form_editor: Option<form::FormEditor>,
     /// The next drag on a page draws something.
     drawing: Option<draw::Drawing>,
     /// While the field to find text is open.
@@ -185,6 +188,7 @@ impl App {
             placing_text: false,
             handwriting: None,
             pen: handwriting::Pen::default(),
+            form_editor: None,
             drawing: None,
             search: None,
             granularity: settings.granularity,
@@ -269,7 +273,7 @@ impl App {
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
                 (self.handwriting, self.password_window) = (None, None);
-                (self.search, self.drawing) = (None, None);
+                (self.search, self.drawing, self.form_editor) = (None, None, None);
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
@@ -286,6 +290,7 @@ impl App {
         self.finish_text_editor(Ending::Keep);
         self.finish_handwriting();
         self.cancel_drawing();
+        self.finish_form();
     }
 
     /// Whether a window is open that has to be answered or closed first.
@@ -505,7 +510,7 @@ impl App {
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Longer shortcuts first: ⌘S would also match ⇧⌘S.
         // While typing, undo belongs to the text field.
-        let typing = self.editor.is_some() || self.is_typing_search();
+        let typing = self.editor.is_some() || self.is_typing_search() || self.form_editor.is_some();
         let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
         let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
@@ -554,6 +559,12 @@ impl App {
         // Esc has already taken the focus from a number field at this point, but
         // it only cancels the number.
         let in_number = self.typing.is_some() || self.toolbar_typed.is_some();
+        if self.form_editor.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.form_editor = None;
+            }
+            return;
+        }
         if self.is_typing_search() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.close_search();
@@ -671,6 +682,7 @@ impl App {
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
         let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
+        let dirty = dirty || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
         // Set again by the field itself if it still has the focus.
         let typed = self.toolbar_typed.take();
         // In a small window only the icons remain.

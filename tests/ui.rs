@@ -5235,3 +5235,176 @@ fn drawing_is_cancelled_with_esc() {
     let area = s.drawings[0].area;
     assert!(area.y1 - area.y0 < 2.0, "{area:?}");
 }
+
+// ---- forms ---------------------------------------------------------------
+
+/// A page with two text fields, a box to tick, two boxes of which only one can
+/// be on, and a list to choose from.
+fn open_form<'a>(name: &str) -> Ui<'a> {
+    use lopdf::{Document, Object, ObjectId, Stream, dictionary};
+    let mut doc = Document::with_version("1.7");
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+    });
+    let tree = doc.new_object_id();
+    let widget = |rect: [i32; 4]| {
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "F" => 4, "Rect" => rect.map(Object::from).to_vec(),
+            "MK" => dictionary! { "BC" => vec![Object::from(0.4)] },
+        }
+    };
+    let mut add = |rect: [i32; 4], name: Option<&str>, kind: Option<&str>, more: Vec<(&str, Object)>| -> ObjectId {
+        let mut field = widget(rect);
+        if let Some(name) = name {
+            field.set("T", Object::string_literal(name));
+        }
+        if let Some(kind) = kind {
+            field.set("FT", kind);
+        }
+        more.into_iter().for_each(|(k, v)| field.set(k, v));
+        doc.add_object(field)
+    };
+    let text = add([72, 700, 300, 722], Some("name"), Some("Tx"), vec![]);
+    let notes = add([72, 600, 300, 680], Some("notes"), Some("Tx"), vec![("Ff", (1 << 12).into())]);
+    let tick = add([72, 560, 88, 576], Some("agree"), Some("Btn"), vec![]);
+    let colors = ["Red", "Green", "Blue"].map(Object::string_literal).to_vec();
+    let list = add([72, 500, 200, 520], Some("color"), Some("Ch"), vec![("Ff", (1 << 17).into()), ("Opt", colors.into())]);
+    let kids = [72, 100].map(|x| add([x, 530, x + 16, 546], None, None, vec![]));
+    let group = doc.add_object(dictionary! {
+        "FT" => "Btn", "T" => Object::string_literal("size"), "Ff" => (1 << 15) | (1 << 14),
+        "Kids" => kids.map(Object::from).to_vec(),
+    });
+    for (kid, state) in kids.into_iter().zip(["S", "L"]) {
+        let look = dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+        };
+        let look = doc.add_object(Stream::new(look, b"0 g 4 4 8 8 re f".to_vec()));
+        let kid = doc.get_object_mut(kid).unwrap().as_dict_mut().unwrap();
+        kid.set("Parent", group);
+        kid.set("AS", "Off");
+        kid.set("AP", dictionary! { "N" => dictionary! { state => look } });
+    }
+    let content = doc.add_object(Stream::new(Default::default(), text_at_top().into_bytes()));
+    let all: Vec<Object> = [text, notes, tick, list, kids[0], kids[1]].map(Object::from).to_vec();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => tree, "Contents" => content, "Annots" => all,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+    });
+    doc.objects.insert(tree, dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }.into());
+    let form = dictionary! {
+        "Fields" => [text, notes, tick, list, group].map(Object::from).to_vec(),
+        "DA" => Object::string_literal("/Helv 0 Tf 0 0 0.5 rg"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => font } },
+    };
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree, "AcroForm" => form });
+    doc.trailer.set("Root", root);
+    let path = std::env::temp_dir().join(format!("rusticpdf-{name}-{}.pdf", std::process::id()));
+    doc.save(&path).unwrap();
+    open_page(path)
+}
+
+fn text_at_top() -> String {
+    text(72.0, 760.0, "A form to fill in")
+}
+
+/// The fields of the first page, as they are after saving the file.
+fn saved_fields(h: &mut Ui) -> Vec<(String, rusticpdf::form::Kind)> {
+    let bytes = app(h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
+    let pdf = Pdf::open(bytes, &ENGINE, None).unwrap();
+    rusticpdf::form::fields(&pdf, pdf.pages()[0]).into_iter().map(|f| (f.name, f.kind)).collect()
+}
+
+/// How many dark points there are in a part of the first page, in page points.
+fn dark_points(h: &mut Ui, [x0, y0, x1, y1]: [usize; 4]) -> usize {
+    let pdf = &app(h).open.as_ref().unwrap().pdf;
+    let bytes = pdf.single_page(pdf.pages()[0]);
+    let view = View { page_px: [595.0, 842.0], origin: [0.0; 2], size: [595, 842] };
+    let image = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap().unwrap();
+    let is_dark = |x: usize, y: usize| image.rgba[(y * 595 + x) * 4..][..3].iter().map(|v| *v as u32).sum::<u32>() < 500;
+    (842 - y1..842 - y0).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|(x, y)| is_dark(*x, *y)).count()
+}
+
+#[test]
+fn a_form_is_filled_in() {
+    use rusticpdf::form::Kind;
+    let mut h = open_form("form");
+    shot(&mut h, "form_empty");
+    let name = at(&mut h, 150.0, 711.0);
+    click(&mut h, name);
+    h.event(Event::Text("Jürgen Ω".into()));
+    h.run_steps(2);
+    shot(&mut h, "form_typing");
+    // On to the next field, where Enter starts a new line.
+    keys(&mut h, Key::Tab, 1);
+    h.event(Event::Text("One".into()));
+    keys(&mut h, Key::Enter, 1);
+    h.event(Event::Text("two words".into()));
+    h.run_steps(2);
+    for (x, y) in [(80.0, 568.0), (80.0, 538.0), (108.0, 538.0)] {
+        let pos = at(&mut h, x, y);
+        click(&mut h, pos);
+    }
+    let list = at(&mut h, 120.0, 510.0);
+    click(&mut h, list);
+    h.run_steps(2);
+    shot(&mut h, "form_list");
+    click_button(&mut h, "Green");
+    settle(&mut h);
+    shot(&mut h, "form_filled");
+
+    let fields = saved_fields(&mut h);
+    let value = |name: &str| {
+        let found = fields.iter().filter(|(n, _)| n == name).map(|(_, kind)| match kind {
+            Kind::Text { value, .. } | Kind::Choice { value, .. } => value.clone(),
+            Kind::Tick { is_on, .. } => is_on.to_string(),
+        });
+        found.collect::<Vec<_>>()
+    };
+    assert_eq!(value("name"), ["Jürgen Ω"]);
+    assert_eq!(value("notes"), ["One\ntwo words"]);
+    assert_eq!(value("agree"), ["true"]);
+    assert_eq!(value("size"), ["false", "true"], "only one can be on");
+    assert_eq!(value("color"), ["Green"]);
+    // Everything can be seen, inside of the border.
+    for (field, area) in [
+        ("name", [75, 703, 297, 719]),
+        ("notes", [75, 640, 297, 677]),
+        ("agree", [75, 563, 85, 573]),
+        ("size", [103, 533, 113, 543]),
+        ("color", [75, 503, 197, 517]),
+    ] {
+        assert!(dark_points(&mut h, area) > 12, "{field} is empty");
+    }
+    assert_eq!(dark_points(&mut h, [75, 533, 85, 543]), 0, "the other one is off");
+
+    // Every field is a step of its own.
+    app(&mut h).undo();
+    app(&mut h).undo();
+    settle(&mut h);
+    assert_eq!(dark_points(&mut h, [75, 503, 197, 517]), 0);
+    assert!(dark_points(&mut h, [75, 533, 85, 543]) > 12);
+}
+
+#[test]
+fn esc_discards_what_was_typed_into_a_field() {
+    let mut h = open_form("form_esc");
+    let name = at(&mut h, 150.0, 711.0);
+    click(&mut h, name);
+    h.event(Event::Text("Wrong".into()));
+    h.run_steps(2);
+    keys(&mut h, Key::Escape, 1);
+    settle(&mut h);
+    assert!(!dirty(&mut h));
+    // A click on the text of the page finishes a field, and selects as always.
+    click(&mut h, name);
+    h.event(Event::Text("Right".into()));
+    h.run_steps(2);
+    let title = word(&mut h, "A form to fill in");
+    click(&mut h, title);
+    settle(&mut h);
+    assert!(dirty(&mut h));
+    assert_eq!(selected_text(&mut h), ["A form to fill in"]);
+    assert_eq!(dark_points(&mut h, [200, 703, 297, 719]), 0);
+    assert!(dark_points(&mut h, [75, 703, 140, 719]) > 12);
+}

@@ -66,6 +66,10 @@ above the page has colors and widths. The color wheel opens a picker for any oth
 from 0.2 to 50 pt can be typed. “Done” or <kbd>Enter</kbd> turns everything you wrote into one shape: move and resize it,
 or change its color and thickness in the panel on the right. This is a drawing, not a digital signature with a certificate.
 
+**Forms.** Fields that can be filled in have a light blue background. Click one and type, tick or choose. <kbd>Tab</kbd> goes to
+the next text field, <kbd>Enter</kbd> or a click elsewhere finishes, and <kbd>Esc</kbd> discards what was typed. Sums that a form
+calculates by itself in other programs are not updated, and buttons do nothing.
+
 **Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
 to the place of the last text there. In that place, new text also gets its font, size and color. On an empty page, it looks
 like the text at the end of the page before, wherever it is. Text you drag also snaps with its right edge. The sides of a

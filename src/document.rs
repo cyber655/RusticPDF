@@ -932,11 +932,16 @@ impl<'a> Copier<'a> {
         } else {
             &[]
         };
+        let is_field = self.for_display && is(b"Subtype", b"Widget");
         let mut out = Dictionary::new();
         for (k, v) in d {
             if !skip.contains(&&k[..]) {
                 out.set(k.clone(), self.map_object(v));
             }
+        }
+        if is_field {
+            // PDFium leaves out fields of forms, but not other things that look the same.
+            out.set("Subtype", "Stamp");
         }
         out
     }

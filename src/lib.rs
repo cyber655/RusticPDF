@@ -9,6 +9,7 @@
 //! * `edit`      – rewrites only the bytes that belong to an edited element
 //! * `flow`      – line breaks while typing, and the paragraphs they need
 //! * `room`      – moves what is below a growing text down, or to a new page
+//! * `form`      – reads and fills in the fields of forms
 //! * `picture`   – reads picture files to put them on a page
 //! * `font`      – decodes and encodes text for the fonts found in a PDF
 //! * `sysfont`   – embeds a matching system font when a PDF font lacks a letter
@@ -23,6 +24,7 @@ pub mod document;
 pub mod edit;
 pub mod flow;
 pub mod font;
+pub mod form;
 pub mod geom;
 pub mod lexer;
 #[cfg(target_os = "macos")]

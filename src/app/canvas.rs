@@ -1194,6 +1194,7 @@ impl App {
         let handles = self.handles(visible);
         if bg.drag_started_by(PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
+            && self.field_at(press, visible).is_none()
         {
             self.start_drag(press, handles.as_ref(), visible);
         }
@@ -1212,13 +1213,14 @@ impl App {
             self.canvas.aligned = None;
             self.finish_adjust();
         }
+        let on_field = self.canvas.drag.is_none() && self.show_form(ui, bg, visible);
         // A click on a grip was meant for that, unless something else is there.
         let is_on_grip = |app: &mut App| {
             let grabbed = pointer.zip(handles.as_ref()).and_then(|(p, h)| h.grab(p));
             grabbed.is_some_and(|d| !matches!(d, Drag::Move { .. }))
                 && pointer.is_some_and(|p| app.pick(p, page_under(visible, p)).is_none())
         };
-        if (bg.clicked() || bg.double_clicked()) && !is_on_grip(self) {
+        if (bg.clicked() || bg.double_clicked()) && !on_field && !is_on_grip(self) {
             self.click(pointer, bg.double_clicked(), visible);
         }
 
@@ -1234,7 +1236,7 @@ impl App {
         }
         self.page_menu(bg);
 
-        if let Some(pos) = pointer.filter(|_| self.canvas.drag.is_none()) {
+        if let Some(pos) = pointer.filter(|_| self.canvas.drag.is_none() && !on_field) {
             self.hover(ui, pos, handles.as_ref(), visible);
         }
         if self.editor.is_none()
