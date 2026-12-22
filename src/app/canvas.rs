@@ -302,6 +302,8 @@ struct TextMenu {
     /// Label and text of what can be copied.
     copy: Option<(&'static str, String)>,
     can_paste: bool,
+    /// Where it was opened.
+    at: Option<(Pos2, PlacedPage)>,
 }
 
 impl TextEditor {
@@ -1184,7 +1186,7 @@ impl App {
                 self.text_menu(bg);
                 return;
             }
-            self.canvas.paste_at = (self.clipboard_has_text)().then_some((pos, page));
+            self.canvas.paste_at = (self.can_paste)().then_some((pos, page));
         }
         self.page_menu(bg);
 
@@ -1681,8 +1683,11 @@ impl App {
     fn text_menu(&mut self, bg: &egui::Response) {
         let Some(e) = &mut self.editor else { return };
         if bg.secondary_clicked() {
-            e.menu = TextMenu { copy: e.to_copy(self.granularity), can_paste: (self.clipboard_has_text)() };
+            e.menu = TextMenu { copy: e.to_copy(self.granularity), can_paste: (self.can_paste)(), at: None };
+            let pos = bg.hover_pos().or(bg.interact_pointer_pos());
+            e.menu.at = pos.and_then(|p| Some((p, page_under(&self.canvas.visible, p)?)));
         }
+        let mut paste = None;
         theme::context_menu(bg).show(|ui| {
             if let Some((label, text)) = &e.menu.copy
                 && ui.add(egui::Button::new(*label).shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked()
@@ -1690,8 +1695,8 @@ impl App {
                 ui.ctx().copy_text(text.clone());
                 ui.close();
             }
-            if e.menu.can_paste {
-                paste_button(ui);
+            if e.menu.can_paste && paste_button(ui) {
+                paste = Some(e.menu.at);
             }
             if ui.add(egui::Button::new("Add new line").shortcut_text("Shift+Enter")).clicked() {
                 e.add_line = true;
@@ -1699,6 +1704,10 @@ impl App {
                 ui.close();
             }
         });
+        // Text goes to the cursor, but a picture to where the menu was opened.
+        if let Some(at) = paste {
+            self.paste_next_at(at);
+        }
     }
 
     pub(super) fn is_new_text(&self) -> bool {

@@ -8,6 +8,7 @@ repository = "https://github.com/cyber655/rusticpdf"
 
 [dependencies]
 anyhow = "1.0.105"
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 eframe = "0.38"
 fontdb = "0.24.0"

@@ -104,8 +104,8 @@ pub struct App {
     pub menus_in_window: bool,
     /// What was chosen in them.
     chosen: Option<commands::Command>,
-    /// Text pasted before this time does not go to the pointer.
-    paste_in_middle_until: f64,
+    /// Where a menu wants the next content to go instead of to the pointer.
+    paste_target: Option<clipboard::Target>,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
     /// The same for the page number and the zoom in the toolbar.
@@ -116,8 +116,10 @@ pub struct App {
     enter_shown: Option<egui::Id>,
     /// Shows the print dialog for a finished PDF with a title. Tests replace it.
     pub print_dialog: fn(&[u8], &str) -> anyhow::Result<()>,
-    /// Whether there is text to paste. Tests replace it.
-    pub clipboard_has_text: fn() -> bool,
+    /// Whether there is something to paste. Tests replace it.
+    pub can_paste: fn() -> bool,
+    /// Reads the picture in the clipboard. Tests replace it.
+    pub clipboard_picture: fn() -> Option<egui::ColorImage>,
 }
 
 /// Tells why there are more pages than before.
@@ -169,13 +171,14 @@ impl App {
             menu: None,
             menus_in_window: !cfg!(target_os = "macos"),
             chosen: None,
-            paste_in_middle_until: 0.0,
+            paste_target: None,
             typing: None,
             toolbar_typed: None,
             number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,
-            clipboard_has_text: platform::clipboard_has_text,
+            can_paste: platform::can_paste,
+            clipboard_picture: platform::clipboard_picture,
         }
     }
 
@@ -474,6 +477,10 @@ impl App {
         // Esc has already taken the focus from a number field at this point, but
         // it only cancels the number.
         let in_number = self.typing.is_some() || self.toolbar_typed.is_some();
+        // A picture cannot go into the text that is being typed, so it ends that.
+        if self.editor.is_some() && !in_number && self.paste_picture() {
+            return;
+        }
         if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || in_number {
             return;
         }

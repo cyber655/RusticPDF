@@ -1,7 +1,8 @@
-//! Reads picture files so that they can be put on a page.
+//! Reads pictures so that they can be put on a page.
 
 use crate::document::Pdf;
 use anyhow::{Context, Result};
+use eframe::egui::ColorImage;
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader};
@@ -50,11 +51,25 @@ impl NewPicture {
             JpegEncoder::new_with_quality(&mut data, QUALITY).encode_image(&image.to_rgb8())?;
             return Ok(NewPicture { width, height, gray: false, data, jpeg: true, alpha: None, profile });
         }
+        Ok(NewPicture::from_pixels(&image, profile))
+    }
+
+    /// A picture from the clipboard, which only has its pixels.
+    pub fn pasted(image: &ColorImage) -> Result<NewPicture> {
+        let [width, height] = image.resolution().map(|v| v as u32);
+        anyhow::ensure!(width > 0 && height > 0, "The picture in the clipboard is empty");
+        let rgba = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+        let image = image::RgbaImage::from_raw(width, height, rgba).context("The picture in the clipboard is damaged")?;
+        Ok(NewPicture::from_pixels(&image.into(), None))
+    }
+
+    fn from_pixels(image: &DynamicImage, profile: Option<Vec<u8>>) -> NewPicture {
+        let (width, height) = (image.width(), image.height());
         let alpha = image.color().has_alpha().then(|| image.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<u8>>());
         let alpha = alpha.filter(|a| a.iter().any(|v| *v < 255));
         let gray = !image.color().has_color();
         let data = if gray { image.to_luma8().into_raw() } else { image.to_rgb8().into_raw() };
-        Ok(NewPicture { width, height, gray, data, jpeg: false, alpha, profile })
+        NewPicture { width, height, gray, data, jpeg: false, alpha, profile }
     }
 
     pub(crate) fn store(self, pdf: &mut Pdf) -> ObjectId {

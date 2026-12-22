@@ -4,11 +4,23 @@
 use super::canvas::PlacedPage;
 use super::{App, cmd};
 use crate::flow;
+use crate::picture::NewPicture;
 use crate::scene::Selection;
-use eframe::egui::{self, Context, Event, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
+use eframe::egui::{self, ColorImage, Context, Event, Key, KeyboardShortcut, Modifiers, Pos2, Ui, ViewportCommand};
 
 pub const COPY: KeyboardShortcut = cmd(Key::C);
 pub const PASTE: KeyboardShortcut = cmd(Key::V);
+
+/// A position on the screen, and the page there.
+type Place = (Pos2, PlacedPage);
+
+/// Where a menu wants something to be pasted.
+pub struct Target {
+    /// Otherwise in the middle of what is visible.
+    at: Option<Place>,
+    /// The content comes back a little later, or never.
+    until: f64,
+}
 
 /// On a Mac it is ⌘C, but many people are used to Ctrl from other systems.
 pub fn accept_ctrl(ctx: &Context) {
@@ -31,7 +43,7 @@ pub fn accept_ctrl(ctx: &Context) {
     }
 }
 
-/// The menu entry. The text comes back as an event, like with the keyboard.
+/// The menu entry. The content comes back as an event, like with the keyboard.
 pub fn paste_button(ui: &mut Ui) -> bool {
     let button = egui::Button::new("Paste").shortcut_text(ui.ctx().format_shortcut(&PASTE));
     let clicked = ui.add(button).clicked();
@@ -45,15 +57,24 @@ pub fn paste_button(ui: &mut Ui) -> bool {
 impl App {
     /// The keys for it, while no text is being typed.
     pub(super) fn copy_or_paste(&mut self) {
-        let (copy, paste) = self.ctx.input(|i| {
-            let has = |wanted: fn(&Event) -> bool| i.events.iter().any(wanted);
-            (has(|e| matches!(e, Event::Copy)), has(|e| matches!(e, Event::Paste(t) if !t.trim().is_empty())))
+        let (copy, text) = self.ctx.input(|i| {
+            let text = i.events.iter().find_map(|e| if let Event::Paste(t) = e { Some(t.clone()) } else { None });
+            (i.events.iter().any(|e| matches!(e, Event::Copy)), text)
         });
         if copy {
             self.copy_selected();
         }
-        if paste {
-            self.start_pasting();
+        if self.paste_picture() {
+            return;
+        }
+        match text {
+            Some(text) if !is_blank(&text) => self.start_pasting(),
+            Some(_) => {
+                if let Some(image) = (self.clipboard_picture)() {
+                    self.place_pasted(&image);
+                }
+            }
+            None => {}
         }
     }
 
@@ -75,37 +96,77 @@ impl App {
         }
     }
 
-    /// Open the text at the pointer, or new text if there is none. Its text
+    /// What is pasted next goes to this place, or to the middle of what is
+    /// visible, because the pointer is where a menu was.
+    pub(super) fn paste_next_at(&mut self, at: Option<Place>) {
+        self.paste_target = Some(Target { at, until: self.ctx.input(|i| i.time) + 1.0 });
+    }
+
+    /// Where to paste: where a menu was opened or at the pointer. Otherwise it
+    /// goes to the middle of what is visible.
+    fn paste_place(&mut self) -> Option<Place> {
+        let now = self.ctx.input(|i| i.time);
+        if let Some(target) = self.paste_target.take().filter(|t| now < t.until) {
+            return target.at;
+        }
+        let pointer = self.ctx.input(|i| i.pointer.hover_pos()).filter(|p| self.page_area().contains(*p));
+        pointer.and_then(|p| Some((p, self.page_at(p)?)))
+    }
+
+    pub(super) fn middle_of_view(&self) -> Option<Place> {
+        let page = self.open.as_ref()?.pdf.pages().get(self.current_index()).copied()?;
+        let rect = self.page_rect(page)?;
+        Some((rect.intersect(self.page_area()).center(), PlacedPage { id: page, rect }))
+    }
+
+    /// Open the text at the place, or new text if there is none. Its text
     /// field then takes what is pasted, still in this frame.
     fn start_pasting(&mut self) {
-        let from_menu = self.ctx.input(|i| i.time) < std::mem::take(&mut self.paste_in_middle_until);
-        let pointer = self.ctx.input(|i| i.pointer.hover_pos()).filter(|p| !from_menu && self.page_area().contains(*p));
-        let at = pointer.and_then(|p| Some((p, self.page_at(p)?)));
         self.placing_text = false;
-        if let Some((pos, page)) = at {
+        if let Some((pos, page)) = self.paste_place() {
             if !self.type_at(pos, page) {
                 self.type_new_text_at(pos, page);
             }
             return;
         }
-        // In the middle of what is visible of the page.
         self.finish_edits();
-        let Some(page) = self.open.as_ref().and_then(|o| o.pdf.pages().get(self.current_index()).copied()) else { return };
-        if let Some(rect) = self.page_rect(page) {
-            self.type_new_text_at(rect.intersect(self.page_area()).center(), PlacedPage { id: page, rect });
+        if let Some((pos, page)) = self.middle_of_view() {
+            self.type_new_text_at(pos, page);
+        }
+    }
+
+    /// Put a pasted picture on the page. Returns false if none was pasted.
+    pub(super) fn paste_picture(&mut self) -> bool {
+        let pasted = self.ctx.input(|i| {
+            i.events.iter().rev().find_map(|e| if let Event::PasteImage(image) = e { Some(image.clone()) } else { None })
+        });
+        let Some(image) = pasted else { return false };
+        self.place_pasted(&image);
+        true
+    }
+
+    fn place_pasted(&mut self, image: &ColorImage) {
+        if self.open.is_some() {
+            let at = self.paste_place();
+            self.place_picture(NewPicture::pasted(image), "Pasted".into(), at);
         }
     }
 
     /// The menu of a right-click where there is no text.
     pub(super) fn page_menu(&mut self, bg: &egui::Response) {
-        let Some((pos, page)) = self.canvas.paste_at else { return };
+        let Some(at) = self.canvas.paste_at else { return };
         let mut paste = false;
         let is_open = super::theme::context_menu(bg).show(|ui| paste = paste_button(ui)).is_some();
         if paste || !is_open {
             self.canvas.paste_at = None;
         }
         if paste {
-            self.type_new_text_at(pos, page);
+            self.paste_next_at(Some(at));
         }
     }
+}
+
+/// Some programs add a placeholder to a copied picture, which is no text.
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c.is_control() || c == '\u{FFFC}')
 }

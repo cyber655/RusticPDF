@@ -39,9 +39,23 @@ impl App {
 
     /// Put a picture file into the middle of what is visible of the page.
     pub fn add_picture(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(NewPicture::read);
+        let read = read.with_context(|| format!("Could not add “{name}”"));
+        self.place_picture(read, name, None);
+    }
+
+    /// Put a picture on the page, with its middle at a screen position or else
+    /// in the middle of what is visible of the current page.
+    pub(super) fn place_picture(
+        &mut self,
+        picture: anyhow::Result<NewPicture>,
+        name: String,
+        at: Option<(Pos2, PlacedPage)>,
+    ) {
         self.finish_edits();
         self.placing_text = false;
-        if let Err(e) = self.try_add_picture(path) {
+        if let Err(e) = picture.and_then(|p| self.try_place_picture(p, name, at)) {
             if let Some(open) = &mut self.open {
                 open.pdf.rollback();
             }
@@ -49,21 +63,24 @@ impl App {
         }
     }
 
-    fn try_add_picture(&mut self, path: &Path) -> anyhow::Result<()> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(NewPicture::read);
-        let picture = read.with_context(|| format!("Could not add “{name}”"))?;
-        let pages = self.open.as_ref().map_or(&[][..], |o| o.pdf.pages());
-        let Some(page) = pages.get(self.current_index()).copied() else { return Ok(()) };
+    fn try_place_picture(
+        &mut self,
+        picture: NewPicture,
+        name: String,
+        at: Option<(Pos2, PlacedPage)>,
+    ) -> anyhow::Result<()> {
+        let at = at.or_else(|| self.middle_of_view());
+        let current = self.open.as_ref().and_then(|o| o.pdf.pages().get(self.current_index()).copied());
+        let Some(page) = at.map(|(_, page)| page.id).or(current) else { return Ok(()) };
         let Some(scene) = self.scene(page) else { return Ok(()) };
 
         let (width, height) = scene.page_box.size();
         let natural = [picture.width, picture.height].map(|v| v.max(1) as f64 * POINTS_PER_PIXEL);
         let k = (width * MAX_PART / natural[0]).min(height * MAX_PART / natural[1]).min(1.0);
         let size = (natural[0] * k, natural[1] * k);
-        let middle = self.page_rect(page).map(|r| {
-            let seen = r.intersect(self.page_area()).center() - r.min;
-            ((seen.x / self.canvas.zoom) as f64, (seen.y / self.canvas.zoom) as f64)
+        let middle = at.map(|(pos, page)| {
+            let v = (pos - page.rect.min) / self.canvas.zoom;
+            (v.x as f64, v.y as f64)
         });
         let middle = middle.unwrap_or((width / 2.0, height / 2.0));
         let at = (

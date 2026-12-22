@@ -1,7 +1,7 @@
 //! What the windowing library does not know: the pointer position while a file
-//! is dragged over the window on macOS, and whether there is text to paste.
+//! is dragged over the window on macOS, and what there is to paste.
 
-use eframe::egui::{Context, Pos2};
+use eframe::egui::{ColorImage, Context, Pos2};
 
 pub fn drop_position(ctx: &Context) -> Option<Pos2> {
     native_position(ctx).or_else(|| ctx.input(|i| i.pointer.latest_pos()))
@@ -25,18 +25,26 @@ fn native_position(_: &Context) -> Option<Pos2> {
     None
 }
 
-/// Whether the clipboard has text. Only asks for the kind of content: macOS
+/// The picture in the clipboard. The windowing library only looks for one if
+/// there is no text at all.
+pub fn clipboard_picture() -> Option<ColorImage> {
+    let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    Some(ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
+}
+
+/// Whether the clipboard has text or a picture. Only asks for the kind of content: macOS
 /// may warn the user about apps that read the clipboard without being told to.
 #[cfg(target_os = "macos")]
-pub fn clipboard_has_text() -> bool {
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+pub fn can_paste() -> bool {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeTIFF};
     use objc2_foundation::NSArray;
-    // SAFETY: a constant of AppKit, which is linked and never changes it.
-    let text = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
-    NSPasteboard::generalPasteboard().availableTypeFromArray(&text).is_some()
+    // Other kinds of pictures are offered as TIFF, too.
+    // SAFETY: constants of AppKit, which is linked and never changes them.
+    let usable = NSArray::from_slice(&unsafe { [NSPasteboardTypeString, NSPasteboardTypeTIFF] });
+    NSPasteboard::generalPasteboard().availableTypeFromArray(&usable).is_some()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn clipboard_has_text() -> bool {
+pub fn can_paste() -> bool {
     true
 }

@@ -38,7 +38,8 @@ fn start_with<'a>(file: Option<&str>, settings: impl Fn() -> Settings + 'a) -> U
                 let mut a = App::new(ui.ctx(), ENGINE.clone(), settings());
                 // Most tests were written for whole lines.
                 a.granularity = Granularity::Line;
-                a.clipboard_has_text = || false;
+                a.can_paste = || false;
+                a.clipboard_picture = || None;
                 // The same height on every system, for clicks at fixed places.
                 a.menus_in_window = false;
                 if let Some(f) = &file {
@@ -2671,7 +2672,7 @@ fn a_right_click_on_text_offers_to_paste_and_a_new_line() {
     for granularity in [Granularity::Paragraph, Granularity::Word] {
         let mut h = open_texts("text_menu", 0, &PARAGRAPH);
         app(&mut h).granularity = granularity;
-        app(&mut h).clipboard_has_text = || true;
+        app(&mut h).can_paste = || true;
         let few = word(&mut h, "few") - vec2(3.0, 0.0);
         right_click(&mut h, few);
         shot(&mut h, "43_text_menu");
@@ -2697,7 +2698,7 @@ fn a_right_click_on_text_offers_to_paste_and_a_new_line() {
         assert!(now[1].starts_with("few lines of text"), "{now:#?}");
 
         // Without text in the clipboard there is nothing to paste.
-        app(&mut h).clipboard_has_text = || false;
+        app(&mut h).can_paste = || false;
         right_click(&mut h, few);
         assert!(h.query_by_label_contains("Paste").is_none() && h.query_by_label_contains("Add new line").is_some());
         // Escape closes the menu, but does not throw away the text.
@@ -2713,7 +2714,7 @@ fn a_right_click_on_text_offers_to_paste_and_a_new_line() {
 #[test]
 fn pasting_replaces_the_selection_and_keeps_its_lines() {
     let mut h = open_paragraph("paste", 0, &PARAGRAPH);
-    app(&mut h).clipboard_has_text = || true;
+    app(&mut h).can_paste = || true;
     let few = word(&mut h, "few");
     cursor_before(&mut h, "few");
     for _ in 0..3 {
@@ -2919,13 +2920,33 @@ fn text_is_pasted_where_the_pointer_is() {
 }
 
 #[test]
+fn text_pasted_without_a_place_stays_out_of_other_text() {
+    let mut h = open_paragraph("paste_middle", 0, &PARAGRAPH);
+    let page = scene(&mut h, 0).page;
+    let seen = app(&mut h).page_rect(page).unwrap().intersect(app(&mut h).page_area());
+    let (x, y) = {
+        let at = (seen.center() - app(&mut h).page_rect(page).unwrap().min) / 1.2;
+        (at.x as f64, 842.0 - at.y as f64)
+    };
+    let mut h = open_paragraph("paste_middle", 0, &[(x - 60.0, y - 4.0, 12.0, "Text in the middle of it")]);
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    h.event(Event::Paste("New".into()));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    let mut now = trimmed(&mut h);
+    now.sort();
+    assert_eq!(now, ["New", "Text in the middle of it"]);
+}
+
+#[test]
 fn the_menu_pastes_new_text_on_an_empty_place() {
     let mut h = open_paragraph("paste_menu", 0, &PARAGRAPH);
     let empty = word(&mut h, "Another") + vec2(100.0, 200.0);
     // There is no menu without something to paste.
     right_click(&mut h, empty);
     assert!(h.query_by_label_contains("Paste").is_none());
-    app(&mut h).clipboard_has_text = || true;
+    app(&mut h).can_paste = || true;
     right_click(&mut h, empty);
     shot(&mut h, "46_paste_menu");
     assert!(h.query_by_label_contains("Copy").is_none() && h.query_by_label_contains("Add new line").is_none());
@@ -2942,6 +2963,106 @@ fn the_menu_pastes_new_text_on_an_empty_place() {
     assert_eq!(trimmed(&mut h).last().unwrap(), "New");
     let p = word(&mut h, "New");
     assert!((p - empty).length() < 14.0, "not where the menu entry was: {p:?} {empty:?}");
+}
+
+/// Half red and half see-through, 200 × 100 pixels.
+fn clipboard_picture() -> egui::ColorImage {
+    let half = |i: usize| if i % 200 < 100 { egui::Color32::RED } else { egui::Color32::TRANSPARENT };
+    egui::ColorImage::new([200, 100], (0..200 * 100).map(half).collect())
+}
+
+/// Where the middle of the last picture of a page is on the screen, and its width.
+fn last_picture(h: &mut Ui, page: usize) -> (Pos2, f64) {
+    let s = scene(h, page);
+    let sel = Selection::Picture(s.pictures.len() - 1);
+    let q = s.quad(&sel);
+    let width = (q[0].0 - q[1].0).hypot(q[0].1 - q[1].1);
+    (app(h).screen_pos(s.page, s.center(&sel)).unwrap(), width)
+}
+
+fn paste_picture(h: &mut Ui) {
+    h.event(Event::PasteImage(Arc::new(clipboard_picture())));
+    h.run_steps(4);
+}
+
+#[test]
+fn a_picture_is_pasted_where_the_pointer_is() {
+    let mut h = open_paragraph("paste_picture", 0, &PARAGRAPH);
+    let empty = word(&mut h, "Another") + vec2(60.0, 200.0);
+    h.event(Event::PointerMoved(empty));
+    h.step();
+    paste_picture(&mut h);
+    let (middle, width) = last_picture(&mut h, 0);
+    assert!((middle - empty).length() < 1.0 && near(width, 150.0), "{middle:?} {empty:?} {width}");
+    assert_eq!(app(&mut h).selected.as_ref().unwrap().sel, Selection::Picture(0));
+    shot(&mut h, "47_paste_picture");
+    app(&mut h).undo();
+    assert!(scene(&mut h, 0).pictures.is_empty() && !dirty(&mut h), "one undo step");
+    // Without the pointer on a page, in the middle of what is visible.
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    paste_picture(&mut h);
+    let page = scene(&mut h, 0).page;
+    let seen = app(&mut h).page_rect(page).unwrap().intersect(app(&mut h).page_area());
+    assert!((last_picture(&mut h, 0).0 - seen.center()).length() < 1.0);
+}
+
+#[test]
+fn a_picture_is_pasted_on_the_page_in_view() {
+    let mut h = open_pages("paste_page", 0, &vec![String::new(); 25], None);
+    type_page(&mut h, "20", Key::Enter);
+    settle(&mut h);
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    paste_picture(&mut h);
+    let with_pictures: Vec<_> = (0..25).filter(|p| !scene(&mut h, *p).pictures.is_empty()).collect();
+    assert_eq!(with_pictures, [19]);
+}
+
+#[test]
+fn a_picture_pasted_while_typing_keeps_the_text() {
+    let mut h = open_paragraph("paste_typing", 0, &PARAGRAPH);
+    cursor_before(&mut h, "few");
+    type_slowly(&mut h, "very ");
+    paste_picture(&mut h);
+    assert!(trimmed(&mut h)[0].starts_with("This paragraph has a very few"), "{:#?}", trimmed(&mut h));
+    assert_eq!(scene(&mut h, 0).pictures.len(), 1);
+    app(&mut h).undo();
+    assert!(scene(&mut h, 0).pictures.is_empty() && dirty(&mut h), "the text is a step of its own");
+}
+
+#[test]
+fn the_menus_paste_pictures_where_they_were_opened() {
+    let mut h = open_paragraph("paste_picture_menu", 0, &PARAGRAPH);
+    app(&mut h).can_paste = || true;
+    let empty = word(&mut h, "Another") + vec2(60.0, 200.0);
+    let few = word(&mut h, "few") + vec2(100.0, 0.0);
+    for at in [empty, few] {
+        right_click(&mut h, at);
+        copy_from_menu(&mut h, "Paste");
+        paste_picture(&mut h);
+        let (middle, _) = last_picture(&mut h, 0);
+        // Near the top, the picture is moved so that all of it is on the page.
+        assert!((middle.x - at.x).abs() < 1.0, "{middle:?} {at:?}");
+        assert!(at != empty || (middle.y - at.y).abs() < 1.0, "{middle:?} {at:?}");
+    }
+    assert_eq!(scene(&mut h, 0).pictures.len(), 2);
+}
+
+#[test]
+fn a_placeholder_next_to_a_picture_is_not_pasted_as_text() {
+    let mut h = open_paragraph("placeholder", 0, &PARAGRAPH);
+    let empty = word(&mut h, "Another") + vec2(60.0, 200.0);
+    h.event(Event::PointerMoved(empty));
+    h.step();
+    h.event(Event::Paste("\u{FFFC}\n".into()));
+    h.run_steps(4);
+    assert!(!dirty(&mut h), "nothing without a picture");
+    app(&mut h).clipboard_picture = || Some(clipboard_picture());
+    h.event(Event::Paste("\u{FFFC}\n".into()));
+    h.run_steps(4);
+    assert_eq!(scene(&mut h, 0).pictures.len(), 1);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
 }
 
 #[test]

@@ -181,7 +181,7 @@ impl App {
         if let Some(command) = chosen {
             if command == Command::Paste {
                 // The pointer is where the menu was, which says nothing.
-                self.paste_in_middle_until = self.ctx.input(|i| i.time) + 1.0;
+                self.paste_next_at(None);
             }
             // In the next frame, before anything else gets its events.
             self.chosen = Some(command);
