@@ -5112,3 +5112,40 @@ fn the_search_follows_changes_of_the_text() {
     keys(&mut h, Key::Escape, 1);
     assert!(h.query_by_label("1 of 2").is_none());
 }
+
+// ---- turning pages -------------------------------------------------------
+
+#[test]
+fn pages_are_turned() {
+    let (mut h, ids) = open_blank("rotate", &[(595, 842), (595, 842), (595, 842)]);
+    let turned = |h: &mut Ui| {
+        let pdf = &app(h).open.as_ref().unwrap().pdf;
+        ids.iter().map(|p| pdf.page_box(*p).rotate).collect::<Vec<_>>()
+    };
+    let at = thumb(&mut h, 2);
+    right_click(&mut h, at);
+    click_button(&mut h, "Rotate page right");
+    settle(&mut h);
+    assert_eq!(turned(&mut h), [0, 90, 0]);
+    // Several pages at once.
+    let (first, last) = (thumb(&mut h, 1), thumb(&mut h, 3));
+    click(&mut h, first);
+    click_with(&mut h, last, Modifiers::SHIFT);
+    right_click(&mut h, first);
+    click_button(&mut h, "Rotate 3 pages left");
+    settle(&mut h);
+    shot(&mut h, "rotated");
+    assert_eq!(turned(&mut h), [270, 0, 270]);
+    app(&mut h).undo();
+    assert_eq!(turned(&mut h), [0, 90, 0]);
+    app(&mut h).undo();
+    assert_eq!(turned(&mut h), [0, 0, 0]);
+    // With the keyboard, it is the page in view.
+    let middle = app(&mut h).page_area().center();
+    click(&mut h, middle);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    settle(&mut h);
+    let current = app(&mut h).current_index();
+    assert_eq!(turned(&mut h)[current], 90);
+    assert_eq!(turned(&mut h).iter().sum::<i64>(), 90);
+}

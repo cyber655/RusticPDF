@@ -159,6 +159,8 @@ const PRINT: KeyboardShortcut = cmd(Key::P);
 /// ⌘P on a Mac, but many people are used to Ctrl from other systems.
 const PRINT_CTRL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::P);
 const FIND: KeyboardShortcut = cmd(Key::F);
+const ROTATE_LEFT: KeyboardShortcut = cmd(Key::L);
+const ROTATE_RIGHT: KeyboardShortcut = cmd(Key::R);
 const UNDO: KeyboardShortcut = cmd(Key::Z);
 const REDO: KeyboardShortcut = cmd_shift(Key::Z);
 
@@ -502,6 +504,7 @@ impl App {
         let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
         let find = hit(&FIND);
+        let (rotate_left, rotate_right) = (hit(&ROTATE_LEFT), hit(&ROTATE_RIGHT));
         let zoom_in = hit(&cmd(Key::Plus)) || hit(&cmd(Key::Equals));
         let zoom_out = hit(&cmd(Key::Minus));
         let zoom_reset = hit(&cmd(Key::Num0));
@@ -525,6 +528,12 @@ impl App {
         }
         if find {
             self.start_search();
+        }
+        if rotate_left {
+            self.rotate_pages(-90);
+        }
+        if rotate_right {
+            self.rotate_pages(90);
         }
         if zoom_in {
             self.canvas.zoom_by(1.25);

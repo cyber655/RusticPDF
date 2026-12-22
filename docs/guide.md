@@ -19,6 +19,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
 | <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis |
+| <kbd>⌘</kbd> <kbd>L</kbd> / <kbd>⌘</kbd> <kbd>R</kbd> | Turn the selected pages, or the one in view, to the left / right |
 | Pinch or <kbd>⌘</kbd> scroll | Zoom |
 
 On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste and print.
@@ -72,7 +73,8 @@ text box snap to other text on the same page, too. Hold <kbd>Alt</kbd> to place 
 keep their thickness. A box made of separate lines is selected as a whole, the lines of a table one by one.
 
 **Pages.** Drop PDFs between the pages in the list on the left to insert them. The buttons below the list add another
-PDF or an empty page after the current one, and delete the selected pages. A right-click on a page works, too.
+PDF or an empty page after the current one, and delete the selected pages. A right-click on a page works, too: it also turns
+the page to the left or right. For the page in view, <kbd>⌘</kbd> <kbd>L</kbd> and <kbd>⌘</kbd> <kbd>R</kbd> do the same.
 
 **Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
 same way.

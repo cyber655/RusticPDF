@@ -149,6 +149,12 @@ impl Textures {
 
     fn draw(&self, ui: &egui::Ui, page: ObjectId, kind: Kind, rect: Rect) -> bool {
         let Some(t) = self.tex.get(&(page, kind)) else { return false };
+        let [width, height] = t.view.page_px;
+        let is_wide = |w: f32, h: f32| w > 1.02 * h;
+        if is_wide(width, height) && is_wide(rect.height(), rect.width()) || is_wide(height, width) && is_wide(rect.width(), rect.height()) {
+            // From before the page was turned.
+            return false;
+        }
         let k = ui.ctx().pixels_per_point();
         let (corner, scale) = if t.view.page_px == full(rect.size() * k).page_px {
             // Pixel by pixel: between the pixels of the screen, it would get blurry.

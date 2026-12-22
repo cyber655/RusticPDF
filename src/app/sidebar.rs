@@ -1,4 +1,4 @@
-//! Page list: select, reorder, add and delete pages, and drop other PDFs in.
+//! Page list: select, reorder, turn, add and delete pages, and drop other PDFs in.
 
 use super::theme::{self, Side, icons};
 use super::{App, platform};
@@ -95,6 +95,8 @@ struct ListInput {
 
 enum MenuEntry {
     DeletePages,
+    /// Clockwise, in degrees.
+    RotatePages(i64),
     AddPageAfter(ObjectId),
 }
 
@@ -152,6 +154,22 @@ impl App {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// Turn the selected pages, or else the one in view. Clockwise, in degrees.
+    pub(super) fn rotate_pages(&mut self, degrees: i64) {
+        self.finish_edits();
+        let current = self.current_index();
+        let Some(open) = &mut self.open else { return };
+        let mut ids = self.sidebar.selected.clone();
+        ids.retain(|p| open.pdf.pages().contains(p));
+        if ids.is_empty() {
+            ids.extend(open.pdf.pages().get(current));
+        }
+        open.pdf.rotate_pages(&ids, degrees);
+        let numbers = page_numbers(open.pdf.pages(), &ids);
+        open.pdf.commit_about(if ids.len() == 1 { "Rotate page" } else { "Rotate pages" }, numbers);
+        self.selected = None;
     }
 
     fn add_page(&mut self, after: ObjectId) {
@@ -390,6 +408,7 @@ impl App {
         }
         match input.chosen {
             Some(MenuEntry::DeletePages) => self.delete_pages(),
+            Some(MenuEntry::RotatePages(degrees)) => self.rotate_pages(degrees),
             Some(MenuEntry::AddPageAfter(page)) => self.add_page(page),
             None => {}
         }
@@ -470,9 +489,14 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize) -> Opti
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
     let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
     let delete = delete.on_disabled_hover_text("A PDF needs at least one page.").clicked();
+    let pages = if selected > 1 { format!("{selected} pages") } else { "page".into() };
+    let left = ui.button(format!("Rotate {pages} left")).clicked();
+    let right = ui.button(format!("Rotate {pages} right")).clicked();
     let add = ui.button("Add empty page").on_hover_text("Right after this page, in the same size").clicked();
     if delete {
         Some(MenuEntry::DeletePages)
+    } else if left || right {
+        Some(MenuEntry::RotatePages(if left { -90 } else { 90 }))
     } else {
         add.then_some(MenuEntry::AddPageAfter(page))
     }

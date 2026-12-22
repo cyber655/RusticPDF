@@ -77,6 +77,7 @@ mod mac {
         let file = [Command::Open, Command::Save, Command::SaveAs, Command::SaveWithPassword, Command::Print];
         assert_eq!(click_all(&menus[1], &commands), file);
         let edit = [Command::Undo, Command::Redo, Command::Cut, Command::Copy, Command::Paste, Command::Delete, Command::Find];
+        let edit = [&edit[..], &[Command::RotateLeft, Command::RotateRight]].concat();
         assert_eq!(click_all(&menus[2], &commands), edit);
         assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth]);
         select.update();

@@ -3,7 +3,7 @@
 
 use super::updates::Reason;
 use super::clipboard::{COPY, PASTE};
-use super::{App, FIND, Next, OPEN, PRINT, REDO, SAVE, SAVE_AS, UNDO, cmd, theme, website};
+use super::{App, FIND, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme, website};
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
 use std::cell::Cell;
@@ -29,6 +29,8 @@ pub enum Command {
     Paste,
     Delete,
     Find,
+    RotateLeft,
+    RotateRight,
     ZoomIn,
     ZoomOut,
     FitWidth,
@@ -66,6 +68,9 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Delete", None, Command::Delete),
         Line,
         Entry("Find…", Some(FIND), Command::Find),
+        Line,
+        Entry("Rotate Page Left", Some(ROTATE_LEFT), Command::RotateLeft),
+        Entry("Rotate Page Right", Some(ROTATE_RIGHT), Command::RotateRight),
     ];
     let view = vec![
         Entry("Zoom In", Some(cmd(Key::Plus)), Command::ZoomIn),
@@ -220,6 +225,8 @@ impl App {
             Command::Cut => self.ctx.input_mut(|i| i.events.push(Event::Cut)),
             Command::Copy => self.ctx.input_mut(|i| i.events.push(Event::Copy)),
             Command::Find => self.start_search(),
+            Command::RotateLeft => self.rotate_pages(-90),
+            Command::RotateRight => self.rotate_pages(90),
             // The text comes back as an event.
             Command::Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Command::ZoomIn => self.canvas.zoom_by(1.25),

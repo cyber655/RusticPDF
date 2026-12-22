@@ -548,6 +548,16 @@ impl Pdf {
         }
     }
 
+    /// Turn pages clockwise by a multiple of 90 degrees.
+    pub fn rotate_pages(&mut self, ids: &HashSet<ObjectId>, degrees: i64) {
+        for id in ids {
+            let mut page = self.page_dict(*id).clone();
+            page.set("Rotate", (self.page_box(*id).rotate + degrees).rem_euclid(360));
+            self.set(*id, page);
+            self.touch(*id);
+        }
+    }
+
     /// Insert an empty page after another one, with the same size and rotation.
     pub fn add_page(&mut self, after: ObjectId) -> ObjectId {
         let mut page = dictionary! { "Type" => "Page", "Resources" => Dictionary::new() };
