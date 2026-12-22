@@ -5193,6 +5193,28 @@ fn text_is_highlighted_and_struck_through() {
     assert_eq!(scene(&mut h, 0).drawings.len(), 2);
 }
 
+#[test]
+fn marks_are_replaced_and_removed_while_typing() {
+    let mut h = open_texts("unmark", 0, &[(72.0, 700.0, 14.0, "Marked words")]);
+    let at = word(&mut h, "Marked words");
+    click(&mut h, at);
+    click_button(&mut h, "Highlight in yellow");
+    settle(&mut h);
+    click_button(&mut h, "Highlight in pink");
+    settle(&mut h);
+    let marked = scene(&mut h, 0);
+    assert_eq!(marked.drawings.len(), 1, "the colors do not mix");
+    let color = marked.drawings[0].paint.as_ref().unwrap().fill.unwrap();
+    assert!(color[2] > 0.8, "{color:?}");
+    click_twice(&mut h, at);
+    h.event(Event::Text("!".into()));
+    h.run_steps(3);
+    click_button(&mut h, "Remove highlight");
+    settle(&mut h);
+    assert!(scene(&mut h, 0).text(0, 0..13).contains('!'), "what was typed stays");
+    assert!(scene(&mut h, 0).drawings.is_empty());
+}
+
 // ---- drawing shapes ------------------------------------------------------
 
 #[test]

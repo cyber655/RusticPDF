@@ -6,6 +6,7 @@ use super::{App, Selected};
 use crate::edit::{self, Mark};
 use crate::geom::Quad;
 use crate::scene::{Rgb, Scene, Selection};
+use anyhow::Result;
 use eframe::egui::{Color32, Ui};
 use lopdf::ObjectId;
 use std::rc::Rc;
@@ -78,24 +79,30 @@ impl App {
     fn mark_text(&mut self, mark: Mark, color: Rgb) {
         let Some((page, quads)) = self.text_to_mark().filter(|(_, quads)| !quads.is_empty()) else { return };
         let Some(scene) = self.scene(page) else { return };
+        let about = self.selected.as_ref().map(|s| super::history::subject(&scene, &s.sel)).unwrap_or_default();
         let Some(open) = &mut self.open else { return };
-        if let Err(e) = edit::mark_text(&mut open.pdf, &scene, &quads, mark, color) {
-            open.pdf.rollback();
-            self.error(e);
-            return;
+        // A new color takes the place of the old one.
+        let mut done = edit::unmark_text(&mut open.pdf, &scene, &quads, mark);
+        if done.is_ok() {
+            let Some(scene) = self.scene(page) else { return };
+            let Some(open) = &mut self.open else { return };
+            done = edit::mark_text(&mut open.pdf, &scene, &quads, mark, color);
         }
         let label = if mark == Mark::Highlight { "Highlight text" } else { "Strike through" };
-        let about = self.selected.as_ref().map(|s| super::history::subject(&scene, &s.sel)).unwrap_or_default();
-        open.pdf.commit_about(label, about);
+        self.finish_marking(done, label, about);
     }
 
-    /// Whether the selected text has such a mark. While typing, only new ones are made.
+    /// Whether there is such a mark on the selected text, or while typing on
+    /// the marked letters.
     fn has_mark(&mut self, mark: Mark) -> bool {
-        self.editor.is_none()
-            && self.selected_outlines().is_some_and(|(scene, quads)| !edit::marks_on(&scene, &quads, mark).is_empty())
+        self.current_outlines().is_some_and(|(scene, quads)| !edit::marks_on(&scene, &quads, mark).is_empty())
     }
 
-    fn selected_outlines(&mut self) -> Option<(Rc<Scene>, Vec<Quad>)> {
+    fn current_outlines(&mut self) -> Option<(Rc<Scene>, Vec<Quad>)> {
+        if let Some(e) = &self.editor {
+            let (page, quads) = e.marked_quads();
+            return Some((self.scene(page)?, quads));
+        }
         let sel = self.selected.clone()?.sel;
         // From before a change that is not finished: the selection belongs to that.
         let scene = self.selection_scene()?;
@@ -104,15 +111,21 @@ impl App {
     }
 
     fn remove_marks(&mut self, mark: Mark) {
-        self.finish_adjust();
-        let Some((scene, quads)) = self.selected_outlines() else { return };
-        let marks = edit::marks_on(&scene, &quads, mark);
-        let Some(open) = self.open.as_mut().filter(|_| !marks.is_empty()) else { return };
-        if let Err(e) = edit::delete(&mut open.pdf, &scene, &Selection::Drawing(marks)) {
+        let Some((page, quads)) = self.text_to_mark() else { return };
+        let Some(scene) = self.scene(page) else { return };
+        let Some(open) = &mut self.open else { return };
+        let done = edit::unmark_text(&mut open.pdf, &scene, &quads, mark);
+        let label = if mark == Mark::Highlight { "Remove highlight" } else { "Remove strike" };
+        self.finish_marking(done, label, String::new());
+    }
+
+    fn finish_marking(&mut self, done: Result<()>, label: &'static str, about: String) {
+        let Some(open) = &mut self.open else { return };
+        if let Err(e) = done {
             open.pdf.rollback();
             self.error(e);
             return;
         }
-        open.pdf.commit(if mark == Mark::Highlight { "Remove highlight" } else { "Remove strike" });
+        open.pdf.commit_about(label, about);
     }
 }

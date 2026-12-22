@@ -1,13 +1,14 @@
 //! Marks on text, and new lines, arrows and boxes. All of them are shapes on
 //! top of the page, which can be selected and changed like any other.
 
-use super::{Category, NewResource, append, free_name, from_view, put, put_name};
+use super::{Category, NewResource, Replacement, append, free_name, from_view, put, put_name, write_stream};
 use crate::document::Pdf;
-use crate::geom::{Point, Quad};
+use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::scene::{Bounds, Rgb, Scene};
 use crate::shape::outline;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use lopdf::dictionary;
+use std::ops::Range;
 
 /// How text is marked.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,9 +22,16 @@ pub enum Mark {
 /// Where the line through text is, from the lower to the upper end of its outline.
 const STRIKE: (f64, f64) = (0.395, 0.45);
 /// Lines of other programs are not at the same height, but still near the middle.
-const MIDDLE: std::ops::Range<f64> = 0.25..0.65;
-/// A mark may be this much larger than the text, in points.
-const SLACK: f64 = 1.0;
+const MIDDLE: Range<f64> = 0.25..0.65;
+/// Where the lower and the upper edge of a highlight are.
+const FOOT: Range<f64> = -0.12..0.25;
+const HEAD: Range<f64> = 0.75..1.12;
+/// Letters next to each other may overlap a little, in points.
+const TOUCH: f64 = 0.3;
+/// Not more than a space is left over from a mark, in parts of the height of the line.
+const SPACE: f64 = 0.3;
+/// Larger drawings are no marks.
+const MAX_OPS: usize = 2000;
 
 /// Mark text on the page. There is one outline for each line of it. All of them
 /// become one shape.
@@ -48,32 +56,77 @@ pub fn mark_text(pdf: &mut Pdf, scene: &Scene, quads: &[Quad], mark: Mark, color
     append(pdf, scene, out, added)
 }
 
-/// The marks of one kind on some text: filled areas that do not go beyond it.
+/// The marks of one kind on some text, also those that go beyond it.
 pub fn marks_on(scene: &Scene, quads: &[Quad], mark: Mark) -> Vec<usize> {
     let mut text = Bounds::EMPTY;
     quads.iter().for_each(|q| text.add(q));
-    let is_inside = |b: &Bounds| {
-        b.x0 > text.x0 - SLACK && b.x1 < text.x1 + SLACK && b.y0 > text.y0 - SLACK && b.y1 < text.y1 + SLACK
+    let is_near = |i: &usize| {
+        let both = scene.drawings[*i].area.intersect(&text);
+        both.x1 > both.x0 && both.y1 > both.y0
     };
-    let is_mark = |i: &usize| {
-        let d = &scene.drawings[*i];
-        d.is_visible() && !d.is_white && is_inside(&d.area) && d.paint.as_ref().is_some_and(|p| p.fill.is_some())
-    };
-    let is_kind = |i: &usize| is_strike(scene, *i, quads) == (mark == Mark::Strike);
-    (0..scene.drawings.len()).filter(is_mark).filter(is_kind).collect()
+    let is_mark = |i: &usize| bars(scene, *i).iter().any(|bar| quads.iter().any(|q| cut(bar, q, mark).is_some()));
+    (0..scene.drawings.len()).filter(is_near).filter(is_mark).collect()
 }
 
-/// Whether a drawing stays in the middle of the lines of text.
-fn is_strike(scene: &Scene, i: usize, quads: &[Quad]) -> bool {
-    let is_in_middle = |p: &Point| {
-        quads.iter().any(|[a, _, _, d]| {
-            let up = (d.0 - a.0, d.1 - a.1);
-            let height = ((p.0 - a.0) * up.0 + (p.1 - a.1) * up.1) / (up.0 * up.0 + up.1 * up.1);
-            MIDDLE.contains(&height)
-        })
+/// Take the marks of one kind off some text. Other text they are on stays marked.
+pub fn unmark_text(pdf: &mut Pdf, scene: &Scene, quads: &[Quad], mark: Mark) -> Result<()> {
+    let mut ops = vec![];
+    for i in marks_on(scene, quads, mark) {
+        let drawing = &scene.drawings[i];
+        let Some(paint) = &drawing.paint else { continue };
+        let mut rest = bars(scene, i);
+        for q in quads {
+            rest = rest.into_iter().flat_map(|bar| cut(&bar, q, mark).unwrap_or_else(|| vec![bar])).collect();
+        }
+        let mut path = vec![];
+        if !rest.is_empty() {
+            let inverse = paint.ctm.invert().context("This mark cannot be changed")?;
+            rest.iter().for_each(|bar| put_polygon(&mut path, &bar.map(|p| inverse.apply(p))));
+            put(&mut path, &[], "f");
+        }
+        // The color and all else that was set before stays.
+        ops.push(Replacement { op: drawing.ops.start, bytes: path });
+        ops.extend(drawing.ops.clone().skip(1).map(Replacement::removed));
+    }
+    if ops.is_empty() { Ok(()) } else { write_stream(pdf, scene, 0, ops, vec![]) }
+}
+
+/// The filled rectangles a drawing consists of. None if there is anything else in it.
+fn bars(scene: &Scene, i: usize) -> Vec<Quad> {
+    let d = &scene.drawings[i];
+    let is_filled = d.paint.as_ref().is_some_and(|p| p.fill.is_some() && p.stroke.is_none());
+    if d.stream != 0 || d.is_white || !is_filled || !d.is_visible() || d.ops.len() > MAX_OPS {
+        return vec![];
+    }
+    let bar = |path: Vec<Point>| match path[..] {
+        [a, b, c, d] => Some([a, b, c, d]),
+        [a, b, c, d, end] if end == a => Some([a, b, c, d]),
+        _ => None,
     };
-    let paths = outline(scene, i);
-    !paths.is_empty() && paths.iter().flatten().all(is_in_middle)
+    outline(scene, i).into_iter().map(bar).collect::<Option<_>>().unwrap_or_default()
+}
+
+/// What is left of a bar without the part on a line of text. `None` if it does
+/// not mark that line in this way.
+fn cut(bar: &Quad, line: &Quad, mark: Mark) -> Option<Vec<Quad>> {
+    let [a, b, _, d] = line;
+    let (along, up) = ((b.0 - a.0, b.1 - a.1), (d.0 - a.0, d.1 - a.1));
+    let length = along.0.hypot(along.1);
+    // Points along the line, and parts of its height.
+    let frame = Affine::new(along.0 / length, along.1 / length, up.0, up.1, a.0, a.1);
+    let inverse = frame.invert()?;
+    let mut at = Bounds::EMPTY;
+    at.add(&bar.map(|p| inverse.apply(p)));
+    let is_kind = match mark {
+        Mark::Highlight => FOOT.contains(&at.y0) && HEAD.contains(&at.y1),
+        Mark::Strike => MIDDLE.contains(&at.y0) && MIDDLE.contains(&at.y1),
+    };
+    if !is_kind || at.x1.min(length) - at.x0.max(0.0) < TOUCH {
+        return None;
+    }
+    let is_left = |(x0, x1): &(f64, f64)| x1 - x0 > SPACE * up.0.hypot(up.1);
+    let sides = [(at.x0, 0.0), (length, at.x1)].into_iter().filter(is_left);
+    Some(sides.map(|(x0, x1)| quad_of(&frame, x0, at.y0, x1, at.y1)).collect())
 }
 
 fn put_polygon(out: &mut Vec<u8>, points: &[Point]) {

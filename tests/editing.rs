@@ -1268,3 +1268,27 @@ fn text_in_a_mask_turns_the_page_into_a_picture() {
     assert!(!has(&everything_in(&bytes), "SECRET"));
     assert!(brightness(&shot(&open(&bytes), 0), 60.0, 205.0) < 10);
 }
+
+#[test]
+fn a_mark_is_taken_off_a_part_of_the_text() {
+    use rusticpdf::edit::{Mark, mark_text, marks_on, unmark_text};
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 20 Tf 20 200 Td (One two three) Tj ET"]));
+    let first = scene(&pdf, 0);
+    let quad = |units| [first.quad(&Selection::Text { line: 0, units })];
+    for mark in [Mark::Highlight, Mark::Strike] {
+        let s = scene(&pdf, 0);
+        mark_text(&mut pdf, &s, &quad(0..13), mark, [1.0, 0.9, 0.3]).unwrap();
+        let s = scene(&pdf, 0);
+        assert_eq!(marks_on(&s, &quad(4..7), mark).len(), 1);
+        unmark_text(&mut pdf, &s, &quad(4..7), mark).unwrap();
+        let s = scene(&pdf, 0);
+        let count = |units| marks_on(&s, &quad(units), mark).len();
+        assert_eq!([count(0..3), count(4..7), count(8..13)], [1, 0, 1], "{mark:?}");
+    }
+    // The other kind of mark is still there.
+    let s = scene(&pdf, 0);
+    unmark_text(&mut pdf, &s, &quad(0..13), Mark::Strike).unwrap();
+    let s = scene(&pdf, 0);
+    assert_eq!(s.drawings.len(), 1);
+    assert_eq!(marks_on(&s, &quad(0..13), Mark::Highlight).len(), 1);
+}

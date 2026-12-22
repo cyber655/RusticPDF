@@ -334,7 +334,7 @@ impl Bounds {
         }
     }
 
-    fn intersect(&self, o: &Bounds) -> Bounds {
+    pub fn intersect(&self, o: &Bounds) -> Bounds {
         Bounds {
             x0: self.x0.max(o.x0),
             y0: self.y0.max(o.y0),
