@@ -4,6 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
 use rusticpdf::app::commands::Command;
+use rusticpdf::app::install::Installer;
 use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Settings};
 use rusticpdf::document::Pdf;
@@ -4358,6 +4359,81 @@ fn a_newer_version_is_offered_for_download() {
     h.get_by_label("Later").click();
     h.run_steps(2);
     assert!(h.query_by_label("Version 999.0.0 is available.").is_none());
+}
+
+thread_local! {
+    /// The file the app was started again with.
+    static RESTARTED: std::cell::RefCell<Vec<Option<PathBuf>>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// As on a Mac, where a click installs the new version.
+fn with_installer<'a>(file: Option<&str>, install: fn(Version) -> anyhow::Result<()>) -> Ui<'a> {
+    let restart = |file: Option<&std::path::Path>| {
+        RESTARTED.with_borrow_mut(|r| r.push(file.map(Into::into)));
+        Ok(())
+    };
+    let mut h = start(file);
+    let updates = &mut app(&mut h).updates;
+    updates.source = Source { repository: "https://github.com/a/b", latest: |_| Ok(Some([999, 0, 0])) };
+    updates.installer = Some(Installer { install, restart, command: "brew upgrade rusticpdf" });
+    app(&mut h).look_for_updates_daily();
+    settle(&mut h);
+    h
+}
+
+#[test]
+fn a_click_installs_a_newer_version_and_another_one_starts_it() {
+    let mut h = with_installer(Some("chrome.pdf"), |version| {
+        assert_eq!(version, [999, 0, 0]);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        Ok(())
+    });
+    shot(&mut h, "update-install");
+    h.get_by_label("Update").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Installing version 999.0.0…").is_some());
+    assert!(h.query_by_label("Update").is_none(), "not twice at the same time");
+    settle(&mut h);
+    shot(&mut h, "update-installed");
+    // Changes are not lost.
+    select_picture(&mut h);
+    keys(&mut h, Key::Delete, 1);
+    h.get_by_label("Restart").click();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(RESTARTED.take(), []);
+    h.get_by_label("Restart").click();
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    let file = app(&mut h).open.as_ref().unwrap().path.clone();
+    assert_eq!(RESTARTED.take(), [Some(file)]);
+}
+
+#[test]
+fn the_command_for_the_terminal_is_offered_if_the_installation_fails() {
+    let mut h = with_installer(None, |_| Err(anyhow::anyhow!("no internet")));
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::About).unwrap();
+    settle(&mut h);
+    shot(&mut h, "about-install");
+    h.get_by_label("Update now").click();
+    settle(&mut h);
+    shot(&mut h, "about-install-failed");
+    assert!(h.query_by_label("Could not install it: no internet").is_some());
+    h.get_by_label("Copy command for the Terminal").click();
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    assert!(commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "brew upgrade rusticpdf")));
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    shot(&mut h, "update-failed");
+    assert!(h.query_by_label("Copy command").is_some());
+    // Searching again allows another try.
+    send.send(Command::CheckForUpdates).unwrap();
+    settle(&mut h);
+    assert!(h.query_by_label("Update").is_some());
 }
 
 fn opened(h: &Ui, url: &str) -> bool {

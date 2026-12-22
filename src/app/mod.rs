@@ -9,6 +9,7 @@ mod clipboard;
 pub mod commands;
 mod fonts;
 mod history;
+pub mod install;
 mod panel;
 mod platform;
 mod settings;
@@ -62,6 +63,8 @@ enum Next {
     OpenDialog,
     Open(PathBuf),
     Quit,
+    /// Continue with the version that was just installed.
+    Restart,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -265,6 +268,10 @@ impl App {
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            Next::Restart => match self.start_new_version() {
+                Ok(()) => self.proceed(Next::Quit),
+                Err(e) => self.error(e.context("Could not restart. Please quit the app and open it again")),
+            },
         }
     }
 

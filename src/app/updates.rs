@@ -1,10 +1,11 @@
-//! Looks for a newer version on GitHub. It only tells the user about it: the
-//! download is opened in the browser.
+//! Looks for a newer version on GitHub and offers it: on a Mac it is installed
+//! with one click, see `install`, elsewhere the download opens in the browser.
 //!
 //! The address comes from `repository` in Cargo.toml. Without one there is
 //! nothing to look for, and the interface does not offer it.
 
-use super::{App, theme};
+use super::install::Installer;
+use super::{App, Next, theme};
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{self, OpenUrl, Ui};
 use std::process::Command;
@@ -33,8 +34,31 @@ struct Check {
     reason: Reason,
 }
 
+/// How far the installation of a newer version is.
+enum Installation {
+    Running(Receiver<Result<()>>),
+    Done,
+    /// With the reason.
+    Failed(String),
+}
+
+/// What can be done about a newer version.
+#[derive(Clone, Copy, PartialEq)]
+enum Offer {
+    Download,
+    Install,
+    /// Nothing, it is being installed.
+    Wait,
+    Restart,
+    /// It could not be installed from here.
+    CopyCommand,
+}
+
 pub struct Updates {
     pub source: Source,
+    /// `None` if new versions have to be downloaded in the browser.
+    pub installer: Option<Installer>,
+    installation: Option<Installation>,
     check: Option<Check>,
     newer: Option<Version>,
     /// The user does not want to be reminded of it now.
@@ -46,18 +70,28 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         let source = Source { repository: env!("CARGO_PKG_REPOSITORY"), latest: latest_on_github };
-        Self { source, check: None, newer: None, later: false, ended: None }
+        Self { source, installer: Installer::find(), installation: None, check: None, newer: None, later: false, ended: None }
     }
 }
 
 impl Updates {
     pub fn is_idle(&self) -> bool {
-        self.check.is_none()
+        self.check.is_none() && !matches!(self.installation, Some(Installation::Running(_)))
+    }
+
+    fn offer(&self) -> Offer {
+        match &self.installation {
+            None if self.installer.is_none() => Offer::Download,
+            None => Offer::Install,
+            Some(Installation::Running(_)) => Offer::Wait,
+            Some(Installation::Done) => Offer::Restart,
+            Some(Installation::Failed(_)) => Offer::CopyCommand,
+        }
     }
 }
 
 /// Reads "1.2.3" and "v1.2.3".
-fn parse(version: &str) -> Option<Version> {
+pub(super) fn parse(version: &str) -> Option<Version> {
     let mut parts = version.trim().trim_start_matches('v').split('.').map(|n| n.parse().ok());
     let version = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some(version)
@@ -124,9 +158,55 @@ impl App {
             ctx.request_repaint();
         });
         self.updates.check = Some(Check { result, reason });
+        // It may work now.
+        self.updates.installation.take_if(|i| matches!(i, Installation::Failed(_)));
+    }
+
+    fn install_update(&mut self, version: Version) {
+        let Some(installer) = self.updates.installer else { return };
+        let (send, result) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            // Nobody listens any more if the app was closed meanwhile.
+            let _ = send.send((installer.install)(version));
+            ctx.request_repaint();
+        });
+        self.updates.installation = Some(Installation::Running(result));
+    }
+
+    fn poll_installation(&mut self) {
+        let Some(Installation::Running(result)) = &self.updates.installation else { return };
+        self.updates.installation = Some(match result.try_recv() {
+            Ok(Ok(())) => Installation::Done,
+            Ok(Err(e)) => Installation::Failed(format!("{e:#}")),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Installation::Failed("it was interrupted".into()),
+        });
+        self.updates.later = false;
+    }
+
+    /// The running version still has to close after this.
+    pub(super) fn start_new_version(&self) -> Result<()> {
+        let installer = self.updates.installer.context("there is nothing to start")?;
+        (installer.restart)(self.open.as_ref().map(|o| o.path.as_path()))
+    }
+
+    fn accept(&mut self, offer: Offer, version: Version) {
+        match offer {
+            Offer::Download => self.ctx.open_url(OpenUrl::new_tab(latest_page(self.updates.source.repository))),
+            Offer::Install => self.install_update(version),
+            Offer::Wait => {}
+            Offer::Restart => self.start(Next::Restart),
+            Offer::CopyCommand => {
+                let Some(installer) = self.updates.installer else { return };
+                self.ctx.copy_text(installer.command.into());
+                self.notify("Copied. Paste it into the Terminal and press Enter, then open the app again.");
+            }
+        }
     }
 
     pub(super) fn poll_updates(&mut self) {
+        self.poll_installation();
         let Some(check) = &self.updates.check else { return };
         // "About" shows the answer itself.
         let asked = check.reason == Reason::Asked && self.about.is_none();
@@ -153,6 +233,20 @@ impl App {
         }
     }
 
+    /// What a click on the button of an offer does, or why it is needed.
+    fn explain(&self, offer: Offer) -> String {
+        match offer {
+            Offer::Download => latest_page(self.updates.source.repository),
+            Offer::Install => "Installs it in the background".into(),
+            Offer::Wait => String::new(),
+            Offer::Restart => "Closes the app and opens it again with your file".into(),
+            Offer::CopyCommand => match &self.updates.installation {
+                Some(Installation::Failed(reason)) => format!("Could not install it: {reason}"),
+                _ => String::new(),
+            },
+        }
+    }
+
     /// A line below the toolbar once there is a newer version.
     pub(super) fn update_bar(&mut self, ui: &mut Ui) {
         let Some(version) = self.updates.newer.filter(|_| !self.updates.later) else { return };
@@ -162,10 +256,22 @@ impl App {
             let height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
             ui.spacing_mut().interact_size.y = height;
             ui.horizontal(|ui| {
-                ui.label(format!("Version {} is available.", text(version)));
-                let page = latest_page(self.updates.source.repository);
-                if theme::primary(ui, "Download").on_hover_text(&page).clicked() {
-                    self.ctx.open_url(OpenUrl::new_tab(page));
+                let number = text(version);
+                let offer = self.updates.offer();
+                let (message, button) = match offer {
+                    Offer::Download => (format!("Version {number} is available."), "Download"),
+                    Offer::Install => (format!("Version {number} is available."), "Update"),
+                    Offer::Wait => {
+                        ui.spinner();
+                        ui.label(format!("Installing version {number}…"));
+                        return;
+                    }
+                    Offer::Restart => (format!("Version {number} is installed."), "Restart"),
+                    Offer::CopyCommand => (format!("Version {number} could not be installed."), "Copy command"),
+                };
+                ui.label(message);
+                if theme::primary(ui, button).on_hover_text(self.explain(offer)).clicked() {
+                    self.accept(offer, version);
                 }
                 if ui.add(theme::quiet("Later")).clicked() {
                     self.updates.later = true;
@@ -184,10 +290,21 @@ impl App {
             return;
         }
         if let Some(version) = self.updates.newer {
-            ui.strong(format!("Version {} is ready to download.", text(version)));
-            let page = latest_page(self.updates.source.repository);
-            if theme::primary(ui, "Download latest version").on_hover_text(&page).clicked() {
-                self.ctx.open_url(OpenUrl::new_tab(page));
+            let number = text(version);
+            let offer = self.updates.offer();
+            let (message, button) = match offer {
+                Offer::Download => (format!("Version {number} is ready to download."), "Download latest version"),
+                Offer::Install => (format!("Version {number} is ready to install."), "Update now"),
+                Offer::Wait => {
+                    ui.label("Installing the new version…");
+                    return;
+                }
+                Offer::Restart => (format!("Version {number} is ready to use."), "Restart now"),
+                Offer::CopyCommand => (self.explain(offer), "Copy command for the Terminal"),
+            };
+            ui.strong(message);
+            if theme::primary(ui, button).on_hover_text(self.explain(offer)).clicked() {
+                self.accept(offer, version);
             }
             return;
         }
