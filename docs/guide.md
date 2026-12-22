@@ -53,7 +53,8 @@ Word, goes there too. If the pointer is not on a page, it goes to the middle of 
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
 
 **Handwriting.** “Add → Handwriting” lets you write on the page with the mouse or a pen, for example to sign it. A small bar
-above the page has colors and widths. “Done” or <kbd>Enter</kbd> turns everything you wrote into one shape: move and resize it,
+above the page has colors and widths. The color wheel opens a picker for any other color, also by its numbers, and any width
+from 0.2 to 50 pt can be typed. “Done” or <kbd>Enter</kbd> turns everything you wrote into one shape: move and resize it,
 or change its color and thickness in the panel on the right. This is a drawing, not a digital signature with a certificate.
 
 **Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and

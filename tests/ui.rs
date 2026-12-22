@@ -4959,6 +4959,10 @@ fn handwriting_becomes_one_shape() {
     write(&mut h);
     shot(&mut h, "handwriting");
     assert!(!dirty(&mut h), "it is not finished yet");
+    click_button(&mut h, "Other color");
+    shot(&mut h, "handwriting-color");
+    keys(&mut h, Key::Escape, 1);
+    assert!(h.query_by_label("Done").is_some(), "Escape was for the color picker");
     // Undo only takes back the dot.
     app(&mut h).undo();
     keys(&mut h, Key::Enter, 1);

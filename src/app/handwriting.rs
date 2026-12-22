@@ -7,27 +7,31 @@ use super::{App, Selected, divider};
 use crate::edit;
 use crate::geom::Point;
 use crate::scene::Selection;
+use eframe::egui::color_picker::{Alpha, color_picker_color32};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, PointerButton, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2,
+    self, Align2, Color32, CursorIcon, DragValue, Event, Mesh, PointerButton, Popup, PopupCloseBehavior, Pos2, Rect, Response,
+    Role, Sense, Stroke, Ui, Vec2, WidgetInfo, ecolor::Hsva, vec2,
 };
 use lopdf::ObjectId;
 
 const COLORS: [(&str, [u8; 3]); 3] = [("Black", [0, 0, 0]), ("Blue", [20, 60, 170]), ("Red", [205, 30, 35])];
 /// In points.
 const WIDTHS: [(&str, f64); 3] = [("Thin", 1.0), ("Medium", 1.8), ("Thick", 3.2)];
+const WIDTH_RANGE: std::ops::RangeInclusive<f64> = 0.2..=50.0;
 /// The next point of a line is at least this many pixels away.
 const STEP: f32 = 1.5;
 
-/// What the pen looks like: places in the lists above.
+/// What the pen looks like: something from the lists above, or a choice of the user.
 #[derive(Clone, Copy)]
 pub(super) struct Pen {
-    color: usize,
-    width: usize,
+    color: [u8; 3],
+    /// In points.
+    width: f64,
 }
 
 impl Default for Pen {
     fn default() -> Self {
-        Self { color: 0, width: 1 }
+        Self { color: COLORS[0].1, width: WIDTHS[1].1 }
     }
 }
 
@@ -40,6 +44,8 @@ pub(super) struct Handwriting {
     lines: Vec<Vec<Point>>,
     /// The mouse button is down, so the last line goes on.
     is_drawing: bool,
+    /// The number for the width has the keyboard focus.
+    is_typing_width: bool,
 }
 
 /// How writing ends.
@@ -73,9 +79,8 @@ impl App {
         let Some(page) = written.page.filter(|_| !written.lines.is_empty()) else { return };
         let Some(scene) = self.scene(page) else { return };
         let Some(open) = &mut self.open else { return };
-        let color = COLORS[self.pen.color].1.map(|v| v as f32 / 255.0);
-        let width = WIDTHS[self.pen.width].1;
-        if let Err(e) = edit::add_handwriting(&mut open.pdf, &scene, &written.lines, color, width) {
+        let color = self.pen.color.map(|v| v as f32 / 255.0);
+        if let Err(e) = edit::add_handwriting(&mut open.pdf, &scene, &written.lines, color, self.pen.width) {
             open.pdf.rollback();
             self.error(e);
             return;
@@ -113,7 +118,12 @@ impl App {
                     self.end_line();
                     // Not on the bar with the colors. A quick dot can begin and end in one frame.
                     if pressed && (bg.is_pointer_button_down_on() || bg.clicked()) && let Some(page) = page_at(pos) {
-                        self.begin_line(page, pos);
+                        // A click that closes the color picker leaves no dot.
+                        if Popup::is_any_open(ui.ctx()) {
+                            Popup::close_all(ui.ctx());
+                        } else {
+                            self.begin_line(page, pos);
+                        }
                     }
                 }
                 Event::PointerMoved(pos) => self.continue_line(pos, visible),
@@ -161,10 +171,10 @@ impl App {
     fn paint_handwriting(&self, ui: &Ui, visible: &[PlacedPage]) {
         let Some(written) = &self.handwriting else { return };
         let Some(page) = visible.iter().find(|p| Some(p.id) == written.page) else { return };
-        let [r, g, b] = COLORS[self.pen.color].1;
+        let [r, g, b] = self.pen.color;
         let color = Color32::from_rgb(r, g, b);
         let zoom = self.canvas.zoom;
-        let width = WIDTHS[self.pen.width].1 as f32 * zoom;
+        let width = self.pen.width as f32 * zoom;
         let painter = ui.painter().with_clip_rect(page.rect);
         for line in &written.lines {
             let points: Vec<Pos2> =
@@ -196,17 +206,25 @@ impl App {
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    for (i, (name, [r, g, b])) in COLORS.into_iter().enumerate() {
-                        if dot(ui, 6.5, Color32::from_rgb(r, g, b), self.pen.color == i, name) {
-                            self.pen.color = i;
+                    for (name, color) in COLORS {
+                        let [r, g, b] = color;
+                        if dot(ui, 6.5, Color32::from_rgb(r, g, b), self.pen.color == color, name) {
+                            self.pen.color = color;
                         }
                     }
+                    any_color(ui, &mut self.pen.color);
                     divider(ui);
                     let strong = theme::palette(ui).strong;
-                    for (i, (name, width)) in WIDTHS.into_iter().enumerate() {
-                        if dot(ui, 1.0 + width as f32 * 1.4, strong, self.pen.width == i, name) {
-                            self.pen.width = i;
+                    for (name, width) in WIDTHS {
+                        if dot(ui, 1.0 + width as f32 * 1.4, strong, self.pen.width == width, name) {
+                            self.pen.width = width;
                         }
+                    }
+                    ui.add_space(4.0);
+                    let number = DragValue::new(&mut self.pen.width).speed(0.05).range(WIDTH_RANGE).max_decimals(1).suffix(" pt");
+                    let number = ui.add_sized([58.0, theme::HEIGHT], number).on_hover_text("Width: drag, or click to type");
+                    if let Some(written) = &mut self.handwriting {
+                        written.is_typing_width = number.has_focus();
                     }
                     divider(ui);
                     let undo = theme::icon_button(ui, has_lines, icons::UNDO, "Undo the last line");
@@ -231,6 +249,11 @@ impl App {
         }
     }
 
+    /// Whether Esc is for the color picker or the width, and not for what was written.
+    pub(super) fn is_choosing_pen(&self) -> bool {
+        self.handwriting.as_ref().is_some_and(|w| w.is_typing_width || Popup::is_any_open(&self.ctx))
+    }
+
     pub(super) fn discard_handwriting(&mut self) {
         if self.handwriting.take().is_some() {
             self.message = None;
@@ -240,6 +263,48 @@ impl App {
 
 /// A round button for a color or a width.
 fn dot(ui: &mut Ui, radius: f32, color: Color32, is_chosen: bool, name: &str) -> bool {
+    let r = choice(ui, is_chosen, name);
+    // The outline shows black in the dark mode.
+    ui.painter().circle(r.rect.center(), radius, color, Stroke::new(1.0, theme::palette(ui).weak));
+    r.clicked()
+}
+
+/// A color wheel that opens a picker for every other color. A color from there
+/// is shown in its middle.
+fn any_color(ui: &mut Ui, color: &mut [u8; 3]) {
+    const RADIUS: f32 = 7.5;
+    const PARTS: u32 = 36;
+    let is_own = COLORS.iter().all(|(_, c)| c != color);
+    let r = choice(ui, is_own, "Other color");
+    let center = r.rect.center();
+    let mut wheel = Mesh::default();
+    wheel.colored_vertex(center, Color32::WHITE);
+    for i in 0..=PARTS {
+        let turn = i as f32 / PARTS as f32;
+        wheel.colored_vertex(center + RADIUS * Vec2::angled(turn * std::f32::consts::TAU), Hsva::new(turn, 1.0, 1.0, 1.0).into());
+        if i > 0 {
+            wheel.add_triangle(0, i, i + 1);
+        }
+    }
+    let p = theme::palette(ui);
+    ui.painter().add(wheel);
+    ui.painter().circle_stroke(center, RADIUS, Stroke::new(1.0, p.weak));
+    let [red, green, blue] = *color;
+    let mut picked = Color32::from_rgb(red, green, blue);
+    if is_own {
+        ui.painter().circle(center, 4.5, picked, Stroke::new(1.0, p.surface));
+    }
+    let picker = Popup::menu(&r).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    picker.show(|ui| {
+        ui.spacing_mut().slider_width = 275.0;
+        if color_picker_color32(ui, &mut picked, Alpha::Opaque) {
+            *color = [picked.r(), picked.g(), picked.b()];
+        }
+    });
+}
+
+/// The space for a round button, and its background.
+fn choice(ui: &mut Ui, is_chosen: bool, name: &str) -> Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::HEIGHT), Sense::click());
     r.widget_info(|| WidgetInfo::selected(Role::Button, true, is_chosen, name));
     let p = theme::palette(ui);
@@ -248,7 +313,5 @@ fn dot(ui: &mut Ui, radius: f32, color: Color32, is_chosen: bool, name: &str) ->
     } else if r.hovered() {
         ui.painter().rect_filled(rect, 7, p.field_hovered);
     }
-    // The outline shows black in the dark mode.
-    ui.painter().circle(rect.center(), radius, color, Stroke::new(1.0, p.weak));
-    r.on_hover_text(name).clicked()
+    r.on_hover_text(name)
 }

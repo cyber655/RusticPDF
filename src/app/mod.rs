@@ -538,7 +538,9 @@ impl App {
             if std::mem::take(&mut self.placing_text) {
                 self.message = None;
             }
-            self.discard_handwriting();
+            if !self.is_choosing_pen() {
+                self.discard_handwriting();
+            }
             self.selected = None;
         }
         if key(Key::Delete) || key(Key::Backspace) {
