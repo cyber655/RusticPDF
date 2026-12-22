@@ -131,6 +131,21 @@ pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
 }
 
+/// Figtree with letters that fit the pixels of the screen, which makes them
+/// sharper. Its table "prep" does nothing, but egui takes it for instructions
+/// how to do that, and then leaves it to them. Renamed, the table is ignored.
+fn figtree() -> Vec<u8> {
+    let mut font = include_bytes!("../../assets/fonts/Figtree.ttf").to_vec();
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    for entry in font[12..].as_chunks_mut::<16>().0.iter_mut().take(tables) {
+        if entry.starts_with(b"prep") {
+            // Still in alphabetical order.
+            entry[..4].copy_from_slice(b"prez");
+        }
+    }
+    font
+}
+
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     // Letters that are missing here still come from the fonts of egui.
@@ -142,7 +157,7 @@ fn fonts() -> FontDefinitions {
     ];
     for (family, weight) in weights {
         let name = format!("Figtree {weight}");
-        let mut font = FontData::from_static(include_bytes!("../../assets/fonts/Figtree.ttf"));
+        let mut font = FontData::from_owned(figtree());
         font.tweak = FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() };
         fonts.font_data.insert(name.clone(), Arc::new(font));
         fonts.families.insert(family, [vec![name], others.clone()].concat());

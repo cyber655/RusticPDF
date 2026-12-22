@@ -8,7 +8,7 @@ use rusticpdf::app::install::Installer;
 use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Settings};
 use rusticpdf::document::Pdf;
-use rusticpdf::pdfium::Engine;
+use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::scene::{Granularity, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
 use std::path::PathBuf;
@@ -667,6 +667,38 @@ fn scroll(h: &mut Ui, delta: Vec2) {
         source: egui::MouseWheelSource::Wheel,
     });
     h.run_steps(30);
+}
+
+#[test]
+fn pages_are_shown_pixel_by_pixel() {
+    let mut h = start(Some("chrome.pdf"));
+    // Between two pixels.
+    scroll(&mut h, vec2(0.0, -7.3));
+    h.event(Event::PointerGone);
+    settle(&mut h);
+    let shot = h.render().unwrap();
+    let k = h.ctx.pixels_per_point();
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    let id = pdf.pages()[0];
+    let bytes = pdf.single_page(id);
+    let rect = app(&mut h).page_rect(id).unwrap() * k;
+    let area = app(&mut h).page_area().shrink(24.0) * k;
+    let size = rect.size().round();
+    let view = View { page_px: size.into(), origin: [0.0; 2], size: [size.x as u32, size.y as u32] };
+    let (send, page) = std::sync::mpsc::channel();
+    ENGINE.spawn(move |p| send.send(p.render(&bytes, 0, view)).unwrap());
+    let page = page.recv().unwrap().unwrap();
+    let corner = rect.min.round();
+    let mut compared = 0;
+    for (i, drawn) in page.rgba.as_chunks::<4>().0.iter().enumerate() {
+        let at = corner + vec2((i as u32 % view.size[0]) as f32, (i as u32 / view.size[0]) as f32);
+        if area.contains(at) && drawn[..3].iter().any(|v| *v < 250) {
+            let shown = shot.get_pixel(at.x as u32, at.y as u32).0;
+            assert!((0..3).all(|c| shown[c].abs_diff(drawn[c]) <= 3), "{shown:?} instead of {drawn:?} at {at}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 1000);
 }
 
 #[test]

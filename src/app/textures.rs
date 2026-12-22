@@ -2,6 +2,7 @@
 
 use crate::document::Pdf;
 use crate::pdfium::{Engine, Image, View};
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use lopdf::ObjectId;
 use std::collections::{HashMap, HashSet};
@@ -148,9 +149,15 @@ impl Textures {
 
     fn draw(&self, ui: &egui::Ui, page: ObjectId, kind: Kind, rect: Rect) -> bool {
         let Some(t) = self.tex.get(&(page, kind)) else { return false };
-        // Place the image where it belongs even if the zoom has changed since.
-        let scale = rect.size() / Vec2::from(t.view.page_px);
-        let min = rect.min + Vec2::from(t.view.origin) * scale;
+        let k = ui.ctx().pixels_per_point();
+        let (corner, scale) = if t.view.page_px == full(rect.size() * k).page_px {
+            // Pixel by pixel: between the pixels of the screen, it would get blurry.
+            (rect.min.round_to_pixels(k), Vec2::splat(1.0 / k))
+        } else {
+            // Place the image where it belongs even if the zoom has changed since.
+            (rect.min, rect.size() / Vec2::from(t.view.page_px))
+        };
+        let min = corner + Vec2::from(t.view.origin) * scale;
         let size = Vec2::new(t.view.size[0] as f32, t.view.size[1] as f32) * scale;
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(t.handle.id(), Rect::from_min_size(min, size), uv, egui::Color32::WHITE);
