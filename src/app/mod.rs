@@ -11,6 +11,7 @@ mod fonts;
 mod handwriting;
 mod history;
 pub mod install;
+mod marks;
 mod panel;
 mod password;
 mod platform;

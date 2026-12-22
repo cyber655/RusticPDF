@@ -366,6 +366,14 @@ impl TextEditor {
         ((y - end).abs() < 1e-3 && self.sheet_of(y).0 == self.page).then_some(quad)
     }
 
+    /// The page, and the outlines of the marked letters, or else of all, one for each line.
+    pub(super) fn marked_quads(&self) -> (ObjectId, Vec<Quad>) {
+        let marked = self.marked().unwrap_or(0..self.carets.len());
+        let part = |r: Range<usize>| r.start.max(marked.start)..(r.end - 1).min(marked.end);
+        let parts = self.rows().into_iter().map(part).filter(|p| p.start < p.end);
+        (self.page, parts.filter_map(|p| self.quad_of(&p)).collect())
+    }
+
     /// The line that shows how high the text is. A bullet in front can have
     /// another font and size.
     fn text_line(&self) -> &Line {

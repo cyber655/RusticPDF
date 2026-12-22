@@ -1,6 +1,8 @@
 //! Editing by surgery: replaces the operators that draw the selected element
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
+mod draw;
+
 use crate::document::{PageBox, Pdf, Resolve, num_of};
 use crate::flow::{
     BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, last_line, look_of, spread, usual_text, visible_units, word_of,
@@ -13,6 +15,7 @@ use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
+pub use draw::{Mark, mark_text, marks_on};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -1503,6 +1506,8 @@ struct NewResource {
 enum Category {
     Font,
     XObject,
+    /// Settings for everything that is drawn after it.
+    State,
 }
 
 impl Category {
@@ -1511,6 +1516,7 @@ impl Category {
         match self {
             Category::Font => "Font",
             Category::XObject => "XObject",
+            Category::State => "ExtGState",
         }
     }
 }

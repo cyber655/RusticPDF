@@ -42,6 +42,10 @@ line selects its text, too.
 stays that way if the font has such letters. The PDF gets a copy of the letters it uses, so it looks the same everywhere.
 While typing, mark letters to change only those.
 
+**Marking text.** “Mark” in the panel on the right highlights the selected text or strikes it through, while typing only the
+marked letters. The marks are shapes on top of the page, so they stay where they are when the text moves. “Remove marks”
+takes them away again.
+
 **Line spacing** of a paragraph is set in the panel on the right, from 0.7 to 2.5. What is below makes way.
 
 **Making room** moves text, pictures, lines, boxes and links. Large gaps are used up first, and footers stay. What no longer

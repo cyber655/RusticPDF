@@ -34,6 +34,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Fast**: a native app written in Rust, without a browser inside.
 - **Edit text**: double-click and type. What is below moves down when the text gets longer.
 - **Style text**: change its font, size and color, or move it.
+- **Mark text**: highlight it in four colors, or strike it through.
 - **Pictures**: add, move and resize them. Copy one in Word or another program and paste it right onto the page.
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
 - **Lines and boxes**: move, resize, recolor or delete them.

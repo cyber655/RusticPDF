@@ -262,7 +262,7 @@ impl App {
 }
 
 /// A round button for a color or a width.
-fn dot(ui: &mut Ui, radius: f32, color: Color32, is_chosen: bool, name: &str) -> bool {
+pub(super) fn dot(ui: &mut Ui, radius: f32, color: Color32, is_chosen: bool, name: &str) -> bool {
     let r = choice(ui, is_chosen, name);
     // The outline shows black in the dark mode.
     ui.painter().circle(r.rect.center(), radius, color, Stroke::new(1.0, theme::palette(ui).weak));

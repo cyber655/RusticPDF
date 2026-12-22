@@ -391,6 +391,8 @@ impl App {
                 }
                 section(ui, "Font");
                 self.font_button(ui, &font);
+                section(ui, "Mark");
+                self.mark_buttons(ui, color);
             }
 
             ui.add_space(16.0);

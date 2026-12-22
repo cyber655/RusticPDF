@@ -5149,3 +5149,38 @@ fn pages_are_turned() {
     assert_eq!(turned(&mut h)[current], 90);
     assert_eq!(turned(&mut h).iter().sum::<i64>(), 90);
 }
+
+// ---- marking text --------------------------------------------------------
+
+#[test]
+fn text_is_highlighted_and_struck_through() {
+    let mut h = open_texts("marks", 0, &[(72.0, 700.0, 14.0, "Marked words"), (72.0, 600.0, 14.0, "Plain words")]);
+    let at = word(&mut h, "Marked words");
+    click(&mut h, at);
+    assert!(h.query_by_label("Remove marks").is_none());
+    click_button(&mut h, "Highlight in yellow");
+    click_button(&mut h, "Strike through");
+    settle(&mut h);
+    shot(&mut h, "marks");
+    let marked = scene(&mut h, 0);
+    assert_eq!(marked.drawings.len(), 2);
+    let quad = marked.quad(&Selection::Text { line: 0, units: 0..marked.lines[0].units.len() });
+    for d in &marked.drawings {
+        assert!((d.area.x0 - quad[0].0).abs() < 0.1 && (d.area.x1 - quad[1].0).abs() < 0.1, "as wide as the text");
+        assert!(d.area.y0 > quad[0].1 - 0.1 && d.area.y1 < quad[3].1 + 0.1);
+    }
+    // A click still finds the text, and it can be edited.
+    keys(&mut h, Key::Escape, 1);
+    click(&mut h, at);
+    assert_eq!(selected_text(&mut h), ["Marked words"]);
+    // The other text has no marks.
+    let other = word(&mut h, "Plain words");
+    click(&mut h, other);
+    assert!(h.query_by_label("Remove marks").is_none());
+    click(&mut h, at);
+    click_button(&mut h, "Remove marks");
+    settle(&mut h);
+    assert!(scene(&mut h, 0).drawings.is_empty());
+    app(&mut h).undo();
+    assert_eq!(scene(&mut h, 0).drawings.len(), 2);
+}
