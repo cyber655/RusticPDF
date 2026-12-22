@@ -864,7 +864,10 @@ impl App {
             if theme::primary(ui, "Open…").clicked() {
                 self.start(Next::OpenDialog);
             }
-            ui.add_space((ui.available_height() - 44.0).max(20.0));
+            ui.add_space((ui.available_height() - 57.0).max(20.0));
+            let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().hline(line.x_range(), line.center().y, (1.0, theme::palette(ui).page_border));
+            ui.add_space(5.0);
             theme::centered_row(ui, "about", |ui| self.update_settings(ui));
         });
         if hovering {
