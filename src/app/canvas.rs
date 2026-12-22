@@ -310,7 +310,8 @@ impl TextEditor {
     /// Take over what was typed for the lines of the PDF and the colors.
     fn follow_change(&mut self, before: &str) {
         let (gone, added) = flow::difference(before, &self.text);
-        self.format.follow(&gone, added.len());
+        self.format.color.follow(&gone, added.len());
+        self.format.font.follow(&gone, added.len());
         if self.flow.whole {
             flow::change(&mut self.segments, &self.text);
         }
@@ -334,11 +335,35 @@ impl TextEditor {
         cursor.marks().then(|| cursor.range())
     }
 
+    /// What color and font are chosen for: only the marked text, or everything
+    /// (`None`) if there is none.
+    fn marked_part(&self) -> Option<Range<usize>> {
+        self.marked().filter(|m| m.len() < self.text.chars().count())
+    }
+
     pub(super) fn set_color(&mut self, color: Rgb) {
-        match self.marked().filter(|m| m.len() < self.text.chars().count()) {
-            Some(marked) => self.format.set_color(marked, color),
-            None => (self.format.color, self.format.marked) = (Some(color), vec![]),
-        }
+        self.format.color.set(self.marked_part(), color);
+    }
+
+    pub(super) fn set_font(&mut self, family: String) {
+        self.format.font.set(self.marked_part(), family);
+    }
+
+    /// Mark what is selected, if that is only a part of the text.
+    pub(super) fn mark_selected(&mut self, sel: &Selection) -> Option<Range<usize>> {
+        let Selection::Text { line, units } = sel else { return None };
+        let count = |r: Range<usize>| self.scene.text(*line, r).chars().count();
+        let cursor = Cursor { anchor: count(0..units.start), head: count(0..units.end) };
+        self.set_cursor = Some(cursor.up_to(self.segments[0].text.chars().count()));
+        self.marked_part()
+    }
+
+    /// Outline of some characters that are on one line.
+    pub(super) fn quad_of(&self, part: &Range<usize>) -> Option<Quad> {
+        let ((x0, y), (x1, end)) = (*self.carets.get(part.start)?, *self.carets.get(part.end)?);
+        let l = &self.scene.lines[self.line];
+        let quad = crate::geom::quad_of(&self.frame(), x0, y + l.descent * l.size, x1, y + l.ascent * l.size);
+        ((y - end).abs() < 1e-3 && self.sheet_of(y).0 == self.page).then_some(quad)
     }
 
     /// The line that shows how high the text is. A bullet in front can have
@@ -1615,7 +1640,7 @@ impl App {
 
     /// Bring the page in line with the text editor. If that is not possible,
     /// typing ends and this returns false.
-    fn write_typed(&mut self) -> bool {
+    pub(super) fn write_typed(&mut self) -> bool {
         let (Some(e), Some(open)) = (&mut self.editor, &mut self.open) else { return true };
         open.pdf.rollback();
         e.shown_format = e.format.clone();
@@ -1643,7 +1668,9 @@ impl App {
                     let other = new.notes.substitute.as_ref().filter(|f| *f != own);
                     let other = other.map(|f| format!("The PDF's font lacks some of these letters, using {f} for them"));
                     let leaves_box = new.notes.leaves_box && !e.notes.leaves_box;
-                    other.filter(|_| new.notes.substitute != e.notes.substitute).or_else(|| {
+                    let lacking = new.notes.lacking.as_ref().filter(|_| new.notes.lacking != e.notes.lacking);
+                    let lacking = lacking.map(|f| format!("{f} lacks some of these letters, so those words keep their font"));
+                    lacking.or(other).filter(|_| new.notes.substitute != e.notes.substitute).or_else(|| {
                         leaves_box.then(|| "The box or table around this text does not grow with it".into())
                     })
                 };
@@ -1668,7 +1695,7 @@ impl App {
             return None;
         }
         let (i, page, at) = e.sample();
-        let (chosen, first, line) = (e.format.color_at(i), e.scene.clone(), e.line);
+        let (chosen, first, line) = (e.format.color.at(i).copied(), e.scene.clone(), e.line);
         let scene = self.scene(page)?;
         // Where a space is, there may be nothing on the page.
         let (scene, line, units) = match scene.hit(at, Granularity::Letter, 0.0) {
@@ -1731,7 +1758,9 @@ impl App {
             return;
         }
         let old = e.old_text();
+        let is_font = e.format == Format { font: e.format.font.clone(), ..Format::default() };
         let (label, about) = match &e.new {
+            None if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace(BREAK, " "))),
             None if old == e.text && e.format.sides.is_some() => {
                 ("Text width", format!("“{}”", e.text.trim().replace(BREAK, " ")))
             }

@@ -7,6 +7,7 @@ mod align;
 mod canvas;
 mod clipboard;
 pub mod commands;
+mod fonts;
 mod history;
 mod panel;
 mod platform;
@@ -110,6 +111,8 @@ pub struct App {
     typing: Option<panel::Typing>,
     /// The same for the page number and the zoom in the toolbar.
     toolbar_typed: Option<toolbar_number::Typed>,
+    /// What the list of fonts is searched for.
+    font_search: String,
     /// It got the keys pressed in this frame, even if that has just ended it.
     number_has_keys: bool,
     /// The number field that shows its Enter button.
@@ -174,6 +177,7 @@ impl App {
             paste_target: None,
             typing: None,
             toolbar_typed: None,
+            font_search: String::new(),
             number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,

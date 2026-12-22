@@ -1,4 +1,5 @@
-//! Stand-ins from the operating system for letters a PDF font cannot draw.
+//! Fonts of the operating system: to choose from, and as stand-ins for letters
+//! a PDF font cannot draw.
 
 use crate::font::Style;
 use fontdb::{Database, ID};
@@ -33,6 +34,7 @@ pub struct Subset {
 pub struct SystemFonts {
     db: Option<Database>,
     faces: HashMap<ID, Option<Face>>,
+    families: Option<BTreeMap<String, Vec<ID>>>,
 }
 
 const SANS: &[&str] = &["Arial", "Liberation Sans", "DejaVu Sans"];
@@ -40,27 +42,78 @@ const SERIF: &[&str] = &["Times New Roman", "Liberation Serif", "DejaVu Serif"];
 const MONO: &[&str] = &["Courier New", "Liberation Mono", "DejaVu Sans Mono"];
 const LAST_RESORT: &[&str] = &["Arial Unicode MS", "Segoe UI", "Noto Sans"];
 
+/// Whether a face can be put into a PDF.
+fn is_usable(face: &ttf_parser::Face) -> bool {
+    use ttf_parser::Permissions::*;
+    let is_allowed = matches!(face.permissions(), Some(Installable | Editable)) && face.is_subsetting_allowed();
+    face.tables().glyf.is_some() && is_allowed
+}
+
+fn can_draw(face: &ttf_parser::Face, text: &str) -> bool {
+    text.chars().all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
+}
+
+fn load_database() -> Database {
+    let mut db = Database::new();
+    db.load_system_fonts();
+    db
+}
+
 impl SystemFonts {
     fn load_face(db: &Database, id: ID) -> Option<Face> {
         let info = db.face(id)?;
         let (data, index) = db.with_face_data(id, |d, i| (Arc::new(d.to_vec()), i))?;
         let face = ttf_parser::Face::parse(&data, index).ok()?;
-        use ttf_parser::Permissions::*;
-        let embeddable = matches!(face.permissions(), Some(Installable | Editable)) && face.is_subsetting_allowed();
-        if face.tables().glyf.is_none() || !embeddable {
+        if !is_usable(&face) {
             return None;
         }
         Some(Face { name: info.post_script_name.clone(), data, index, used: BTreeMap::new() })
     }
 
+    /// The installed families to choose from: those that can be put into a PDF
+    /// and have normal letters.
+    fn usable_families(&mut self) -> &BTreeMap<String, Vec<ID>> {
+        let db = self.db.get_or_insert_with(load_database);
+        self.families.get_or_insert_with(|| {
+            let mut out: BTreeMap<String, Vec<ID>> = BTreeMap::new();
+            for info in db.faces() {
+                // A dot marks fonts that only the system itself is meant to use.
+                let Some((family, _)) = info.families.first().filter(|(name, _)| !name.starts_with('.')) else { continue };
+                let is_choice = |data: &[u8], index| {
+                    ttf_parser::Face::parse(data, index).is_ok_and(|f| is_usable(&f) && can_draw(&f, "AZaz09"))
+                };
+                if db.with_face_data(info.id, is_choice) == Some(true) {
+                    out.entry(family.clone()).or_default().push(info.id);
+                }
+            }
+            out
+        })
+    }
+
+    pub fn families(&mut self) -> impl Iterator<Item = &str> {
+        self.usable_families().keys().map(String::as_str)
+    }
+
+    /// The face of a family that is closest to a style, if it can draw all of `text`.
+    pub fn find_in(&mut self, family: &str, style: Style, text: &str) -> Option<ID> {
+        let ids = self.usable_families().get(family)?.clone();
+        let db = self.db.as_ref()?;
+        let weight = if style.bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL };
+        let distance = |id: &ID| {
+            let info = db.face(*id)?;
+            let is_italic = info.style != fontdb::Style::Normal;
+            let is_other_width = info.stretch != fontdb::Stretch::Normal;
+            Some((is_other_width, is_italic != style.italic, info.weight.0.abs_diff(weight.0)))
+        };
+        let id = ids.into_iter().min_by_key(distance)?;
+        let face = self.faces.entry(id).or_insert_with(|| Self::load_face(db, id)).as_ref()?;
+        can_draw(&face.parsed(), text).then_some(id)
+    }
+
     /// Best installed face that can draw all of `text`: the same font if it is
     /// installed, else one with a similar look.
     pub fn find(&mut self, ps_name: &str, style: Style, text: &str) -> Option<ID> {
-        let db = self.db.get_or_insert_with(|| {
-            let mut db = Database::new();
-            db.load_system_fonts();
-            db
-        });
+        let db = self.db.get_or_insert_with(load_database);
         let mut candidates: Vec<ID> =
             db.faces().filter(|f| f.post_script_name == ps_name).map(|f| f.id).collect();
         let families = if style.mono { MONO } else if style.serif { SERIF } else { SANS };
@@ -74,10 +127,7 @@ impl SystemFonts {
         }
         candidates.into_iter().find(|id| {
             let face = self.faces.entry(*id).or_insert_with(|| Self::load_face(db, *id));
-            face.as_ref().is_some_and(|f| {
-                let parsed = f.parsed();
-                text.chars().all(|c| parsed.glyph_index(c).is_some_and(|g| g.0 != 0))
-            })
+            face.as_ref().is_some_and(|f| can_draw(&f.parsed(), text))
         })
     }
 

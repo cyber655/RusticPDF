@@ -239,7 +239,7 @@ impl App {
             self.settings.save();
         }
         ui.add_space(6.0);
-        ui.weak("Mark letters to color only them. Shift+Enter starts a new line, or a new item in a list. Enter or a click elsewhere finishes, Esc discards the changes.");
+        ui.weak("Mark letters to change the color or font of only them. Shift+Enter starts a new line, or a new item in a list. Enter or a click elsewhere finishes, Esc discards the changes.");
     }
 
     /// Color and font of the selected or edited text.
@@ -390,7 +390,7 @@ impl App {
                     self.set_color(color);
                 }
                 section(ui, "Font");
-                ui.label(font);
+                self.font_button(ui, &font);
             }
 
             ui.add_space(16.0);

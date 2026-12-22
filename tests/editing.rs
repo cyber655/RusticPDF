@@ -418,9 +418,13 @@ fn build(resources: lopdf::Dictionary, form: Option<&str>, pages: &[&str]) -> Ve
 }
 
 fn helvetica() -> lopdf::Dictionary {
+    standard_font("Helvetica")
+}
+
+fn standard_font(name: &str) -> lopdf::Dictionary {
     use lopdf::dictionary;
     dictionary! { "Font" => dictionary! { "F" => dictionary! {
-        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => name, "Encoding" => "WinAnsiEncoding",
     } } }
 }
 
@@ -911,4 +915,73 @@ fn numbers_of_pages_that_were_taken_back_can_be_used_again() {
     for pages in 1..10 {
         assert!(typed(pages).rgba == right.rgba, "after {pages} pages");
     }
+}
+
+/// Give all the text of a paragraph another font. Returns what to tell the user.
+fn change_font(pdf: &mut Pdf, line: usize, family: &str) -> edit::Notes {
+    use rusticpdf::flow::{Flow, paragraph};
+    let s = scene(pdf, 0);
+    let flow = Flow::whole(&s, &paragraph(&s, line));
+    let mut format = edit::Format::default();
+    format.font.set(None, family.into());
+    let notes = edit::retype(pdf, &s, &flow, &flow.segments(&s), &format, None).unwrap().notes;
+    assert!(pdf.commit("font"));
+    notes
+}
+
+/// Regular and bold text of another font, of which every system has one.
+fn serif(pdf: &mut Pdf) -> String {
+    let all: Vec<&str> = pdf.fonts.families().collect();
+    let found = ["Times New Roman", "Liberation Serif", "DejaVu Serif"].into_iter().find(|f| all.contains(f));
+    found.expect("no serif font").into()
+}
+
+#[test]
+fn a_new_font_stays_bold_and_is_saved() {
+    let mut pdf = open(&build(standard_font("Helvetica-Bold"), None, &["BT /F 20 Tf 1 0 0 rg 20 200 Td (Bold red text) Tj ET"]));
+    let family = serif(&mut pdf);
+    let before = shot(&pdf, 0);
+    assert_eq!(change_font(&mut pdf, 0, &family), edit::Notes::default());
+    let saved = open(&pdf.to_bytes().unwrap());
+    let s = scene(&saved, 0);
+    assert_eq!(lines(&s), ["Bold red text"]);
+    let run = s.run_of(0, &(0..1));
+    let font = &s.fonts[run.font];
+    assert!(font.style.bold && (font.name.contains("Serif") || font.name.contains("Times")), "{}", font.name);
+    assert_eq!(run.color, Some([1.0, 0.0, 0.0]));
+    assert!(diff(&saved, 0, &before, &shot(&saved, 0), &[]) > 100);
+}
+
+#[test]
+fn words_the_new_font_cannot_draw_keep_theirs() {
+    // A letter that the document has, but hardly any other font.
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 20 Tf 20 200 Td (Some \\225 text) Tj ET"]));
+    let family = serif(&mut pdf);
+    assert_eq!(change_font(&mut pdf, 0, &family).lacking, None);
+    assert_eq!(lines(&scene(&pdf, 0)), ["Some \u{2022} text"]);
+
+    let mut pdf = open(&build(standard_font("Symbol"), None, &["BT /F 20 Tf 20 200 Td (abc) Tj ET"]));
+    let s = scene(&pdf, 0);
+    let flow = rusticpdf::flow::Flow::whole(&s, &[0]);
+    let mut format = edit::Format::default();
+    format.font.set(None, family);
+    edit::retype(&mut pdf, &s, &flow, &flow.segments(&s), &format, None).unwrap();
+    assert!(!pdf.commit("font"), "symbols would become letters");
+}
+
+#[test]
+fn columns_stay_apart_with_a_new_font() {
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 10 Tf 20 200 Td (Name ) Tj 40 0 Td (Value) Tj ET"]));
+    let family = serif(&mut pdf);
+    let gap = |pdf: &Pdf| {
+        let s = scene(pdf, 0);
+        let units = |text| match find(&s, text) {
+            Selection::Text { line, units } => (s.lines[line].units[units.start].x0 + s.lines[line].frame.e, units.len(), line),
+            _ => unreachable!(),
+        };
+        units("Value").0 - units("Name").0
+    };
+    let before = gap(&pdf);
+    change_font(&mut pdf, 0, &family);
+    assert!((gap(&pdf) - before).abs() < 4.0, "{before} {}", gap(&pdf));
 }

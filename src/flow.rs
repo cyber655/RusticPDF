@@ -1079,9 +1079,25 @@ impl Flow {
         out
     }
 
+    /// Whether a line is edited, not only pushed down.
+    pub fn is_edited(&self, nth: usize) -> bool {
+        self.whole || nth == 0
+    }
+
     /// Width of a normal space.
     pub fn space(&self) -> f64 {
         self.space
+    }
+
+    /// The same text in a font whose spaces have another width, as a part of
+    /// the font size.
+    pub fn with_space(&self, width: f64) -> Flow {
+        let mut flow = self.clone();
+        flow.space = width * flow.size;
+        for b in &mut flow.blocks {
+            b.flow.space = width * b.flow.size;
+        }
+        flow
     }
 
     /// Left and right edge of the column.
@@ -1423,8 +1439,7 @@ fn is_bullet_of(scene: &Scene, bullet: &Seen, line: &Seen) -> bool {
 /// Whether a line is nothing but a bullet, and not just any single letter.
 fn is_mark(scene: &Scene, line: usize) -> bool {
     let text = scene.text(line, 0..scene.lines[line].units.len());
-    let font = &scene.fonts[scene.run_of(line, &(0..1)).font].name;
-    let has_symbols = ["Symbol", "Wingdings", "Webdings", "Dingbats"].iter().any(|n| font.contains(n));
+    let has_symbols = scene.fonts[scene.run_of(line, &(0..1)).font].has_symbols();
     // Word uses an "o" for the second level.
     is_bullet(text.trim()) || text.trim().chars().count() == 1 && (has_symbols || ["o", UNKNOWN].contains(&text.trim()))
 }

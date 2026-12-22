@@ -4714,3 +4714,133 @@ fn color_and_thickness_of_a_line_can_be_changed() {
     app(&mut h).undo();
     assert!(!dirty(&mut h));
 }
+
+// ---- fonts ---------------------------------------------------------------
+
+/// A family with wide letters that this computer has.
+fn mono(h: &mut Ui) -> String {
+    let fonts = &mut app(h).open.as_mut().unwrap().pdf.fonts;
+    let all: Vec<&str> = fonts.families().collect();
+    let found = ["Courier New", "Liberation Mono", "DejaVu Sans Mono"].into_iter().find(|f| all.contains(f));
+    found.expect("no font with a fixed width").into()
+}
+
+/// Font of the first letter of a word on the first page.
+fn font_of(h: &mut Ui, text: &str) -> String {
+    let s = scene(h, 0);
+    let find = |i| Some((i, s.text(i, 0..s.lines[i].units.len()).find(text)?));
+    let (line, at) = (0..s.lines.len()).find_map(find).unwrap_or_else(|| panic!("{text} not found"));
+    s.fonts[s.run_of(line, &(at..at + 1)).font].name.clone()
+}
+
+fn is_mono(h: &mut Ui, text: &str) -> bool {
+    ["Courier", "Mono"].iter().any(|n| font_of(h, text).contains(n))
+}
+
+#[test]
+fn a_font_is_chosen_from_the_list() {
+    let mut h = open_paragraph("font", 0, &PARAGRAPH);
+    let family = mono(&mut h);
+    let before = trimmed(&mut h).join(" ");
+    let p = word(&mut h, "column");
+    click(&mut h, p);
+    h.run_steps(3);
+    h.get_by_label("Change the font").click();
+    h.run_steps(5);
+    shot(&mut h, "90_fonts");
+    h.event(Event::Text(family.to_uppercase()));
+    h.run_steps(3);
+    shot(&mut h, "91_fonts_found");
+    h.get_by_label(&family).click();
+    h.run_steps(5);
+    assert!(h.query_by_label(&family).is_none(), "the list is closed");
+    shot(&mut h, "92_font_changed");
+    // The whole paragraph, but not the next one. Wider letters need more lines.
+    for w in ["This", "column", "ends"] {
+        assert!(is_mono(&mut h, w), "{w}: {}", font_of(&mut h, w));
+    }
+    assert!(!is_mono(&mut h, "Another"));
+    let lines = trimmed(&mut h);
+    assert!(lines.len() > PARAGRAPH.len(), "{lines:#?}");
+    assert_eq!(lines.join(" "), before);
+    assert_eq!(selected_text(&mut h).len(), lines.len() - 1);
+    // Words from different lines are as far apart as all others.
+    let (were, wrapped, at) = (word(&mut h, "were").x, word(&mut h, "wrapped").x, word(&mut h, "at the edge").x);
+    let letter = (wrapped - were) / 5.0;
+    assert!((at - wrapped - 8.0 * letter).abs() < 0.1 * letter, "{were} {wrapped} {at}");
+    // One step to undo.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+    assert!(!is_mono(&mut h, "column") && !dirty(&mut h));
+}
+
+#[test]
+fn a_selected_word_gets_its_own_font() {
+    let mut h = open_paragraph("word_font", 0, &PARAGRAPH);
+    app(&mut h).granularity = Granularity::Word;
+    let family = mono(&mut h);
+    let p = word(&mut h, "few");
+    click(&mut h, p);
+    app(&mut h).set_font(family);
+    h.run_steps(3);
+    shot(&mut h, "93_word_font");
+    assert_eq!(["has", "few", "lines"].map(|w| is_mono(&mut h, w)), [false, true, false]);
+    assert_eq!(selected_text(&mut h), ["few"]);
+    assert_eq!(trimmed(&mut h).join(" "), PARAGRAPH.map(|p| p.3).join(" "));
+}
+
+#[test]
+fn marked_words_keep_their_font_while_typing() {
+    let mut h = open_paragraph("mark_font", 0, &PARAGRAPH);
+    let family = mono(&mut h);
+    let p = word(&mut h, "column");
+    double_click(&mut h, p);
+    app(&mut h).set_font(family);
+    h.run_steps(3);
+    let all = |h: &mut Ui| ["edge", "column", "program"].map(|w| is_mono(h, w));
+    assert_eq!(all(&mut h), [false, true, false]);
+    // Also with more text in front of it.
+    h.run_steps(20);
+    let p = word(&mut h, "few");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "surprisingly large number of");
+    assert_eq!(all(&mut h), [false, true, false]);
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(all(&mut h), [false, true, false]);
+    // What is typed into it later gets the same font.
+    h.run_steps(20);
+    let p = word(&mut h, "column");
+    double_click(&mut h, p);
+    type_slowly(&mut h, "Quiz");
+    assert_eq!(["edge", "Quiz", "program"].map(|w| is_mono(&mut h, w)), [false, true, false]);
+}
+
+#[test]
+fn the_list_of_fonts_takes_the_keys_while_typing() {
+    let mut h = open_paragraph("font_keys", 0, &PARAGRAPH);
+    let family = mono(&mut h);
+    let p = word(&mut h, "few");
+    click_twice(&mut h, p);
+    h.get_by_label("Change the font").click();
+    h.run_steps(5);
+    h.event(Event::Text("no such font".into()));
+    h.run_steps(3);
+    assert!(h.query_by_label("No font with this name").is_some());
+    // Neither of these ends typing on the page.
+    keys(&mut h, Key::Enter, 1);
+    keys(&mut h, Key::Escape, 1);
+    h.run_steps(3);
+    assert!(h.query_by_label("No font with this name").is_none(), "the list is closed");
+    assert!(h.query_by_label("Editing text").is_some(), "Escape was for the list");
+    h.get_by_label("Change the font").click();
+    h.run_steps(5);
+    h.event(Event::Text(family));
+    h.run_steps(3);
+    keys(&mut h, Key::Enter, 1);
+    h.run_steps(3);
+    assert!(h.query_by_label("Editing text").is_some(), "Enter was for the list");
+    assert!(is_mono(&mut h, "column"));
+    keys(&mut h, Key::Enter, 1);
+    assert_eq!(trimmed(&mut h).join(" "), PARAGRAPH.map(|p| p.3).join(" "));
+}

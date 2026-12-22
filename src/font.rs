@@ -456,6 +456,11 @@ impl Font {
         }
     }
 
+    /// Its letters stand for something else, such as bullets.
+    pub fn has_symbols(&self) -> bool {
+        ["Symbol", "Wingdings", "Webdings", "Dingbats"].iter().any(|n| self.name.contains(n))
+    }
+
     /// The standard font with the same metrics or, failing that, a similar look.
     pub fn standard_name(&self) -> &'static str {
         let s = self.style;

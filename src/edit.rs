@@ -5,7 +5,7 @@ use crate::document::{PageBox, Pdf, Resolve, num_of};
 use crate::flow::{
     BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, last_line, look_of, spread, usual_text, visible_units, word_of,
 };
-use crate::font::{Code, Font, Style};
+use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::picture::NewPicture;
@@ -22,6 +22,8 @@ use std::ops::Range;
 pub struct Notes {
     /// Stand-in font used for letters missing from the original font.
     pub substitute: Option<String>,
+    /// Font that was chosen, but cannot draw all words. Those keep theirs.
+    pub lacking: Option<String>,
     /// Characters that no available font can draw; they were left out.
     pub missing: Vec<char>,
     /// The text is now larger than the box or table around it.
@@ -261,7 +263,7 @@ pub fn replace_text(
     range: &Range<usize>,
     new: &str,
 ) -> Result<Retyped> {
-    let (runs, result) = plan(pdf, scene, line_index, range, new, None)?;
+    let (runs, result) = plan(pdf, scene, line_index, range, new, &|_| None, None)?;
     let frame = &scene.lines[line_index].frame;
     let mut out = PageEdit::default();
     for r in runs.into_iter().filter(|r| r.touched || r.moved.abs() > 1e-6) {
@@ -283,28 +285,54 @@ pub struct Format {
     /// Left and right side of the text box, if that was changed. Like the
     /// carets, from the start of the first line as it was.
     pub sides: Option<(f64, f64)>,
-    pub color: Option<Rgb>,
-    /// Characters of the text with a color of their own. Later ones win.
-    pub marked: Vec<(Range<usize>, Rgb)>,
+    pub color: Choice<Rgb>,
+    /// Families of fonts on this computer.
+    pub font: Choice<String>,
 }
 
 impl Default for Format {
     fn default() -> Self {
-        Format { transform: Affine::IDENTITY, spacing: 1.0, sides: None, color: None, marked: vec![] }
+        Format {
+            transform: Affine::IDENTITY,
+            spacing: 1.0,
+            sides: None,
+            color: Choice::default(),
+            font: Choice::default(),
+        }
     }
 }
 
-impl Format {
-    pub fn color_at(&self, i: usize) -> Option<Rgb> {
-        self.marked.iter().rev().find(|(r, _)| r.contains(&i)).map(|(_, c)| *c).or(self.color)
+/// Something chosen for a text or for parts of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice<T> {
+    all: Option<T>,
+    /// Characters of the text with a choice of their own. Later ones win.
+    marked: Vec<(Range<usize>, T)>,
+}
+
+impl<T> Default for Choice<T> {
+    fn default() -> Self {
+        Choice { all: None, marked: vec![] }
+    }
+}
+
+impl<T> Choice<T> {
+    pub fn at(&self, i: usize) -> Option<&T> {
+        self.marked.iter().rev().find(|(r, _)| r.contains(&i)).map(|(_, v)| v).or(self.all.as_ref())
     }
 
-    pub fn set_color(&mut self, part: Range<usize>, color: Rgb) {
-        self.marked.retain(|(r, _)| r.start < part.start || r.end > part.end);
-        self.marked.push((part, color));
+    /// Choose for a part of the text, or for everything.
+    pub fn set(&mut self, part: Option<Range<usize>>, value: T) {
+        match part {
+            Some(part) => {
+                self.marked.retain(|(r, _)| r.start < part.start || r.end > part.end);
+                self.marked.push((part, value));
+            }
+            None => *self = Choice { all: Some(value), marked: vec![] },
+        }
     }
 
-    /// Keep the colors at their letters when `gone` is replaced by a number of
+    /// Keep the choices at their letters when `gone` is replaced by a number of
     /// new characters. These look like the first one they replace, or else like
     /// the one before.
     pub fn follow(&mut self, gone: &Range<usize>, added: usize) {
@@ -338,14 +366,23 @@ pub fn retype(
 ) -> Result<Typed> {
     let before = flow.segments(scene);
     let mut notes = Notes::default();
+    // Between words that were on different lines, there is no space to measure.
+    let space = format.font.all.as_ref().and_then(|f| space_of(pdf, scene, flow, f));
+    let respaced = space.map(|width| flow.with_space(width));
+    let flow = respaced.as_ref().unwrap_or(flow);
     let resized = format.sides.map(|sides| flow.with_sides(sides));
-    let changed = if resized.is_some() { vec![true; segments.len()] } else { lines_to_fill(flow, segments, &before) };
+    let has_new_font = lines_with_new_font(flow, segments, &format.font);
+    let changed = if resized.is_some() {
+        vec![true; segments.len()]
+    } else {
+        lines_to_fill(flow, segments, &before, &has_new_font)
+    };
     let flow = resized.as_ref().unwrap_or(flow);
-    let (mut text, runs) = FlowText::read(pdf, scene, flow, segments, &before, &mut notes)?;
+    let (mut text, runs) = FlowText::read(pdf, scene, flow, segments, &before, &format.font, &mut notes)?;
     text.arrange(&changed, format.spacing);
     let plan = room.map(|r| text.make_room(r)).unwrap_or_default();
     notes.leaves_box = plan.leaves_box;
-    let has_changed = resized.is_some() || (0..text.edited).any(|i| segments[i] != before[i]);
+    let has_changed = resized.is_some() || (0..text.edited).any(|i| segments[i] != before[i] || has_new_font[i]);
     let out = text.page_edit(runs, &plan, format, has_changed);
 
     let mut result = Typed { notes, carets: text.carets(), ..Typed::default() };
@@ -361,15 +398,42 @@ pub fn retype(
     Ok(result)
 }
 
+/// Width of a space in a family of fonts, as a part of the font size.
+fn space_of(pdf: &mut Pdf, scene: &Scene, flow: &Flow, family: &str) -> Option<f64> {
+    let style = scene.fonts[look_of(scene, flow.lines[0]).font].style;
+    let face = pdf.fonts.find_in(family, style, " ")?;
+    pdf.fonts.use_char(face, ' ').map(|(_, width)| width / 1000.0)
+}
+
+/// Where the text of every line starts, in characters.
+fn starts_of(segments: &[Segment]) -> Vec<usize> {
+    let mut next = 0;
+    let start_of = |s: &Segment| {
+        let start = next;
+        next += s.chars();
+        start
+    };
+    segments.iter().map(start_of).collect()
+}
+
+fn lines_with_new_font(flow: &Flow, segments: &[Segment], font: &Choice<String>) -> Vec<bool> {
+    let has_new = |(nth, (s, start)): (usize, (&Segment, usize))| {
+        flow.is_edited(nth) && (start..start + s.text.chars().count()).any(|i| font.at(i).is_some())
+    };
+    segments.iter().zip(starts_of(segments)).enumerate().map(has_new).collect()
+}
+
 /// Which lines have to be broken again because of a change.
-fn lines_to_fill(flow: &Flow, segments: &[Segment], before: &[Segment]) -> Vec<bool> {
+fn lines_to_fill(flow: &Flow, segments: &[Segment], before: &[Segment], has_new_font: &[bool]) -> Vec<bool> {
     let first_word = |s: &Segment| s.text.split_whitespace().next().map(str::to_string);
     let count = segments.len();
     (0..count)
         .map(|i| {
             // A shorter word at the start of a line may now fit into the one above.
-            let below = i + 1 < count && flow.whole && first_word(&segments[i + 1]) != first_word(&before[i + 1]);
-            segments[i] != before[i] || below
+            let below = i + 1 < count
+                && flow.whole
+                && (has_new_font[i + 1] || first_word(&segments[i + 1]) != first_word(&before[i + 1]));
+            segments[i] != before[i] || has_new_font[i] || below
         })
         .collect()
 }
@@ -417,8 +481,10 @@ impl<'a> FlowText<'a> {
         flow: &'a Flow,
         segments: &'a [Segment],
         before: &[Segment],
+        font: &Choice<String>,
         notes: &mut Notes,
     ) -> Result<(Self, Vec<Vec<Planned>>)> {
+        let has_new_font = lines_with_new_font(flow, segments, font);
         let frame = scene.lines[flow.lines[0]].frame;
         let mut all = FlowText {
             scene,
@@ -437,7 +503,7 @@ impl<'a> FlowText<'a> {
         let mut planned = vec![];
         // Typed breaks since the last word.
         let mut pending = 0;
-        for (i, segment) in segments.iter().enumerate() {
+        for (i, (segment, start)) in segments.iter().zip(starts_of(segments)).enumerate() {
             let line = &scene.lines[flow.lines[i]];
             // Invisible spaces at the end stay in the file as long as the line
             // still ends there. Behind a typed space or line break they would show.
@@ -445,11 +511,13 @@ impl<'a> FlowText<'a> {
             let keeps_end = is_end && !segment.text.ends_with(char::is_whitespace);
             let edited = if keeps_end { visible_units(line) } else { 0..line.units.len() };
             let bullet = flow.bullet_of(i).and_then(|(line, word)| Bullet::new(scene, line, word));
-            let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, bullet.as_ref())?;
+            let font_at = |c: usize| font.at(start + c).filter(|_| has_new_font[i]).map(String::as_str);
+            let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, &font_at, bullet.as_ref())?;
             let x: Vec<f64> = line.carets.iter().map(|x| x + all.origin(i).0).collect();
             let begins = pending > 0 && !flow.starts_block(i);
             let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
-            let mut own = if i > 0 && *segment == before[i] { flow.words(scene, i) } else { typed };
+            let is_same = i > 0 && *segment == before[i] && !has_new_font[i];
+            let mut own = if is_same { flow.words(scene, i) } else { typed };
             let (breaks_before, follows_break) = (all.behind_breaks.len() + pending, pending > 0);
             let mut first_word = 0;
             if pending > 0 && !own.is_empty() {
@@ -470,6 +538,7 @@ impl<'a> FlowText<'a> {
             pending = if own.is_empty() { pending } else { 0 } + segment.breaks;
             all.hyphens.push(if x.len() > 1 { x[x.len() - 1] - x[x.len() - 2] } else { 0.0 });
             notes.substitute = line.notes.substitute.or(notes.substitute.take());
+            notes.lacking = line.notes.lacking.or(notes.lacking.take());
             notes.missing.extend(line.notes.missing);
             planned.push(runs);
             all.words.push(own);
@@ -564,7 +633,7 @@ impl<'a> FlowText<'a> {
             let line = &scene.lines[self.flow.lines[nth]];
             let is_edited = nth < self.edited;
             let index_at = |x: f64| self.lines[nth].carets.partition_point(|c| *c < x + 0.01).saturating_sub(1);
-            let color_at = |x: f64| format.color_at(first + index_at(x)).filter(|_| is_edited);
+            let color_at = |x: f64| format.color.at(first + index_at(x)).copied().filter(|_| is_edited);
             let text: Vec<char> = self.segments[nth].text.chars().collect();
             let is_letter = |x: f64| text.get(index_at(x)).is_some_and(|c| !c.is_whitespace());
             let written = self.written_part(nth);
@@ -766,12 +835,15 @@ struct Planned {
     touched: bool,
 }
 
-fn plan(
+/// `font_at` tells for every character of the new text which family of fonts was
+/// chosen for it, if any.
+fn plan<'a>(
     pdf: &mut Pdf,
     scene: &Scene,
     line_index: usize,
     range: &Range<usize>,
     new: &str,
+    font_at: &dyn Fn(usize) -> Option<&'a str>,
     bullet: Option<&Bullet>,
 ) -> Result<(Vec<Planned>, Retyped)> {
     struct Change {
@@ -788,18 +860,25 @@ fn plan(
     let mut changes = vec![];
     let mut delta = 0.0;
     let mut at = range.start;
-    for mut hunk in diff(line, range, new) {
-        let mut place = insertion_point(scene, line, &hunk.units);
-        let run = &scene.runs[line.runs[place.run]];
-        let font = &scene.fonts[run.font];
-        if hunk.needs_stand_in(pdf, font, bullet) {
+    let mut hunks = diff(line, range, new);
+    for hunk in &mut hunks {
+        let place = insertion_point(scene, line, &hunk.units);
+        let font = scene.runs[line.runs[place.run]].font;
+        if hunk.needs_stand_in(pdf, &scene.fonts[font], bullet) {
             // One word, one font: letters of two different fonts look broken.
             hunk.grow_to_word(line, range, |u| matches!(u, Place::InRun { run, .. }
-                if scene.runs[line.runs[run]].font == scene.runs[line.runs[place.run]].font));
-            place = insertion_point(scene, line, &hunk.units);
+                if scene.runs[line.runs[run]].font == font));
         }
+    }
+    for (first, hunk) in with_new_fonts(scene, line, range, hunks, font_at) {
+        let place = insertion_point(scene, line, &hunk.units);
         let run = &scene.runs[line.runs[place.run]];
-        let (pieces, advances) = shape(pdf, &scene.fonts[run.font], run, &hunk.text, bullet, &mut result.notes)?;
+        let (mut pieces, mut advances) = (vec![], vec![]);
+        for (family, text) in by_font(&hunk.text, |i| font_at(first + i)) {
+            let shaped = shape(pdf, &scene.fonts[run.font], run, &text, family, bullet, &mut result.notes)?;
+            pieces.extend(shaped.0);
+            advances.extend(shaped.1);
+        }
 
         for u in &line.units[at..hunk.units.start] {
             push_carets(&mut result.carets, u, delta);
@@ -992,6 +1071,72 @@ fn diff(line: &Line, range: &Range<usize>, new: &str) -> Vec<Hunk> {
     hunks
 }
 
+/// Add the text that stays the same but gets another font. Also returns the
+/// place of every hunk in the new text, in characters.
+fn with_new_fonts<'a>(
+    scene: &Scene,
+    line: &Line,
+    range: &Range<usize>,
+    hunks: Vec<Hunk>,
+    font_at: &dyn Fn(usize) -> Option<&'a str>,
+) -> Vec<(usize, Hunk)> {
+    let mut out: Vec<(usize, Hunk)> = vec![];
+    let (mut unit, mut at) = (range.start, 0);
+    let end = Hunk { units: range.end..range.end, text: String::new() };
+    for hunk in hunks.into_iter().chain([end]) {
+        // The run of the last hunk, if that can go on.
+        let mut open = None;
+        for u in unit..hunk.units.start {
+            let Unit { place, text, .. } = &line.units[u];
+            let run = match place {
+                Place::InRun { run, .. } if font_at(at).is_some() => Some(*run),
+                _ => None,
+            };
+            // Symbols would become letters.
+            let is_text = |run: &usize| text != UNKNOWN && !scene.fonts[scene.runs[line.runs[*run]].font].has_symbols();
+            let run = run.filter(is_text).filter(|run| !is_in_front_of_gap(line, u, *run));
+            match out.last_mut().filter(|_| run.is_some() && run == open) {
+                Some((_, h)) => {
+                    h.units.end = u + 1;
+                    h.text.push_str(text);
+                }
+                None if run.is_some() => out.push((at, Hunk { units: u..u + 1, text: text.clone() })),
+                None => {}
+            }
+            open = run;
+            at += text.chars().count();
+        }
+        unit = hunk.units.end;
+        let count = hunk.text.chars().count();
+        if !(hunk.units.is_empty() && count == 0) {
+            out.push((at, hunk));
+        }
+        at += count;
+    }
+    out
+}
+
+/// A space at the end of a run, with the next run somewhere else. Replacing it
+/// would close the gap, which can be that of a column.
+fn is_in_front_of_gap(line: &Line, unit: usize, run: usize) -> bool {
+    let own = &line.units[unit];
+    let is_gap = |next: &Unit| !matches!(next.place, Place::InRun { run: r, .. } if r == run) && (next.x0 - own.x1).abs() > 1e-3;
+    own.is_space() && line.units.get(unit + 1).is_some_and(is_gap)
+}
+
+/// Take a text apart where the chosen font changes.
+fn by_font<'a>(text: &str, font_at: impl Fn(usize) -> Option<&'a str>) -> Vec<(Option<&'a str>, String)> {
+    let mut out: Vec<(Option<&str>, String)> = vec![];
+    for (i, c) in text.chars().enumerate() {
+        let font = font_at(i);
+        match out.last_mut() {
+            Some((f, text)) if *f == font => text.push(c),
+            _ => out.push((font, c.into())),
+        }
+    }
+    out
+}
+
 // ---- text: planning ------------------------------------------------------
 
 #[derive(Clone)]
@@ -1169,13 +1314,14 @@ fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> Insertio
     InsertionPoint { run, item, x }
 }
 
-/// Turn new text into glyphs of the run's font, or of a stand-in. Also returns
-/// the width of every character in text space.
+/// Turn new text into glyphs of the chosen family of fonts, or else of the run's
+/// font or a stand-in. Also returns the width of every character in text space.
 fn shape(
     pdf: &mut Pdf,
     font: &Font,
     run: &Run,
     text: &str,
+    family: Option<&str>,
     bullet: Option<&Bullet>,
     notes: &mut Notes,
 ) -> Result<(Vec<Piece>, Vec<f64>)> {
@@ -1198,6 +1344,10 @@ fn shape(
                     continue;
                 }
                 slots.push(Some(out.len()));
+                let face = family.and_then(|f| pdf.fonts.find_in(f, font.style, " "));
+                if let Some((face, (gid, width))) = face.and_then(|f| Some((f, pdf.fonts.use_char(f, ' ')?))) {
+                    foreign.push((out.len(), face, gid, width));
+                }
                 out.push(Piece::Original(match font.encode(' ') {
                     Some(c) => Item::Glyph(c),
                     None => Item::Adjust(GAP / run.h_scale.max(0.1)),
@@ -1209,7 +1359,20 @@ fn shape(
         let before = text[..text.len() - rest.len() - word.len()].chars().next_back();
         // The space behind it can be the one at the end of the old line.
         let is_first = before.is_none_or(|c| c == BREAK) && (rest.is_empty() || rest.starts_with(char::is_whitespace));
-        if let Some(pieces) = bullet.filter(|b| is_first && Flow::is_like(b.word, word)).and_then(|b| b.pieces(word, run)) {
+        let bullet = bullet.filter(|b| is_first && Flow::is_like(b.word, word));
+        let chosen = family.filter(|_| bullet.is_none_or(|b| !b.font.has_symbols()));
+        let face = chosen.and_then(|f| pdf.fonts.find_in(f, font.style, word));
+        if let Some(face) = face {
+            for c in word.chars() {
+                let (gid, width) = pdf.fonts.use_char(face, c).context("The font lost a letter")?;
+                slots.push(Some(out.len()));
+                foreign.push((out.len(), face, gid, width));
+                out.push(Piece::Original(Item::Adjust(0.0)));
+            }
+            continue;
+        }
+        notes.lacking = chosen.map(str::to_string).or(notes.lacking.take());
+        if let Some(pieces) = bullet.and_then(|b| b.pieces(word, run)) {
             slots.extend((0..pieces.len()).map(|i| Some(out.len() + i)));
             out.extend(pieces);
             continue;
