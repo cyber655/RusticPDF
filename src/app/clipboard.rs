@@ -123,6 +123,7 @@ impl App {
     /// field then takes what is pasted, still in this frame.
     fn start_pasting(&mut self) {
         self.placing_text = false;
+        self.cancel_drawing();
         if let Some((pos, page)) = self.paste_place() {
             if !self.type_at(pos, page) {
                 self.type_new_text_at(pos, page);

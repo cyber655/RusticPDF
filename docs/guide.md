@@ -14,7 +14,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text / Paste text or a picture |
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |
 | <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
-| <kbd>Esc</kbd> | Discard what was typed or written by hand |
+| <kbd>Esc</kbd> | Discard what was typed, written by hand or is being drawn |
 | <kbd>Delete</kbd> | Delete the selected text, picture, shape or pages |
 | Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
@@ -57,6 +57,9 @@ Pasting puts text where the pointer is: into the text there, or as new text. A p
 Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
 
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
+
+**Lines, arrows and boxes.** Choose one in “Add” and drag on the page. <kbd>⇧</kbd> keeps lines straight and makes boxes
+square. The panel on the right then changes the color and thickness.
 
 **Handwriting.** “Add → Handwriting” lets you write on the page with the mouse or a pen, for example to sign it. A small bar
 above the page has colors and widths. The color wheel opens a picker for any other color, also by its numbers, and any width

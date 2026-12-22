@@ -1,7 +1,7 @@
 //! Marks on text, and new lines, arrows and boxes. All of them are shapes on
 //! top of the page, which can be selected and changed like any other.
 
-use super::{Category, NewResource, append, free_name, put, put_name};
+use super::{Category, NewResource, append, free_name, from_view, put, put_name};
 use crate::document::Pdf;
 use crate::geom::{Point, Quad};
 use crate::scene::{Bounds, Rgb, Scene};
@@ -60,10 +60,65 @@ pub fn marks_on(scene: &Scene, quads: &[Quad]) -> Vec<usize> {
 }
 
 fn put_polygon(out: &mut Vec<u8>, points: &[Point]) {
+    put_path(out, points);
+    put(out, &[], "h");
+}
+
+fn put_path(out: &mut Vec<u8>, points: &[Point]) {
     // More digits would only make the file larger.
     let round = |v: f64| (v * 1000.0).round() / 1000.0;
     for (i, (x, y)) in points.iter().enumerate() {
         put(out, &[round(*x), round(*y)], if i == 0 { "m" } else { "l" });
     }
-    put(out, &[], "h");
+}
+
+/// A new shape. The points are where the mouse was, as displayed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NewShape {
+    Line(Point, Point),
+    /// Points at the second one.
+    Arrow(Point, Point),
+    /// Two opposite corners.
+    Frame(Point, Point),
+}
+
+impl NewShape {
+    /// The lines it consists of, as displayed.
+    pub fn lines(&self, thickness: f64) -> Vec<Vec<Point>> {
+        match *self {
+            NewShape::Line(a, b) => vec![vec![a, b]],
+            NewShape::Arrow(a, b) => {
+                let length = (b.0 - a.0).hypot(b.1 - a.1).max(1e-6);
+                let size = (6.0 + 3.0 * thickness).min(length);
+                let (dx, dy) = ((b.0 - a.0) / length * size, (b.1 - a.1) / length * size);
+                // Half as wide as long to each side.
+                let side = |k: f64| (b.0 - dx - k * dy, b.1 - dy + k * dx);
+                vec![vec![a, b], vec![side(0.5), b, side(-0.5)]]
+            }
+            NewShape::Frame(a, b) => vec![vec![a, (b.0, a.1), b, (a.0, b.1), a]],
+        }
+    }
+}
+
+/// Put a line, an arrow or a box on the page, as one shape.
+pub fn add_shape(pdf: &mut Pdf, scene: &Scene, shape: &NewShape, color: Rgb, thickness: f64) -> Result<()> {
+    let to_page = from_view(scene)?;
+    let mut out = vec![];
+    put(&mut out, &color.map(f64::from), "RG");
+    put(&mut out, &[thickness], "w");
+    if matches!(shape, NewShape::Arrow(..)) {
+        // Round ends and corners.
+        put(&mut out, &[1.0], "J");
+        put(&mut out, &[1.0], "j");
+    }
+    for line in shape.lines(thickness) {
+        let points: Vec<Point> = line.iter().map(|p| to_page.apply(*p)).collect();
+        if matches!(shape, NewShape::Frame(..)) {
+            put_polygon(&mut out, &points[..4]);
+        } else {
+            put_path(&mut out, &points);
+        }
+    }
+    put(&mut out, &[], "S");
+    append(pdf, scene, out, vec![])
 }

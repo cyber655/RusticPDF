@@ -273,6 +273,9 @@ pub enum Sketch {
     Up,
     Down,
     Close,
+    Line,
+    Arrow,
+    Frame,
 }
 
 impl Sketch {
@@ -286,6 +289,9 @@ impl Sketch {
             Sketch::Search => vec![circle(-0.18, -0.18, 0.55), vec![(0.22, 0.22), (0.75, 0.75)]],
             Sketch::Up => vec![vec![(-0.6, 0.3), (0.0, -0.3), (0.6, 0.3)]],
             Sketch::Down => vec![vec![(-0.6, -0.3), (0.0, 0.3), (0.6, -0.3)]],
+            Sketch::Line => vec![vec![(-0.65, 0.65), (0.65, -0.65)]],
+            Sketch::Arrow => vec![vec![(-0.65, 0.65), (0.65, -0.65)], vec![(-0.1, -0.65), (0.65, -0.65), (0.65, 0.1)]],
+            Sketch::Frame => vec![vec![(-0.7, -0.55), (0.7, -0.55), (0.7, 0.55), (-0.7, 0.55), (-0.7, -0.55)]],
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
         }
     }

@@ -54,7 +54,8 @@ enum End {
     Discard,
 }
 
-fn on_page(page: Rect, zoom: f32, pos: Pos2) -> Point {
+/// A screen position in points from the top left corner of a page.
+pub(super) fn on_page(page: Rect, zoom: f32, pos: Pos2) -> Point {
     let v = (page.clamp(pos) - page.min) / zoom;
     (v.x as f64, v.y as f64)
 }

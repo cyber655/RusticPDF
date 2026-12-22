@@ -1,7 +1,8 @@
-//! The "Add" menu: new text, pictures and handwriting.
+//! The "Add" menu: new text, pictures, handwriting and shapes.
 
 use super::canvas::PlacedPage;
-use super::theme::{self, icons};
+use super::draw::Tool;
+use super::theme::{self, Sketch, icons};
 use super::{ACCENT, App, Selected};
 use crate::edit::{self, NewText};
 use crate::picture::{ENDINGS, NewPicture};
@@ -20,7 +21,7 @@ const MIDDLE: f64 = 0.35;
 
 impl App {
     pub(super) fn add_button(&mut self, ui: &mut Ui) {
-        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text, a picture or handwriting to the page");
+        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text, a picture, handwriting or a shape to the page");
         theme::menu(&button).show(|ui| {
             if ui.button((theme::icon(icons::TEXT), "Text")).clicked() {
                 self.finish_edits();
@@ -36,6 +37,15 @@ impl App {
             }
             if ui.button((theme::scribble(), "Handwriting")).clicked() {
                 self.start_handwriting();
+            }
+            for (tool, symbol, name) in [
+                (Tool::Line, Sketch::Line, "Line"),
+                (Tool::Arrow, Sketch::Arrow, "Arrow"),
+                (Tool::Frame, Sketch::Frame, "Box"),
+            ] {
+                if ui.button((theme::sketch(symbol), name)).clicked() {
+                    self.start_drawing(tool);
+                }
             }
         });
     }

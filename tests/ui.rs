@@ -5184,3 +5184,54 @@ fn text_is_highlighted_and_struck_through() {
     app(&mut h).undo();
     assert_eq!(scene(&mut h, 0).drawings.len(), 2);
 }
+
+// ---- drawing shapes ------------------------------------------------------
+
+#[test]
+fn lines_arrows_and_boxes_are_drawn() {
+    for rotate in [0, 90] {
+        let mut h = open_texts("draw", rotate, &[(72.0, 700.0, 14.0, "Some text")]);
+        let (from, to) = (on_page(&mut h, 0, 200.0, 250.0), on_page(&mut h, 0, 320.0, 290.0));
+        for (i, name) in ["Line", "Arrow", "Box"].into_iter().enumerate() {
+            click_button(&mut h, "Add");
+            click_button(&mut h, name);
+            let down = vec2(0.0, 80.0) * i as f32;
+            drag(&mut h, from + down, &[from + down + vec2(20.0, 10.0), to + down]);
+            settle(&mut h);
+            let s = scene(&mut h, 0);
+            assert_eq!(s.drawings.len(), i + 1, "{name}: all of it is one shape");
+            let selected = app(&mut h).selected.clone().expect("the new shape is selected");
+            assert_eq!(selected.sel, Selection::Drawing(vec![i]));
+            // Where the mouse was. The head of an arrow goes a little further.
+            let middle = app(&mut h).screen_pos(s.page, s.center(&selected.sel)).unwrap();
+            assert!((middle - (from + (to - from) / 2.0 + down)).length() < 6.0, "{name} {rotate}: {middle:?}");
+        }
+        shot(&mut h, &format!("draw_{rotate}"));
+        // The next drag does not draw any more.
+        keys(&mut h, Key::Escape, 1);
+        drag(&mut h, from - vec2(0.0, 60.0), &[to - vec2(0.0, 60.0)]);
+        assert_eq!(scene(&mut h, 0).drawings.len(), 3);
+        app(&mut h).undo();
+        assert_eq!(scene(&mut h, 0).drawings.len(), 2);
+    }
+}
+
+#[test]
+fn drawing_is_cancelled_with_esc() {
+    let mut h = open_texts("draw_esc", 0, &[(72.0, 700.0, 14.0, "Some text")]);
+    let from = on_page(&mut h, 0, 200.0, 300.0);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Line");
+    // A click without dragging draws nothing.
+    click(&mut h, from);
+    keys(&mut h, Key::Escape, 1);
+    drag(&mut h, from, &[from + vec2(50.0, 50.0)]);
+    assert!(scene(&mut h, 0).drawings.is_empty() && !dirty(&mut h));
+    // Shift keeps the line level.
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Line");
+    drag_with(&mut h, from, &[from + vec2(90.0, 9.0)], Modifiers::SHIFT);
+    let s = scene(&mut h, 0);
+    let area = s.drawings[0].area;
+    assert!(area.y1 - area.y0 < 2.0, "{area:?}");
+}

@@ -37,7 +37,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Mark text**: highlight it in four colors, or strike it through.
 - **Pictures**: add, move and resize them. Copy one in Word or another program and paste it right onto the page.
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
-- **Lines and boxes**: move, resize, recolor or delete them.
+- **Lines, arrows and boxes**: draw new ones, or move, resize, recolor or delete them.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
 - **Passwords**: open protected PDFs, and add, change or remove a password.
 - **Search**: find text in the whole file.

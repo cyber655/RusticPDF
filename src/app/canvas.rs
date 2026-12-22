@@ -1186,6 +1186,10 @@ impl App {
             self.write(ui, bg, visible);
             return;
         }
+        if self.drawing.is_some() {
+            self.draw(ui, bg, visible);
+            return;
+        }
 
         let handles = self.handles(visible);
         if bg.drag_started_by(PointerButton::Primary)

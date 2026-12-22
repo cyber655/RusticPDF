@@ -15,7 +15,7 @@ use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
-pub use draw::{Mark, mark_text, marks_on};
+pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;

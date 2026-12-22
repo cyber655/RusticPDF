@@ -7,6 +7,7 @@ mod align;
 mod canvas;
 mod clipboard;
 pub mod commands;
+mod draw;
 mod fonts;
 mod handwriting;
 mod history;
@@ -100,6 +101,8 @@ pub struct App {
     /// What is being written by hand. The mouse draws on the page until it is finished.
     handwriting: Option<handwriting::Handwriting>,
     pen: handwriting::Pen,
+    /// The next drag on a page draws something.
+    drawing: Option<draw::Drawing>,
     /// While the field to find text is open.
     search: Option<search::Search>,
     pub granularity: Granularity,
@@ -182,6 +185,7 @@ impl App {
             placing_text: false,
             handwriting: None,
             pen: handwriting::Pen::default(),
+            drawing: None,
             search: None,
             granularity: settings.granularity,
             canvas: CanvasState::default(),
@@ -265,7 +269,7 @@ impl App {
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
                 (self.handwriting, self.password_window) = (None, None);
-                self.search = None;
+                (self.search, self.drawing) = (None, None);
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
@@ -281,6 +285,7 @@ impl App {
         self.finish_adjust();
         self.finish_text_editor(Ending::Keep);
         self.finish_handwriting();
+        self.cancel_drawing();
     }
 
     /// Whether a window is open that has to be answered or closed first.
@@ -567,7 +572,7 @@ impl App {
         let mods = self.ctx.input(|i| i.modifiers);
         if key(Key::Escape) {
             // The search closes last.
-            if self.selected.is_none() && !self.placing_text && self.handwriting.is_none() {
+            if self.selected.is_none() && !self.placing_text && self.handwriting.is_none() && self.drawing.is_none() {
                 self.close_search();
             }
             if std::mem::take(&mut self.placing_text) {
@@ -576,6 +581,7 @@ impl App {
             if !self.is_choosing_pen() {
                 self.discard_handwriting();
             }
+            self.cancel_drawing();
             self.selected = None;
         }
         if key(Key::Delete) || key(Key::Backspace) {
