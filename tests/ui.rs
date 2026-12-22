@@ -5234,7 +5234,9 @@ fn marked_letters_stay_marked_after_striking_them_through() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert!(scene(&mut h, 0).drawings.is_empty());
-    // The word is still marked: typing replaces it.
+    // The word is still marked: typing replaces it. Without a pause, the click on
+    // the button would make this a triple click.
+    h.run_steps(20);
     double_click(&mut h, at);
     click_button(&mut h, "Strike through");
     h.event(Event::Text("lines".into()));
