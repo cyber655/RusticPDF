@@ -246,6 +246,11 @@ pub struct Scene {
     pub fonts: Vec<Font>,
     pub runs: Vec<Run>,
     pub lines: Vec<Line>,
+    /// Invisible text on top of a scanned page, which says what is in the picture.
+    /// It can only be found, not edited.
+    pub scanned: Vec<Run>,
+    /// The lines of it.
+    pub scanned_lines: Vec<Line>,
     pub pictures: Vec<Picture>,
     pub drawings: Vec<Drawing>,
     /// The paragraphs of the lines somebody has asked for, see [`Scene::paragraph`].
@@ -372,6 +377,8 @@ impl Scene {
                 fonts: vec![],
                 runs: vec![],
                 lines: vec![],
+                scanned: vec![],
+                scanned_lines: vec![],
                 pictures: vec![],
                 drawings: vec![],
                 paragraphs: RefCell::default(),
@@ -401,7 +408,8 @@ impl Scene {
         };
         b.stream(data, resources, None, None, gfx, 0);
         let mut scene = b.scene;
-        scene.group_lines();
+        scene.lines = scene.lines_of(&scene.runs);
+        scene.scanned_lines = scene.lines_of(&scene.scanned);
         scene
     }
 
@@ -587,7 +595,8 @@ impl Scene {
 
     // ---- grouping --------------------------------------------------------
 
-    fn group_lines(&mut self) {
+    /// Puts text together that is on the same line.
+    fn lines_of(&self, runs: &[Run]) -> Vec<Line> {
         struct Open {
             stream: usize,
             members: Vec<(usize, f64, f64)>,
@@ -596,7 +605,7 @@ impl Scene {
             size: f64,
         }
         let mut open: Vec<Open> = vec![];
-        for (i, run) in self.runs.iter().enumerate() {
+        for (i, run) in runs.iter().enumerate() {
             let m = run.matrix_at(0.0);
             let len = m.a.hypot(m.b);
             if len.is_nan() || len <= 1e-9 || m.det().abs() < 1e-12 {
@@ -637,20 +646,19 @@ impl Scene {
                 }),
             }
         }
-        self.lines = open
-            .into_iter()
+        open.into_iter()
             .filter_map(|mut o| {
                 o.members.sort_by(|a, b| a.1.total_cmp(&b.1));
-                self.finish_line(o.members, o.frame, o.size)
+                self.finish_line(runs, o.members, o.frame, o.size)
             })
-            .collect();
+            .collect()
     }
 
-    fn finish_line(&self, members: Vec<(usize, f64, f64)>, frame: Affine, size: f64) -> Option<Line> {
+    fn finish_line(&self, runs: &[Run], members: Vec<(usize, f64, f64)>, frame: Affine, size: f64) -> Option<Line> {
         let mut units: Vec<Unit> = vec![];
         let ends_with_space = |u: &[Unit]| u.last().is_none_or(|u: &Unit| u.text.ends_with(' '));
         for (ri, &(run_index, start, _)) in members.iter().enumerate() {
-            let run = &self.runs[run_index];
+            let run = &runs[run_index];
             let m = run.matrix_at(0.0);
             let scale = m.a.hypot(m.b);
             let mut x = start;
@@ -691,7 +699,7 @@ impl Scene {
         if units.iter().all(Unit::is_space) {
             return None;
         }
-        let first = &self.fonts[self.runs[members[0].0].font];
+        let first = &self.fonts[runs[members[0].0].font];
         Some(Line {
             runs: members.iter().map(|m| m.0).collect(),
             run_x: members.iter().map(|m| m.1).collect(),
@@ -963,8 +971,10 @@ impl Builder<'_> {
         let f = &self.scene.fonts[font];
         let (low, high) = (f.descent * t.size + t.rise, f.ascent * t.size + t.rise);
         let visible = g.clip.shows(&quad_of(&run.matrix_at(0.0), 0.0, low, run.width, high));
-        if has_glyphs && visible && (0..=2).contains(&t.mode) {
-            self.scene.runs.push(run);
+        match t.mode {
+            0..=2 if has_glyphs && visible => self.scene.runs.push(run),
+            3 if has_glyphs && visible => self.scene.scanned.push(run),
+            _ => {}
         }
         Some(end)
     }

@@ -39,6 +39,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Lines and boxes**: move, resize, recolor or delete them.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
 - **Passwords**: open protected PDFs, and add, change or remove a password.
+- **Search**: find text in the whole file.
 - **Pages**: reorder, add or delete them, or drop in other PDFs.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.

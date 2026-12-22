@@ -9,6 +9,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>O</kbd> | Open |
 | <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save / Save as |
 | <kbd>⌘</kbd> <kbd>P</kbd> | Print |
+| <kbd>⌘</kbd> <kbd>F</kbd> | Find text; <kbd>Enter</kbd> goes to the next place, <kbd>⇧</kbd> <kbd>Enter</kbd> to the one before |
 | <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo; the last line while writing by hand |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text / Paste text or a picture |
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |
@@ -75,6 +76,10 @@ PDF or an empty page after the current one, and delete the selected pages. A rig
 
 **Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
 same way.
+
+**Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
+Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
+recognized by another program. <kbd>Esc</kbd> closes the search.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
 

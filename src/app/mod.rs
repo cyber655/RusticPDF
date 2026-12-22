@@ -14,6 +14,7 @@ pub mod install;
 mod panel;
 mod password;
 mod platform;
+mod search;
 mod settings;
 mod sidebar;
 mod text_box;
@@ -98,6 +99,8 @@ pub struct App {
     /// What is being written by hand. The mouse draws on the page until it is finished.
     handwriting: Option<handwriting::Handwriting>,
     pen: handwriting::Pen,
+    /// While the field to find text is open.
+    search: Option<search::Search>,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -155,6 +158,7 @@ const SAVE_AS: KeyboardShortcut = cmd_shift(Key::S);
 const PRINT: KeyboardShortcut = cmd(Key::P);
 /// ⌘P on a Mac, but many people are used to Ctrl from other systems.
 const PRINT_CTRL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::P);
+const FIND: KeyboardShortcut = cmd(Key::F);
 const UNDO: KeyboardShortcut = cmd(Key::Z);
 const REDO: KeyboardShortcut = cmd_shift(Key::Z);
 
@@ -175,6 +179,7 @@ impl App {
             placing_text: false,
             handwriting: None,
             pen: handwriting::Pen::default(),
+            search: None,
             granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),
@@ -257,6 +262,7 @@ impl App {
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
                 (self.handwriting, self.password_window) = (None, None);
+                self.search = None;
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
@@ -277,6 +283,11 @@ impl App {
     /// Whether a window is open that has to be answered or closed first.
     fn has_window(&self) -> bool {
         self.confirm.is_some() || self.about.is_some() || self.password_window.is_some()
+    }
+
+    /// Whether there is a bar at the top of the pages for what is being added.
+    fn has_bar(&self) -> bool {
+        self.handwriting.is_some()
     }
 
     fn start(&mut self, next: Next) {
@@ -486,10 +497,11 @@ impl App {
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Longer shortcuts first: ⌘S would also match ⇧⌘S.
         // While typing, undo belongs to the text field.
-        let typing = self.editor.is_some();
+        let typing = self.editor.is_some() || self.is_typing_search();
         let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
         let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
+        let find = hit(&FIND);
         let zoom_in = hit(&cmd(Key::Plus)) || hit(&cmd(Key::Equals));
         let zoom_out = hit(&cmd(Key::Minus));
         let zoom_reset = hit(&cmd(Key::Num0));
@@ -511,6 +523,9 @@ impl App {
         if print {
             self.print();
         }
+        if find {
+            self.start_search();
+        }
         if zoom_in {
             self.canvas.zoom_by(1.25);
         }
@@ -524,6 +539,12 @@ impl App {
         // Esc has already taken the focus from a number field at this point, but
         // it only cancels the number.
         let in_number = self.typing.is_some() || self.toolbar_typed.is_some();
+        if self.is_typing_search() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.close_search();
+            }
+            return;
+        }
         // A picture cannot go into the text that is being typed, so it ends that.
         if self.editor.is_some() && !in_number && self.paste_picture() {
             return;
@@ -535,6 +556,10 @@ impl App {
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let mods = self.ctx.input(|i| i.modifiers);
         if key(Key::Escape) {
+            // The search closes last.
+            if self.selected.is_none() && !self.placing_text && self.handwriting.is_none() {
+                self.close_search();
+            }
             if std::mem::take(&mut self.placing_text) {
                 self.message = None;
             }
@@ -626,7 +651,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         let tip = |s: &KeyboardShortcut| self.ctx.format_shortcut(s);
         let (open_tip, save_tip) = (tip(&OPEN), tip(&SAVE));
-        let print_tip = tip(&PRINT);
+        let (print_tip, find_tip) = (tip(&PRINT), tip(&FIND));
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
         let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
@@ -635,7 +660,7 @@ impl App {
         // In a small window only the icons remain.
         let pages = self.open.as_ref().map_or(0, |o| o.pdf.pages().len());
         let width = ui.available_width() - toolbar_number::extra_width(pages);
-        let (show_label, show_names, show_page) = (width > 1054.0, width > 960.0, width > 818.0);
+        let (show_label, show_names, show_page) = (width > 1095.0, width > 1001.0, width > 859.0);
         let button = |ui: &mut Ui, enabled: bool, icon: char, name: &str, tip: &str| {
             if show_names {
                 return ui.add_enabled(enabled, theme::quiet((theme::icon(icon), name))).on_hover_text(tip);
@@ -703,6 +728,13 @@ impl App {
                         divider(ui);
                         ui.add_space(6.0);
                         self.page_number(ui, typed.as_ref());
+                    }
+                    if has_file {
+                        divider(ui);
+                        let find = theme::sketch_button(ui, true, theme::Sketch::Search, "Find");
+                        if find.on_hover_text(format!("Find text  {find_tip}")).clicked() {
+                            self.start_search();
+                        }
                     }
                 });
             });
@@ -806,7 +838,7 @@ impl App {
 
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
-        self.textures.is_idle() && self.updates.is_idle()
+        self.textures.is_idle() && self.updates.is_idle() && !self.is_reading()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -829,6 +861,7 @@ impl App {
         let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin::symmetric(8, 8));
         egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
+        self.update_search();
         if self.open.is_some() {
             self.show_sidebar(ui);
             self.show_panel(ui);
@@ -846,6 +879,7 @@ impl App {
         self.dropped_files();
         self.settle_adjust(&ctx);
         self.handwriting_bar();
+        self.search_bar();
         self.confirm_dialog();
         self.about_window();
         self.show_password_window();

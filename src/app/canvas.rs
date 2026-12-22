@@ -1131,6 +1131,9 @@ impl App {
             }
             self.textures.retain(&near, &self.canvas.near_thumbs);
             self.canvas.current = layout.at(viewport.top() + viewport.height() * CURRENT_LINE);
+            let places = std::mem::take(&mut self.canvas.places);
+            self.show_found(ui, &visible, &places);
+            self.canvas.places = places;
             self.interact(ui, &background, &visible);
             self.canvas.visible = visible;
         });

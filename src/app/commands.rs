@@ -3,7 +3,7 @@
 
 use super::updates::Reason;
 use super::clipboard::{COPY, PASTE};
-use super::{App, Next, OPEN, PRINT, REDO, SAVE, SAVE_AS, UNDO, cmd, theme, website};
+use super::{App, FIND, Next, OPEN, PRINT, REDO, SAVE, SAVE_AS, UNDO, cmd, theme, website};
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
 use std::cell::Cell;
@@ -28,6 +28,7 @@ pub enum Command {
     Copy,
     Paste,
     Delete,
+    Find,
     ZoomIn,
     ZoomOut,
     FitWidth,
@@ -63,6 +64,8 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Copy", Some(COPY), Command::Copy),
         Entry("Paste", Some(PASTE), Command::Paste),
         Entry("Delete", None, Command::Delete),
+        Line,
+        Entry("Find…", Some(FIND), Command::Find),
     ];
     let view = vec![
         Entry("Zoom In", Some(cmd(Key::Plus)), Command::ZoomIn),
@@ -216,6 +219,7 @@ impl App {
             Command::Delete => self.press(Key::Delete, Modifiers::NONE),
             Command::Cut => self.ctx.input_mut(|i| i.events.push(Event::Cut)),
             Command::Copy => self.ctx.input_mut(|i| i.events.push(Event::Copy)),
+            Command::Find => self.start_search(),
             // The text comes back as an event.
             Command::Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Command::ZoomIn => self.canvas.zoom_by(1.25),

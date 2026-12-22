@@ -266,6 +266,50 @@ pub fn scribble<'a>() -> Atom<'a> {
     })
 }
 
+/// Icons that the font does not have, as lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sketch {
+    Search,
+    Up,
+    Down,
+    Close,
+}
+
+impl Sketch {
+    /// Lines in a square from -1 to 1, y down.
+    fn lines(self) -> Vec<Vec<(f32, f32)>> {
+        let circle = |x: f32, y: f32, radius: f32| {
+            let point = |i: usize| (i as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+            (0..=24).map(point).map(|(sin, cos)| (x + radius * cos, y + radius * sin)).collect()
+        };
+        match self {
+            Sketch::Search => vec![circle(-0.18, -0.18, 0.55), vec![(0.22, 0.22), (0.75, 0.75)]],
+            Sketch::Up => vec![vec![(-0.6, 0.3), (0.0, -0.3), (0.6, 0.3)]],
+            Sketch::Down => vec![vec![(-0.6, -0.3), (0.0, 0.3), (0.6, -0.3)]],
+            Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
+        }
+    }
+}
+
+pub fn sketch<'a>(sketch: Sketch) -> Atom<'a> {
+    Atom::paint(Vec2::splat(ICON), move |ui, args| {
+        let place = |(x, y): (f32, f32)| args.rect.center() + vec2(x, y) * (ICON / 2.0);
+        for line in sketch.lines() {
+            let points = line.into_iter().map(place).collect();
+            ui.painter().line(points, Stroke::new(1.4, args.fallback_text_color));
+        }
+    })
+}
+
+/// A quiet button with only a sketch. Screen readers get the name.
+pub fn sketch_button(ui: &mut Ui, enabled: bool, symbol: Sketch, name: &str) -> Response {
+    let r = ui.add_enabled_ui(enabled, |ui| {
+        ui.spacing_mut().button_padding.x = (HEIGHT - ICON) / 2.0;
+        ui.add(quiet(sketch(symbol)))
+    });
+    named(r.inner, name)
+}
+
 /// A check mark in a filled circle: something is as it should be.
 pub fn check_mark(ui: &mut Ui, circle: Color32, mark: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());

@@ -5050,3 +5050,65 @@ fn a_protected_file_asks_for_its_password() {
     assert!(app(&mut h).open.as_ref().is_some_and(|o| o.pdf.has_password()));
     std::fs::remove_file(path).unwrap();
 }
+
+// ---- searching -----------------------------------------------------------
+
+fn search_for(h: &mut Ui, text: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    h.event(Event::Text(text.into()));
+    settle(h);
+}
+
+#[test]
+fn text_is_found_on_all_pages() {
+    let page = |i: usize| text(72.0, 700.0, &format!("Chapter {i}")) + &text(72.0, 100.0, "The needle is here");
+    let contents: Vec<String> = (1..=4).map(|i| if i == 2 { text(72.0, 700.0, "Nothing") } else { page(i) }).collect();
+    let mut h = open_pages("search", 0, &contents, None);
+    search_for(&mut h, "NEEDLE");
+    shot(&mut h, "search");
+    assert!(h.query_by_label("1 of 3").is_some());
+    // The place is in view, although it is at the end of a page.
+    let is_visible = |h: &mut Ui, page: usize| {
+        let at = on_page(h, page, 100.0, 742.0);
+        app(h).page_area().contains(at)
+    };
+    assert!(is_visible(&mut h, 0));
+    keys(&mut h, Key::Enter, 1);
+    settle(&mut h);
+    assert!(h.query_by_label("2 of 3").is_some() && is_visible(&mut h, 2));
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 3").is_some() && is_visible(&mut h, 0));
+    // After the first one comes the last one.
+    h.get_by_label("Previous").click();
+    settle(&mut h);
+    assert!(h.query_by_label("3 of 3").is_some() && is_visible(&mut h, 3));
+    // Opened again, the field is ready for another word.
+    search_for(&mut h, "Haystack");
+    assert!(h.query_by_label("Not found").is_some());
+    assert!(!dirty(&mut h));
+    keys(&mut h, Key::Escape, 1);
+    assert!(h.query_by_label("Not found").is_none());
+}
+
+#[test]
+fn the_search_follows_changes_of_the_text() {
+    let mut h = open_texts("search_changes", 0, &[(72.0, 700.0, 14.0, "One two"), (72.0, 600.0, 14.0, "Two three")]);
+    search_for(&mut h, "two");
+    assert!(h.query_by_label("1 of 2").is_some());
+    let at = word(&mut h, "Two three");
+    click(&mut h, at);
+    keys(&mut h, Key::Delete, 1);
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 1").is_some());
+    app(&mut h).undo();
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 2").is_some());
+    // Esc first ends what is selected.
+    click(&mut h, at);
+    keys(&mut h, Key::Escape, 1);
+    assert!(h.query_by_label("1 of 2").is_some());
+    keys(&mut h, Key::Escape, 1);
+    assert!(h.query_by_label("1 of 2").is_none());
+}
