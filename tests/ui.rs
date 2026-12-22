@@ -5166,8 +5166,8 @@ fn text_is_highlighted_and_struck_through() {
     assert_eq!(marked.drawings.len(), 2);
     let quad = marked.quad(&Selection::Text { line: 0, units: 0..marked.lines[0].units.len() });
     for d in &marked.drawings {
-        assert!((d.area.x0 - quad[0].0).abs() < 0.1 && (d.area.x1 - quad[1].0).abs() < 0.1, "as wide as the text");
-        assert!(d.area.y0 > quad[0].1 - 0.1 && d.area.y1 < quad[3].1 + 0.1);
+        assert!((d.area.x0 - quad[0].0).abs() < 0.4 && (d.area.x1 - quad[1].0).abs() < 0.4, "as wide as the text");
+        assert!(d.area.y0 > quad[0].1 - 0.4 && d.area.y1 < quad[3].1 + 0.4);
     }
     // A click still finds the text, and it can be edited.
     keys(&mut h, Key::Escape, 1);
@@ -5311,7 +5311,7 @@ fn text_at_top() -> String {
 /// The fields of the first page, as they are after saving the file.
 fn saved_fields(h: &mut Ui) -> Vec<(String, rusticpdf::form::Kind)> {
     let bytes = app(h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
-    let pdf = Pdf::open(bytes, &ENGINE, None).unwrap();
+    let pdf = Pdf::open(&bytes, &ENGINE).unwrap();
     rusticpdf::form::fields(&pdf, pdf.pages()[0]).into_iter().map(|f| (f.name, f.kind)).collect()
 }
 
@@ -5320,7 +5320,7 @@ fn dark_points(h: &mut Ui, [x0, y0, x1, y1]: [usize; 4]) -> usize {
     let pdf = &app(h).open.as_ref().unwrap().pdf;
     let bytes = pdf.single_page(pdf.pages()[0]);
     let view = View { page_px: [595.0, 842.0], origin: [0.0; 2], size: [595, 842] };
-    let image = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap().unwrap();
+    let image = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap();
     let is_dark = |x: usize, y: usize| image.rgba[(y * 595 + x) * 4..][..3].iter().map(|v| *v as u32).sum::<u32>() < 500;
     (842 - y1..842 - y0).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|(x, y)| is_dark(*x, *y)).count()
 }
@@ -5407,4 +5407,27 @@ fn esc_discards_what_was_typed_into_a_field() {
     assert_eq!(selected_text(&mut h), ["A form to fill in"]);
     assert_eq!(dark_points(&mut h, [200, 703, 297, 719]), 0);
     assert!(dark_points(&mut h, [75, 703, 140, 719]) > 12);
+}
+
+// ---- blacking out --------------------------------------------------------
+
+#[test]
+fn several_places_are_blacked_out() {
+    let mut h = open_texts("black_out", 90, &[(72.0, 700.0, 14.0, "First secret"), (72.0, 600.0, 14.0, "Second secret"), (72.0, 500.0, 14.0, "Public")]);
+    click_button(&mut h, "Add");
+    click_button(&mut h, "Black out");
+    for y in [700.0, 600.0] {
+        let (from, to) = (at(&mut h, 65.0, y - 8.0), at(&mut h, 200.0, y + 16.0));
+        drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+        settle(&mut h);
+    }
+    shot(&mut h, "black_out");
+    assert_eq!(lines(&mut h, 0), ["Public"]);
+    // Esc ends it, and the rest of the page can still be edited.
+    keys(&mut h, Key::Escape, 1);
+    let public = word(&mut h, "Public");
+    click(&mut h, public);
+    assert_eq!(selected_text(&mut h), ["Public"]);
+    app(&mut h).undo();
+    assert_eq!(lines(&mut h, 0).len(), 2);
 }

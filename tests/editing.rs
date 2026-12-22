@@ -1016,3 +1016,255 @@ fn a_password_protects_the_saved_file() {
     assert!(!plain.has_password());
     assert_eq!(lines(&scene(&plain, 0)), text);
 }
+
+// ---- blacking out --------------------------------------------------------
+
+/// Everything in a saved file that could tell what was there: strings, names
+/// and the unpacked streams.
+fn everything_in(bytes: &[u8]) -> Vec<u8> {
+    fn collect(o: &lopdf::Object, out: &mut Vec<u8>) {
+        match o {
+            lopdf::Object::String(s, _) | lopdf::Object::Name(s) => out.extend(s),
+            lopdf::Object::Array(all) => all.iter().for_each(|o| collect(o, out)),
+            lopdf::Object::Dictionary(d) => d.iter().for_each(|(_, o)| collect(o, out)),
+            lopdf::Object::Stream(s) => s.dict.iter().for_each(|(_, o)| collect(o, out)),
+            _ => {}
+        }
+        out.push(b'\n');
+    }
+    let doc = lopdf::Document::load_mem(bytes).unwrap();
+    let mut out = vec![];
+    for o in doc.objects.values() {
+        collect(o, &mut out);
+        out.extend(doc.stream_data(o).unwrap_or_default());
+    }
+    out
+}
+
+fn has(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// Black out an area, given in page space of an upright page that is 300 high.
+fn black_out(pdf: &mut Pdf, [x0, y0, x1, y1]: [f64; 4]) -> edit::Redacted {
+    let s = scene(pdf, 0);
+    let done = edit::redact(pdf, &s, ((x0, 300.0 - y0), (x1, 300.0 - y1)), &ENGINE).unwrap();
+    pdf.commit("Black out");
+    done
+}
+
+const NOT_A_PICTURE: edit::Redacted = edit::Redacted { is_picture: false, is_mentioned: false };
+
+/// Brightness of a point in page space of an upright page that is 300 high.
+fn brightness(image: &Image, x: f64, y: f64) -> u8 {
+    let at = ((300.0 - y) * SCALE) as usize * image.size[0] as usize + (x * SCALE) as usize;
+    image.rgba[at * 4]
+}
+
+#[test]
+fn blacked_out_text_is_gone_from_the_file() {
+    // In a word, in every way to show text, hidden, and repeated in a mark.
+    let page = "BT /F 10 Tf 12 TL 20 200 Td (Open SECRET open) Tj (after) ' [(Kept) -300 (SECRET)] TJ 1 2 (SECRET words) \" ET \
+        BT 3 Tr /F 10 Tf 60 200 Td (SECRET) Tj ET q 0 0 5 5 re W n BT /F 10 Tf 60 176 Td (SECRET) Tj ET Q \
+        /Span <</ActualText (SECRET) /MCID 3>> BDC BT 0 Tr /F 10 Tf 20 100 Td (Below) Tj ET EMC";
+    let mut pdf = open(&build(helvetica(), None, &[page]));
+    let before = shot(&pdf, 0);
+    let size = 10.0;
+    let secret = |x: f64, y: f64, length: f64| [x, y - 1.0, x + length, y + 0.7 * size];
+    // "Open " is 27.8 wide, "SECRET" is 40.6.
+    assert_eq!(black_out(&mut pdf, secret(48.0, 200.0, 40.0)), NOT_A_PICTURE);
+    let s = scene(&pdf, 0);
+    assert_eq!(lines(&s)[0].replace(' ', ""), "Openopen");
+    black_out(&mut pdf, secret(65.0, 188.0, 45.0));
+    black_out(&mut pdf, secret(18.0, 176.0, 100.0));
+    let bytes = pdf.to_bytes().unwrap();
+    let all = everything_in(&bytes);
+    assert!(!has(&all, "SECRET"), "{}", String::from_utf8_lossy(&all));
+    assert!(has(&all, "MCID"), "the page is still linked to its structure");
+    let saved = open(&bytes);
+    // What was not covered is still text, in the same place.
+    let after = shot(&saved, 0);
+    let covered = [secret(48.0, 200.0, 40.0), secret(65.0, 188.0, 45.0), secret(18.0, 176.0, 100.0)];
+    let covered = covered.map(|[x0, y0, x1, y1]| quad_of(&Affine::IDENTITY, x0 - 3.0, y0 - 3.0, x1 + 3.0, y1 + 3.0));
+    assert_eq!(diff(&saved, 0, &before, &after, &covered), 0);
+    assert!(brightness(&after, 60.0, 203.0) < 10);
+    assert_eq!(lines(&scene(&saved, 0)).concat().replace(' ', ""), "OpenopenafterKeptBelow");
+    // Undo brings it back until the file is closed.
+    for _ in 0..3 {
+        pdf.undo();
+    }
+    assert!(has(&everything_in(&pdf.to_bytes().unwrap()), "SECRET"));
+}
+
+#[test]
+fn text_in_a_form_is_only_blacked_out_where_it_is_covered() {
+    let page = "q 1 0 0 1 20 0 cm /Logo Do Q q 1 0 0 1 20 100 cm /Logo Do Q";
+    let bytes = build(helvetica(), Some("BT /F 20 Tf 10 100 Td (Company) Tj ET"), &[page, page]);
+    let mut pdf = open(&bytes);
+    assert_eq!(black_out(&mut pdf, [25.0, 95.0, 150.0, 118.0]), NOT_A_PICTURE);
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!(lines(&scene(&saved, 0)), ["Company"], "the other place on the page");
+    assert_eq!(lines(&scene(&saved, 1)).len(), 2);
+    black_out(&mut pdf, [25.0, 195.0, 150.0, 218.0]);
+    pdf.delete_pages(&HashSet::from([pdf.pages()[1]])).unwrap();
+    assert!(!has(&everything_in(&pdf.to_bytes().unwrap()), "Company"), "the form from before is not in the file");
+}
+
+#[test]
+fn pixels_of_pictures_are_blacked_out() {
+    use lopdf::{Object, Stream, dictionary};
+    // The file has just a red picture with a transparency of its own.
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &["q 200 0 0 200 50 50 cm /Im Do Q"])).unwrap();
+    let image = |space: &str, data: Vec<u8>| {
+        let dict = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 20, "Height" => 20, "BitsPerComponent" => 8, "ColorSpace" => space,
+        };
+        Stream::new(dict, data)
+    };
+    let alpha = doc.add_object(image("DeviceGray", vec![200; 400]));
+    let mut picture = image("DeviceRGB", [250, 20, 30].repeat(400));
+    picture.dict.set("SMask", alpha);
+    let picture = doc.add_object(picture);
+    for o in doc.objects.values_mut() {
+        if let Object::Dictionary(d) = o
+            && d.has(b"Font")
+        {
+            d.set("XObject", dictionary! { "Im" => picture });
+        }
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    let mut pdf = open(&bytes);
+    let before = shot(&pdf, 0);
+    assert_eq!(black_out(&mut pdf, [100.0, 100.0, 150.0, 150.0]), NOT_A_PICTURE);
+    let mut saved = open(&pdf.to_bytes().unwrap());
+    let s = scene(&saved, 0);
+    assert_eq!((s.pictures.len(), s.drawings.len()), (1, 1));
+    // Without the black box on top, the pixels are gone as well.
+    edit::delete(&mut saved, &s, &Selection::Drawing(vec![0])).unwrap();
+    let after = shot(&saved, 0);
+    assert!(brightness(&after, 125.0, 125.0) < 10, "it is not even transparent there");
+    let around = quad_of(&Affine::IDENTITY, 88.0, 88.0, 162.0, 162.0);
+    assert_eq!(diff(&saved, 0, &before, &after, &[around]), 0);
+    let red = |d: Vec<u8>| d.as_chunks::<3>().0.iter().filter(|p| **p == [250, 20, 30]).count();
+    let most = saved.doc.objects.values().filter_map(|o| saved.doc.stream_data(o)).map(red).max();
+    assert!(most.unwrap() < 400, "the whole picture is still in the file");
+}
+
+#[test]
+fn shapes_are_removed_or_the_page_becomes_a_picture() {
+    let wave: String = (1..40).map(|i| format!("{} {} l ", 20 + 6 * i, 100 + 30 * (i % 2))).collect();
+    let page = format!("1 0 0 RG 40 200 20 20 re S 20 260 m 280 260 l S 20 100 m {wave} S BT /F 10 Tf 20 20 Td (SECRET) Tj ET");
+    let mut pdf = open(&build(helvetica(), None, &[&page]));
+    // The box is gone, and the line goes on below the black.
+    assert_eq!(black_out(&mut pdf, [30.0, 190.0, 70.0, 270.0]), NOT_A_PICTURE);
+    assert_eq!(scene(&pdf, 0).drawings.len(), 3);
+    // A part of a drawing cannot be taken out.
+    let before = shot(&pdf, 0);
+    let done = black_out(&mut pdf, [100.0, 90.0, 150.0, 140.0]);
+    assert!(done.is_picture);
+    let bytes = pdf.to_bytes().unwrap();
+    let saved = open(&bytes);
+    let s = scene(&saved, 0);
+    assert_eq!((s.runs.len(), s.drawings.len(), s.pictures.len()), (0, 0, 1));
+    assert!(!has(&everything_in(&bytes), "SECRET"));
+    let after = shot(&saved, 0);
+    assert!(brightness(&after, 125.0, 115.0) < 10);
+    assert!((brightness(&after, 200.0, 250.0) as i32 - brightness(&before, 200.0, 250.0) as i32).abs() < 20);
+}
+
+#[test]
+fn links_notes_and_fields_are_removed_and_the_title_is_mentioned() {
+    use lopdf::{Object, dictionary};
+    let page = "BT /F 10 Tf 20 200 Td (SECRET) Tj ET BT /F 10 Tf 20 100 Td (Other) Tj ET";
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &[page])).unwrap();
+    let rect = |y: i32| [20, y, 80, y + 10].map(Object::from).to_vec();
+    let text = |s: &str| Object::string_literal(s);
+    let link = |y: i32, address: &str| {
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "Rect" => rect(y),
+            "A" => dictionary! { "S" => "URI", "URI" => text(address) },
+        }
+    };
+    let gone = doc.add_object(link(200, "https://example.com/SECRET"));
+    let kept = doc.add_object(link(100, "https://example.com/other"));
+    let note = doc.new_object_id();
+    let popup = doc.add_object(dictionary! { "Subtype" => "Popup", "Parent" => note, "Rect" => rect(10) });
+    doc.objects.insert(note, dictionary! { "Subtype" => "Text", "Rect" => rect(200), "Contents" => text("SECRET"), "Popup" => popup }.into());
+    let group = doc.new_object_id();
+    let widget = doc.add_object(dictionary! { "Subtype" => "Widget", "Rect" => rect(202), "Parent" => group });
+    doc.objects.insert(group, dictionary! { "FT" => "Tx", "T" => text("name"), "V" => text("SECRET"), "Kids" => vec![widget.into()] }.into());
+    let info = doc.add_object(dictionary! { "Title" => text("About secrets") });
+    doc.trailer.set("Info", info);
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let id = doc.page_iter().next().unwrap();
+    let part = doc.add_object(dictionary! { "S" => "P", "P" => root, "Pg" => id, "ActualText" => text("SECRET") });
+    let catalog = doc.get_object_mut(root).unwrap().as_dict_mut().unwrap();
+    catalog.set("AcroForm", dictionary! { "Fields" => vec![group.into()] });
+    catalog.set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot", "K" => part });
+    let page = doc.get_object_mut(id).unwrap().as_dict_mut().unwrap();
+    page.set("Annots", [gone, kept, note, popup, widget].map(Object::from).to_vec());
+    page.set("PieceInfo", dictionary! { "Draw" => dictionary! { "Private" => text("SECRET") } });
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+
+    let mut pdf = open(&bytes);
+    let done = black_out(&mut pdf, [15.0, 195.0, 90.0, 215.0]);
+    assert_eq!(done, edit::Redacted { is_picture: false, is_mentioned: true });
+    let all = everything_in(&pdf.to_bytes().unwrap());
+    assert!(!has(&all, "SECRET"), "{}", String::from_utf8_lossy(&all));
+    assert!(has(&all, "https://example.com/other") && has(&all, "Other"));
+}
+
+#[test]
+fn files_of_other_programs_keep_their_text_when_something_is_blacked_out() {
+    // One page has a picture and text in a form, a clip and a gradient.
+    for (file, word) in [(CHROME, "quick"), (FORMS, "nested"), (FORMS, "standard")] {
+        let mut pdf = open(file);
+        let s = scene(&pdf, 0);
+        let count = |s: &Scene| lines(s).concat().chars().filter(|c| !c.is_whitespace()).count();
+        let Some(i) = lines(&s).iter().position(|l| l.contains(word)) else { panic!("{word} not in {:#?}", lines(&s)) };
+        let start = s.text(i, 0..s.lines[i].units.len()).find(word).unwrap();
+        let quad = s.quad(&Selection::Text { line: i, units: start..start + word.len() });
+        let before = shot(&pdf, 0);
+        let view = s.page_box.to_view();
+        let done = edit::redact(&mut pdf, &s, (view.apply(quad[0]), view.apply(quad[2])), &ENGINE).unwrap();
+        assert!(!done.is_picture, "{word}");
+        let saved = open(&pdf.to_bytes().unwrap());
+        let after = scene(&saved, 0);
+        assert_eq!(count(&after), count(&s) - word.len(), "{word}: {:#?}", lines(&after));
+        assert_eq!(after.pictures.len(), s.pictures.len());
+        assert_eq!(diff(&saved, 0, &before, &shot(&saved, 0), &[quad_grown(&quad)]), 0, "{word}");
+    }
+}
+
+fn quad_grown(q: &Quad) -> Quad {
+    quad_of(&Affine::IDENTITY, q[0].0 - 1.5, q[0].1 - 1.5, q[2].0 + 1.5, q[2].1 + 1.5)
+}
+
+#[test]
+fn text_in_a_mask_turns_the_page_into_a_picture() {
+    use lopdf::{Object, Stream, dictionary};
+    let page = "/Soft gs 0 0 300 300 re f";
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &[page])).unwrap();
+    let group = dictionary! {
+        "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+        "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" }, "Resources" => helvetica(),
+    };
+    let group = doc.add_object(Stream::new(group, b"1 g BT /F 20 Tf 20 200 Td (SECRET) Tj ET".to_vec()));
+    let mask = dictionary! { "SMask" => dictionary! { "Type" => "Mask", "S" => "Luminosity", "G" => group } };
+    for o in doc.objects.values_mut() {
+        if let Object::Dictionary(d) = o
+            && d.has(b"Font")
+        {
+            d.set("ExtGState", dictionary! { "Soft" => mask.clone() });
+        }
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    let mut pdf = open(&bytes);
+    assert!(black_out(&mut pdf, [15.0, 190.0, 120.0, 220.0]).is_picture);
+    let bytes = pdf.to_bytes().unwrap();
+    assert!(!has(&everything_in(&bytes), "SECRET"));
+    assert!(brightness(&shot(&open(&bytes), 0), 60.0, 205.0) < 10);
+}

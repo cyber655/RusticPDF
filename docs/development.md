@@ -23,7 +23,9 @@ cargo clippy --all-targets  # linter, rules are in Cargo.toml
 **Actions → Deploy → Run workflow**. For a new release, run `./bump-version.sh`: it raises the version and shows the commands
 that push it with its tag, such as `v0.2.0`. Then run the workflow on that tag instead of `main`, and publish the draft that
 appears under Releases. [Another workflow](../.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
-[homebrew-tap](https://github.com/cyber655/homebrew-tap).
+[homebrew-tap](https://github.com/cyber655/homebrew-tap). [A third one](../.github/workflows/winget.yml) suggests it to
+[WinGet](https://github.com/microsoft/winget-pkgs), where Microsoft checks it first. It needs the secret `WINGET_TOKEN`: a
+classic GitHub token with the scope `public_repo`.
 
 ## How it works
 
@@ -47,6 +49,11 @@ The automatic tests run on macOS 15, Windows Server 2022 (x64), Windows 11 (ARM)
 
 The editor is not signed by Apple, and macOS blocks such apps when they are marked as downloaded. Browsers set that mark. The
 [Homebrew cask](https://github.com/cyber655/homebrew-tap) removes it, and [`install-macos.sh`](../install-macos.sh) never sets it.
+
+## Installing on Windows
+
+The installer is not signed, and Windows warns about such files when they are marked as downloaded and few people have them.
+Browsers set that mark. WinGet trusts the versions that Microsoft has checked, so it installs them without this warning.
 
 ## Licenses of others
 

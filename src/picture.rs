@@ -63,6 +63,22 @@ impl NewPicture {
         Ok(NewPicture::from_pixels(&image.into(), None))
     }
 
+    /// A picture that PDFium has drawn. Photos are packed as such.
+    pub(crate) fn drawn(image: crate::pdfium::Image) -> Result<NewPicture> {
+        let [width, height] = image.size;
+        let rgb: Vec<u8> = image.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let image = image::RgbImage::from_raw(width, height, rgb).context("The picture is damaged")?;
+        let mut exact = Stream::new(Dictionary::new(), image.as_raw().clone());
+        let _ = exact.compress();
+        let mut data = vec![];
+        JpegEncoder::new_with_quality(&mut data, QUALITY).encode_image(&image)?;
+        // Text and drawings are smaller without that, and stay sharp.
+        if 2 * data.len() < exact.content.len() {
+            return Ok(NewPicture { width, height, gray: false, data, jpeg: true, alpha: None, profile: None });
+        }
+        Ok(NewPicture::from_pixels(&image.into(), None))
+    }
+
     fn from_pixels(image: &DynamicImage, profile: Option<Vec<u8>>) -> NewPicture {
         let (width, height) = (image.width(), image.height());
         let alpha = image.color().has_alpha().then(|| image.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<u8>>());

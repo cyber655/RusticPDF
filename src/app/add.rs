@@ -47,6 +47,11 @@ impl App {
                     self.start_drawing(tool);
                 }
             }
+            ui.separator();
+            let black_out = ui.button((theme::sketch(Sketch::BlackOut), "Black out"));
+            if black_out.on_hover_text("Removes a part of the page from the file for good").clicked() {
+                self.start_drawing(Tool::BlackOut);
+            }
         });
     }
 

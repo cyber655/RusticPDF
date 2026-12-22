@@ -276,6 +276,7 @@ pub enum Sketch {
     Line,
     Arrow,
     Frame,
+    BlackOut,
 }
 
 impl Sketch {
@@ -292,6 +293,8 @@ impl Sketch {
             Sketch::Line => vec![vec![(-0.65, 0.65), (0.65, -0.65)]],
             Sketch::Arrow => vec![vec![(-0.65, 0.65), (0.65, -0.65)], vec![(-0.1, -0.65), (0.65, -0.65), (0.65, 0.1)]],
             Sketch::Frame => vec![vec![(-0.7, -0.55), (0.7, -0.55), (0.7, 0.55), (-0.7, 0.55), (-0.7, -0.55)]],
+            // Lines so close that they are an area.
+            Sketch::BlackOut => (-3..=3).map(|i| vec![(-0.75, i as f32 * 0.13), (0.75, i as f32 * 0.13)]).collect(),
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
         }
     }

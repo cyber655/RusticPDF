@@ -213,6 +213,8 @@ pub struct Font {
     pub descent: f64,
     /// False for exotic fonts we cannot decode; their text is left alone.
     pub supported: bool,
+    /// The letters are drawings of any size, so nobody knows how high they are.
+    pub is_drawn: bool,
     codes: Codes,
     text: HashMap<u32, String>,
     /// 1/1000 em, by code (simple) or CID (composite).
@@ -276,6 +278,7 @@ impl Font {
             ascent: metric(b"Ascent", 0.85, 0.5, 1.1),
             descent: metric(b"Descent", -0.22, -0.5, 0.0),
             supported: true,
+            is_drawn: subtype == "Type3",
             codes: Codes::Simple,
             text: HashMap::new(),
             widths: HashMap::new(),

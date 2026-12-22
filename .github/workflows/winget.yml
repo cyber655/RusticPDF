@@ -1,0 +1,46 @@
+# Brings a new release to WinGet: suggests its version and checksums to
+# https://github.com/microsoft/winget-pkgs, where Microsoft checks them before
+# anyone gets them. Starts when a release is published on GitHub. If that failed,
+# start it by hand: Actions > WinGet > Run workflow. It then takes the newest
+# release. WinGet has to know an older version already: the first one is sent in
+# by hand.
+name: WinGet
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: winget
+
+jobs:
+  submit:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: windows-latest # The tool of Microsoft only runs there.
+    timeout-minutes: 15
+    steps:
+      - name: Suggest the new version
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          # A classic token with the scope "public_repo": others cannot open a
+          # pull request at Microsoft. The tool reads it from this variable.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw "The secret WINGET_TOKEN is missing" }
+
+          $tag = @($env:TAG | Where-Object { $_ })
+          $release = gh release view @tag --repo $env:GITHUB_REPOSITORY --json tagName,publishedAt,url | ConvertFrom-Json
+          $version = $release.tagName.TrimStart("v")
+          $files = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/RusticPDF-$version-windows"
+
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          ./wingetcreate.exe update cyber655.RusticPDF --version $version `
+            --urls "$files-x64-setup.exe|x64" "$files-arm64-setup.exe|arm64" `
+            --release-date $release.publishedAt.ToString("yyyy-MM-dd") --release-notes-url $release.url `
+            --submit --no-open

@@ -11,7 +11,8 @@
 
 <p>
 <b>Mac: <code>brew install cyber655/tap/rusticpdf</code></b><br>
-<b>Windows and Linux: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
+<b>Windows: <code>winget install cyber655.RusticPDF</code></b><br>
+<b>Linux: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
 </p>
 
 [Features](#features) · [Install](#install)
@@ -40,6 +41,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Lines, arrows and boxes**: draw new ones, or move, resize, recolor or delete them.
 - **Forms**: fill in fields, tick boxes and choose from lists.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
+- **Black out**: removes text and parts of pictures from the file for good, instead of just covering them.
 - **Passwords**: open protected PDFs, and add, change or remove a password.
 - **Search**: find text in the whole file.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
@@ -69,9 +71,14 @@ blocks the editor the first time: click **Open Anyway** under **System Settings 
 
 ### Windows
 
-You need Windows 10 or 11. Download `windows-x64-setup.exe` from the
-[latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open it. If a blue window appears, click
-**More info**, then **Run anyway**.
+You need Windows 10 or 11. Enter this in the **Terminal** or the **Command Prompt**:
+
+```sh
+winget install cyber655.RusticPDF
+```
+
+Or download `windows-x64-setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open
+it. Windows does not know this file yet and may show a blue window: click **More info**, then **Run anyway**.
 
 To use the editor without installing it, take the `.zip`.
 
@@ -89,6 +96,7 @@ see [supported systems](docs/development.md#supported-systems).
 
 The editor looks for a new version once a day and tells you about it. It sends nothing about your files, and you can turn
 this off in the menu **Settings**. On a Mac, one click installs it. Or enter `brew upgrade rusticpdf`, if you use Homebrew.
+On Windows, enter `winget upgrade cyber655.RusticPDF`. New versions arrive there a little later, after a check by Microsoft.
 
 ## License
 

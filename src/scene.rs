@@ -251,6 +251,12 @@ pub struct Scene {
     pub scanned: Vec<Run>,
     /// The lines of it.
     pub scanned_lines: Vec<Line>,
+    /// All other text that cannot be seen, for example because it is cut off.
+    pub hidden: Vec<Run>,
+    /// Pictures that are cut off completely.
+    pub hidden_pictures: Vec<Picture>,
+    /// There is something of which it is not known what it shows, or where.
+    pub has_unknown: bool,
     pub pictures: Vec<Picture>,
     pub drawings: Vec<Drawing>,
     /// The paragraphs of the lines somebody has asked for, see [`Scene::paragraph`].
@@ -379,6 +385,9 @@ impl Scene {
                 lines: vec![],
                 scanned: vec![],
                 scanned_lines: vec![],
+                hidden: vec![],
+                hidden_pictures: vec![],
+                has_unknown: false,
                 pictures: vec![],
                 drawings: vec![],
                 paragraphs: RefCell::default(),
@@ -920,10 +929,13 @@ impl Builder<'_> {
     /// Record one text operator; returns the new position on the line.
     fn show(&mut self, me: usize, oi: usize, op: &Op, g: &Gfx, tlm: Affine, x: f64) -> Option<f64> {
         let t = &g.text;
+        // Set again below, once it is clear what this is.
+        let had_unknown = std::mem::replace(&mut self.scene.has_unknown, true);
         let (font, font_name) = t.font.clone()?;
         if !self.scene.fonts[font].supported {
             return None;
         }
+        self.scene.has_unknown = had_unknown || self.scene.fonts[font].is_drawn;
         let mut items = vec![];
         let mut push = |scene: &mut Scene, tok: &Token| match tok {
             Token::Str(s) => {
@@ -974,15 +986,16 @@ impl Builder<'_> {
         match t.mode {
             0..=2 if has_glyphs && visible => self.scene.runs.push(run),
             3 if has_glyphs && visible => self.scene.scanned.push(run),
+            _ if has_glyphs => self.scene.hidden.push(run),
             _ => {}
         }
         Some(end)
     }
 
     fn picture(&mut self, stream: usize, op: usize, g: &Gfx) {
-        if g.clip.shows(&quad_of(&g.ctm, 0.0, 0.0, 1.0, 1.0)) {
-            self.scene.pictures.push(Picture { stream, op, matrix: g.ctm });
-        }
+        let is_visible = g.clip.shows(&quad_of(&g.ctm, 0.0, 0.0, 1.0, 1.0));
+        let list = if is_visible { &mut self.scene.pictures } else { &mut self.scene.hidden_pictures };
+        list.push(Picture { stream, op, matrix: g.ctm });
     }
 
     /// The color after choosing a color space.
@@ -1028,7 +1041,10 @@ impl Builder<'_> {
                 self.picture(me, oi, g);
             }
             Some("Form") if depth < MAX_FORM_DEPTH && self.scene.streams.len() < MAX_STREAMS => {
-                let Some(data) = doc.stream_data(entry) else { return };
+                let Some(data) = doc.stream_data(entry) else {
+                    self.scene.has_unknown = true;
+                    return;
+                };
                 let own = doc.look(&s.dict, b"Resources").and_then(|o| o.as_dict().ok()).cloned();
                 let resources = own.unwrap_or_else(|| self.scene.streams[me].resources.clone());
                 let mut g = g.clone();
@@ -1048,7 +1064,7 @@ impl Builder<'_> {
                 }
                 self.stream(data, resources, Some(OpRef { stream: me, op: oi }), id, g, depth + 1);
             }
-            _ => {}
+            _ => self.scene.has_unknown = true,
         }
     }
 }

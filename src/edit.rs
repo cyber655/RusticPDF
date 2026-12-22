@@ -2,6 +2,7 @@
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
 mod draw;
+mod redact;
 
 use crate::document::{PageBox, Pdf, Resolve, num_of};
 use crate::flow::{
@@ -16,6 +17,7 @@ use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, 
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on};
+pub use redact::{Redacted, redact};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;

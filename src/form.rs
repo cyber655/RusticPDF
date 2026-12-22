@@ -135,7 +135,7 @@ fn read(pdf: &Pdf, widget: ObjectId) -> Option<Field> {
 }
 
 /// The field that has the value: the first one with a name of its own.
-fn owner(pdf: &Pdf, widget: ObjectId) -> ObjectId {
+pub(crate) fn owner(pdf: &Pdf, widget: ObjectId) -> ObjectId {
     let mut at = widget;
     for _ in 0..MAX_DEPTH {
         let Some(dict) = dict_of(pdf, at).filter(|d| !d.has(b"T")) else { return at };

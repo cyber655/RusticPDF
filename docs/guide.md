@@ -61,6 +61,12 @@ Word, goes there too. If the pointer is not on a page, it goes to the middle of 
 **Lines, arrows and boxes.** Choose one in “Add” and drag on the page. <kbd>⇧</kbd> keeps lines straight and makes boxes
 square. The panel on the right then changes the color and thickness.
 
+**Blacking out.** “Add → Black out” removes what you drag over from the file for good: text (also invisible text behind a scan),
+parts of pictures, shapes, links, notes and fields. The rest of the page stays as it is. If there is something on the page that cannot
+be read for certain, such as an unusual font, the whole page becomes a picture instead, and a message says so. Undo works until you close
+the file; the saved file has nothing of it. The title of the file, bookmarks, attached files and other pages are not changed, so have a look
+at them, too. The original file still has everything unless you save over it.
+
 **Handwriting.** “Add → Handwriting” lets you write on the page with the mouse or a pen, for example to sign it. A small bar
 above the page has colors and widths. The color wheel opens a picker for any other color, also by its numbers, and any width
 from 0.2 to 50 pt can be typed. “Done” or <kbd>Enter</kbd> turns everything you wrote into one shape: move and resize it,

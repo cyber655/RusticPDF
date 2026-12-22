@@ -1,4 +1,5 @@
-//! Drawing a new line, arrow or box on a page by dragging the mouse.
+//! Drawing a new line, arrow or box on a page by dragging the mouse, and
+//! blacking something out in the same way.
 
 use super::canvas::PlacedPage;
 use super::handwriting::on_page;
@@ -6,7 +7,7 @@ use super::{App, Selected};
 use crate::edit::{self, NewShape};
 use crate::geom::Point;
 use crate::scene::Selection;
-use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Stroke, Ui, vec2};
 use lopdf::ObjectId;
 
 /// A shorter drag, in pixels, was a click.
@@ -19,6 +20,8 @@ pub(super) enum Tool {
     Line,
     Arrow,
     Frame,
+    /// Removes what is below.
+    BlackOut,
 }
 
 impl Tool {
@@ -27,6 +30,7 @@ impl Tool {
             Tool::Line => "Add line",
             Tool::Arrow => "Add arrow",
             Tool::Frame => "Add box",
+            Tool::BlackOut => "Black out",
         }
     }
 
@@ -35,6 +39,7 @@ impl Tool {
             Tool::Line => "Drag on the page to draw a line. Shift keeps it straight, Esc cancels.",
             Tool::Arrow => "Drag on the page to where the arrow should point. Shift keeps it straight, Esc cancels.",
             Tool::Frame => "Drag on the page to draw a box. Shift makes a square, Esc cancels.",
+            Tool::BlackOut => "Drag over what should be removed for good. Esc ends this.",
         }
     }
 
@@ -42,14 +47,14 @@ impl Tool {
         match self {
             Tool::Line => NewShape::Line(from, to),
             Tool::Arrow => NewShape::Arrow(from, to),
-            Tool::Frame => NewShape::Frame(from, to),
+            Tool::Frame | Tool::BlackOut => NewShape::Frame(from, to),
         }
     }
 
     /// Where the drag ends with Shift: a square, or a line in steps of 45°.
     fn straight(self, from: Point, to: Point) -> Point {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        if self == Tool::Frame {
+        if matches!(self, Tool::Frame | Tool::BlackOut) {
             let side = dx.abs().max(dy.abs());
             return (from.0 + side.copysign(dx), from.1 + side.copysign(dy));
         }
@@ -107,6 +112,11 @@ impl App {
         }
         let shape = tool.shape(from, to);
         let painter = ui.painter().with_clip_rect(page.rect);
+        if tool == Tool::BlackOut {
+            let point = |p: Point| page.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom;
+            // What is below can still be seen until the mouse is released.
+            painter.rect_filled(Rect::from_two_pos(point(from), point(to)), 0.0, Color32::from_black_alpha(150));
+        }
         for line in shape.lines(THICKNESS) {
             let points = line.iter().map(|p| page.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom).collect();
             painter.line(points, Stroke::new(THICKNESS as f32 * zoom, Color32::BLACK));
@@ -119,8 +129,33 @@ impl App {
             drawing.start = None;
             return;
         }
+        if tool == Tool::BlackOut {
+            // There often is more than one place.
+            drawing.start = None;
+            self.black_out(id, (from, to));
+            return;
+        }
         self.cancel_drawing();
         self.add_shape(id, tool, &shape);
+    }
+
+    fn black_out(&mut self, page: ObjectId, corners: (Point, Point)) {
+        let Some(scene) = self.scene(page) else { return };
+        let Some(open) = &mut self.open else { return };
+        let done = match edit::redact(&mut open.pdf, &scene, corners, &self.engine) {
+            Ok(done) => done,
+            Err(e) => {
+                open.pdf.rollback();
+                self.error(e);
+                return;
+            }
+        };
+        open.pdf.commit(Tool::BlackOut.label());
+        self.notify(match (done.is_mentioned, done.is_picture) {
+            (true, _) => "Removed from the page. But the title of the file or a bookmark still has some of this text.",
+            (_, true) => "Removed. The page is a picture now, because not everything on it could be read for certain.",
+            _ => "Removed. Save the file to make it final. Drag over more, or press Esc.",
+        });
     }
 
     fn add_shape(&mut self, page: ObjectId, tool: Tool, shape: &NewShape) {
