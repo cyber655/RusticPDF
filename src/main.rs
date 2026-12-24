@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
-use rusticpdf::app::{App, Settings};
+use rusticpdf::app::{App, MIN_SIZE, Settings};
 use rusticpdf::pdfium::Engine;
 
 fn main() -> eframe::Result {
@@ -23,7 +23,7 @@ fn main() -> eframe::Result {
             .with_title("RusticPDF")
             .with_icon(icon)
             .with_inner_size([1240.0, 860.0])
-            .with_min_inner_size([825.0, 480.0])
+            .with_min_inner_size(MIN_SIZE)
             .with_drag_and_drop(true),
         ..Default::default()
     };
@@ -34,6 +34,9 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             rusticpdf::snap::install();
             let mut app = App::new(&cc.egui_ctx, engine, Settings::load());
+            if let Some(window) = cc.winit_window() {
+                app.place_window(window.clone());
+            }
             #[cfg(target_os = "macos")]
             {
                 let (send, state) = app.connect_menu();

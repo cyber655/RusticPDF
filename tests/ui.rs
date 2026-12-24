@@ -6,7 +6,7 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2}
 use rusticpdf::app::commands::Command;
 use rusticpdf::app::install::Installer;
 use rusticpdf::app::updates::{Source, Version};
-use rusticpdf::app::{App, Settings};
+use rusticpdf::app::{App, Screen, Settings, WindowPlace};
 use rusticpdf::document::Pdf;
 use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::scene::{Granularity, Scene, Selection};
@@ -614,6 +614,62 @@ fn panel_stays_closed_after_a_restart() {
     assert!(h.query_by_label("Nothing selected").is_some(), "open again");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn window_goes_back_only_to_a_good_place() {
+    let rect = |x, y, w, h| egui::Rect::from_min_size(Pos2::new(x, y), vec2(w, h));
+    let screen = |x, w, h, scale| Screen { area: rect(x, 0.0, w, h), scale };
+    let (main, second) = (screen(0.0, 1512.0, 982.0, 2.0), screen(1512.0, 1920.0, 1080.0, 1.0));
+    let at = |x, y, on| {
+        let spot = Some((rect(x, y, 1000.0, 728.0), on));
+        WindowPlace { size: vec2(1000.0, 700.0), maximized: false, spot }
+    };
+    assert!(at(100.0, 50.0, main).fits(&[main]));
+    assert!(at(100.0, 50.0, main).fits(&[main, second]), "another screen does not matter");
+    assert!(at(1100.0, 50.0, main).fits(&[main, second]), "on both screens");
+    // The screen is gone, or has another size or scale.
+    assert!(!at(1600.0, 50.0, second).fits(&[main]));
+    assert!(!at(100.0, 50.0, main).fits(&[screen(0.0, 1280.0, 800.0, 2.0)]));
+    assert!(!at(100.0, 50.0, main).fits(&[screen(0.0, 1512.0, 982.0, 1.0)]));
+    assert!(!at(100.0, 50.0, main).fits(&[]));
+    // A bit over the edge is fine, but not most of it or the title bar.
+    assert!(at(-300.0, 50.0, main).fits(&[main]));
+    assert!(!at(-600.0, 50.0, main).fits(&[main]));
+    assert!(!at(100.0, 700.0, main).fits(&[main]));
+    assert!(!at(100.0, -40.0, main).fits(&[main]));
+    // Without a position, there only has to be enough room.
+    let anywhere = WindowPlace { spot: None, ..at(0.0, 0.0, main) };
+    assert!(anywhere.fits(&[second]) && !anywhere.fits(&[main]) && !anywhere.fits(&[]));
+}
+
+#[test]
+fn place_of_the_window_is_remembered() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-window-{}/settings.txt", std::process::id()));
+    let load = || Settings::load_from(path.clone());
+    let area = |x, y, w, h| egui::Rect::from_min_size(Pos2::new(x, y), vec2(w, h));
+    let on = Screen { area: area(-1920.0, 0.0, 1920.0, 1080.0), scale: 1.25 };
+    let spot = Some((area(-1800.0, 40.5, 1251.0, 906.0), on));
+    let mut place = WindowPlace { size: vec2(1000.8, 700.0), maximized: true, spot };
+    let mut closed = load();
+    assert!(closed.window.is_none());
+    for spot in [place.spot, None] {
+        place.spot = spot;
+        closed.window = Some(place);
+        // Changed in another window in the meantime.
+        let mut other = load();
+        other.panel_open = false;
+        other.save();
+        closed.save_window();
+        assert_eq!(load().window, Some(place));
+        assert!(!load().panel_open);
+    }
+    for broken in ["", "1000", "1000 NaN 0", "1000 700 0 5"] {
+        std::fs::write(&path, format!("panel=closed\nwindow={broken}\n")).unwrap();
+        assert!(load().window.is_none() && !load().panel_open);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn typed_number_is_applied_by_a_click_elsewhere() {
     let mut h = start(Some("chrome.pdf"));

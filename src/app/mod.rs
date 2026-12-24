@@ -26,6 +26,7 @@ mod theme;
 mod toolbar_number;
 pub mod updates;
 mod website;
+mod window;
 
 use crate::document::Pdf;
 use crate::edit;
@@ -40,10 +41,12 @@ use sidebar::SidebarState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use textures::Textures;
 pub use theme::ACCENT;
 use theme::icons;
 use updates::Updates;
+pub use window::{MIN_SIZE, Screen, WindowPlace};
 
 pub struct OpenFile {
     pub pdf: Pdf,
@@ -116,6 +119,8 @@ pub struct App {
     quitting: bool,
     title: String,
     settings: Settings,
+    /// The window of the app itself. Tests have none.
+    window: Option<Arc<egui_winit::winit::window::Window>>,
     pub updates: Updates,
     /// The window "About RusticPDF", while it is open.
     about: Option<about::About>,
@@ -199,6 +204,7 @@ impl App {
             quitting: false,
             title: String::new(),
             settings,
+            window: None,
             updates: Updates::default(),
             about: None,
             password_window: None,
@@ -324,10 +330,14 @@ impl App {
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Next::Restart => match self.start_new_version() {
-                Ok(()) => self.proceed(Next::Quit),
-                Err(e) => self.error(e.context("Could not restart. Please quit the app and open it again")),
-            },
+            Next::Restart => {
+                // The new version looks for it before this one is closed.
+                self.save_window();
+                match self.start_new_version() {
+                    Ok(()) => self.proceed(Next::Quit),
+                    Err(e) => self.error(e.context("Could not restart. Please quit the app and open it again")),
+                }
+            }
         }
     }
 
@@ -985,6 +995,11 @@ fn welcome_picture(ui: &mut Ui) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.remember_window();
         self.show(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.save_window();
     }
 }

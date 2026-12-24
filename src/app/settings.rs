@@ -1,5 +1,6 @@
 //! What the app remembers between starts.
 
+use super::window::WindowPlace;
 use crate::scene::Granularity;
 use std::path::PathBuf;
 
@@ -14,6 +15,8 @@ pub struct Settings {
     pub look_for_updates: bool,
     /// The day of the last search for updates, like "2026-12-31".
     pub updates_checked: String,
+    /// Where the window was last.
+    pub window: Option<WindowPlace>,
 }
 
 impl Default for Settings {
@@ -25,6 +28,7 @@ impl Default for Settings {
             make_room: true,
             look_for_updates: true,
             updates_checked: String::new(),
+            window: None,
         }
     }
 }
@@ -33,6 +37,7 @@ const PANEL_CLOSED: &str = "panel=closed";
 const NO_ROOM: &str = "text_below=stays";
 const NO_UPDATES: &str = "updates=off";
 const UPDATES_CHECKED: &str = "updates_checked=";
+const WINDOW: &str = "window=";
 const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Paragraph, "select=paragraph"),
     (Granularity::Line, "select=line"),
@@ -49,6 +54,7 @@ impl Settings {
     pub fn load_from(path: PathBuf) -> Self {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let has = |setting: &str| text.lines().any(|l| l.trim() == setting);
+        let value = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name));
         let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
         Self {
             path: Some(path),
@@ -56,7 +62,8 @@ impl Settings {
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
-            updates_checked: text.lines().find_map(|l| l.trim().strip_prefix(UPDATES_CHECKED)).unwrap_or_default().into(),
+            updates_checked: value(UPDATES_CHECKED).unwrap_or_default().into(),
+            window: value(WINDOW).and_then(WindowPlace::from_text),
         }
     }
 
@@ -72,7 +79,20 @@ impl Settings {
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let checked = &self.updates_checked;
-        let _ = std::fs::write(path, format!("{panel}\n{select}\n{room}\n{updates}\n{UPDATES_CHECKED}{checked}\n"));
+        let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
+        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{UPDATES_CHECKED}{checked}\n{window}");
+        let _ = std::fs::write(path, text);
+    }
+
+    /// Saves nothing but the place of the window: this happens whenever the app
+    /// is closed, and another window may have changed the rest since.
+    pub fn save_window(&self) {
+        let Some(path) = &self.path else { return };
+        let mut stored = Self::load_from(path.clone());
+        if stored.window != self.window {
+            stored.window = self.window;
+            stored.save();
+        }
     }
 }
 

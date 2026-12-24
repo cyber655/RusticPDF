@@ -11,6 +11,8 @@ anyhow = "1.0.105"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 eframe = "0.38"
+# The window behind eframe. Always the same version.
+egui-winit = { version = "0.38", default-features = false }
 fontdb = "0.24.0"
 getrandom = "0.4.4"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
