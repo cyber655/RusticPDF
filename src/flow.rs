@@ -5,6 +5,7 @@
 use crate::font::UNKNOWN;
 use crate::geom::Affine;
 use crate::scene::{Line, Place, Rgb, Scene, Unit};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// Where a line that gets too long continues. All positions are in the
@@ -287,10 +288,45 @@ struct Seen {
     alike: bool,
 }
 
+/// What does not depend on where a line is seen from.
+pub struct LineFacts {
+    /// Left and right end of the first word, and right end of the last one.
+    words: Option<(f64, f64, f64)>,
+    /// See [`text_size`].
+    size: f64,
+    breaks: usize,
+    text_box: Option<u32>,
+    starts_item: bool,
+    /// The text is short enough for a bullet.
+    is_like_bullet: bool,
+}
+
+pub fn facts_of(scene: &Scene) -> Vec<LineFacts> {
+    let facts = |(i, l): (usize, &Line)| {
+        let words = word_ranges(l);
+        let text = scene.text(i, 0..l.units.len());
+        let ends = |first: &Range<usize>, last: &Range<usize>| {
+            let (left, right) = l.extent(first);
+            (left, right, l.extent(last).1)
+        };
+        LineFacts {
+            words: words.first().zip(words.last()).map(|(first, last)| ends(first, last)),
+            size: text_size(scene, l),
+            breaks: scene.breaks(i),
+            text_box: scene.text_box(i).map(|b| b.id),
+            starts_item: starts_item(scene, i),
+            // Fonts with symbols can have any letter for it.
+            is_like_bullet: is_bullet(text.trim()) || text.trim().chars().count() == 1,
+        }
+    };
+    scene.lines.iter().enumerate().map(facts).collect()
+}
+
 /// All lines with the same direction, seen from one of them.
 fn seen_from(scene: &Scene, line: usize) -> Vec<Seen> {
     let own = &scene.lines[line];
-    let size = text_size(scene, own);
+    let facts = scene.facts();
+    let size = facts[line].size;
     let stream = scene.runs[own.runs[0]].stream;
     let inverse = own.frame.invert().unwrap_or(Affine::IDENTITY);
     let see = |(i, l): (usize, &Line)| {
@@ -298,38 +334,48 @@ fn seen_from(scene: &Scene, line: usize) -> Vec<Seen> {
         if f.a * g.a + f.b * g.b < 0.9999 || f.det() * g.det() < 0.0 {
             return None;
         }
-        let words = word_ranges(l);
-        let (first, last) = (words.first()?.clone(), words.last()?.clone());
+        let known = &facts[i];
+        let (a, b, end) = known.words?;
         let (x, y) = inverse.apply((f.e, f.f));
-        let (a, b) = l.extent(&first);
-        let most = text_size(scene, l);
+        let most = known.size;
         // Capitals can be smaller than the text around them.
         let is_close = |a: f64, b: f64| (a / b - 1.0).abs() < 0.08;
         let same_size = is_close(most, size) || is_close(l.size, own.size);
         Some(Seen {
             line: i,
             left: x + a,
-            right: x + l.extent(&last).1,
+            right: x + end,
             y,
             size: most,
             first_word: b - a,
-            breaks: scene.breaks(i),
-            text_box: scene.text_box(i).map(|b| b.id),
-            bullet: starts_item(scene, i).then_some(x + a),
+            breaks: known.breaks,
+            text_box: known.text_box,
+            bullet: known.starts_item.then_some(x + a),
             mark: None,
             alike: same_size && scene.runs[l.runs[0]].stream == stream,
         })
     };
     let mut seen: Vec<Seen> = scene.lines.iter().enumerate().filter_map(see).collect();
-    let short: Vec<usize> = (0..seen.len()).filter(|i| seen[*i].right - seen[*i].left < 3.0 * seen[*i].size).collect();
+    let is_short = |s: &Seen| facts[s.line].is_like_bullet && s.right - s.left < 3.0 * s.size;
+    let mut short: Vec<usize> = (0..seen.len()).filter(|i| is_short(&seen[*i])).collect();
+    // By height: a page can have thousands of lines, and few are beside each other.
+    short.sort_by(|a, b| seen[*a].y.total_cmp(&seen[*b].y));
     for i in 0..seen.len() {
-        let beside = short.iter().map(|k| &seen[*k]).find(|s| is_bullet_of(scene, s, &seen[i]));
-        if let Some((left, line)) = beside.map(|s| (s.left, s.line)) {
+        let (y, reach) = (seen[i].y, 0.6 * seen[i].size);
+        let from = short.partition_point(|k| seen[*k].y < y - reach);
+        let near = short[from..].iter().copied().take_while(|k| seen[*k].y <= y + reach);
+        let beside = near.filter(|k| is_bullet_of(scene, &seen[*k], &seen[i])).min();
+        if let Some((left, line)) = beside.map(|k| (seen[k].left, seen[k].line)) {
             seen[i].bullet = Some(left);
             seen[i].mark = is_mark(scene, line).then_some(line);
         }
     }
     seen
+}
+
+/// The lines that are the bullet of another one.
+fn marks_of(seen: &[Seen]) -> HashSet<usize> {
+    seen.iter().filter_map(|l| l.mark).collect()
 }
 
 /// Whether there is no other text beside a line, except its bullet. Rows of a
@@ -497,8 +543,8 @@ impl Part {
         let own = || seen.iter().filter(|l| self.lines().any(|o| o == l.line));
         let left = own().map(|l| l.left).fold(f64::MAX, f64::min);
         let right = own().map(|l| l.right).fold(f64::MIN, f64::max);
-        let is_mark = |l: &Seen| seen.iter().any(|o| o.mark == Some(l.line));
-        let shares_column = |l: &&Seen| l.left < right && l.right > left && !is_raised(l, size) && !is_mark(l);
+        let marks = marks_of(seen);
+        let shares_column = |l: &&Seen| l.left < right && l.right > left && !is_raised(l, size) && !marks.contains(&l.line);
         let near = seen.iter().filter(shares_column).filter(|l| l.y * up > 0.4 * size);
         near.min_by(|a, b| (a.y * up).total_cmp(&(b.y * up)))
     }
@@ -560,7 +606,11 @@ fn list(scene: &Scene, line: usize) -> Vec<Part> {
 /// The lines of a paragraph or of a single item of a list, without its bullet
 /// if that is a text of its own.
 pub fn piece(scene: &Scene, line: usize) -> Vec<usize> {
-    let around = |l: usize| Some(Flow::of(scene, Flow::of(scene, l).first).lines).filter(|lines| lines.contains(&line));
+    let around = |l: usize| {
+        let flow = Flow::of(scene, l);
+        let flow = if flow.first == l { flow } else { Flow::of(scene, flow.first) };
+        Some(flow.lines).filter(|lines| lines.contains(&line))
+    };
     let own = around(line).unwrap_or(vec![line]);
     if own.len() > 1 {
         return own;
@@ -1431,9 +1481,7 @@ fn is_raised(l: &Seen, size: f64) -> bool {
 fn is_bullet_of(scene: &Scene, bullet: &Seen, line: &Seen) -> bool {
     let gap = (line.left - bullet.right) / line.size;
     let is_beside = (bullet.y - line.y).abs() < 0.5 * line.size && (0.0..5.0).contains(&gap);
-    let text = || scene.text(bullet.line, 0..scene.lines[bullet.line].units.len());
-    // Fonts with symbols can have any letter for it.
-    is_beside && (is_bullet(text().trim()) || text().trim().chars().count() == 1)
+    is_beside && scene.facts()[bullet.line].is_like_bullet
 }
 
 /// Whether a line is nothing but a bullet, and not just any single letter.
@@ -1477,13 +1525,15 @@ fn starts_item(scene: &Scene, line: usize) -> bool {
 /// Lines with the same left edge and spacing around `me`, from top to bottom,
 /// and the distance between them. With `is_first`, nothing above counts.
 fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usize>, Option<f64>) {
-    let is_mark = |l: &Seen| seen.iter().any(|o| o.mark == Some(l.line));
+    let marks = marks_of(seen);
     let closest = |i: usize, up: f64, aside: f64, fits: &dyn Fn(usize) -> bool| {
         let a = &seen[i];
-        let shares_column = |b: &Seen| b.left < a.right + aside && b.right > a.left - aside && !is_raised(b, size) && !is_mark(b);
-        let near = seen.iter().enumerate().filter(|(k, b)| shares_column(b) && fits(*k));
-        let near = near.map(|(k, b)| (k, (b.y - a.y) * up)).filter(|(_, d)| *d > 0.4 * size);
-        near.min_by(|a, b| a.1.total_cmp(&b.1))
+        let shares_column = |b: &Seen| {
+            b.left < a.right + aside && b.right > a.left - aside && !is_raised(b, size) && !marks.contains(&b.line)
+        };
+        let near = seen.iter().enumerate().map(|(k, b)| (k, (b.y - a.y) * up)).filter(|(_, d)| *d > 0.4 * size);
+        // `fits` can take long, so it comes last.
+        near.filter(|(k, _)| shares_column(&seen[*k]) && fits(*k)).min_by(|a, b| a.1.total_cmp(&b.1))
     };
     // A typed line knows that it belongs to one above, even if something else
     // got in between. A single letter may be left of an indented line.

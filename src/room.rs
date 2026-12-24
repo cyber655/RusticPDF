@@ -10,6 +10,7 @@ use crate::flow::piece;
 use crate::geom::{Affine, Quad};
 use crate::scene::{Bounds, Line, OpRef, Scene};
 use lopdf::{Dictionary, Object};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// Something on the page that moves as a whole.
@@ -264,9 +265,8 @@ impl<'a> Page<'a> {
     fn take_footer(&mut self, near: &[Rc<Scene>], size: f64) -> Option<f64> {
         let (low, height) = (self.edges.y0, self.height());
         let zone = low + FOOTER_ZONE * height;
-        let mut top: Option<f64> = None;
-        for item in &self.items {
-            let Element::Line(i) = item.element else { continue };
+        let is_footer = |item: &&Item| {
+            let Element::Line(i) = item.element else { return false };
             let l = &self.scene.lines[i];
             let text = self.scene.text(i, 0..l.units.len());
             // Apart from the text above, and very low or in small print.
@@ -276,10 +276,12 @@ impl<'a> Page<'a> {
             let is_footer = is_page_number(&text) || is_repeated(l, &text, near) || small && space > 1.2 * size;
             // Not the end of a paragraph that begins further up.
             let inside = |l: &usize| line_area(&self.scene.lines[*l], &self.inverse).y1 < zone;
-            if item.area.y1 < zone && is_footer && piece(self.scene, i).iter().all(inside) {
-                top = Some(top.map_or(item.area.y1, |t| t.max(item.area.y1)));
-            }
-        }
+            is_footer && piece(self.scene, i).iter().all(inside)
+        };
+        // From the top, because looking at a paragraph takes long on a full page.
+        let mut low_lines: Vec<&Item> = self.items.iter().filter(|i| i.area.y1 < zone).collect();
+        low_lines.sort_by(|a, b| b.area.y1.total_cmp(&a.area.y1));
+        let mut top = low_lines.into_iter().find(is_footer).map(|i| i.area.y1);
         // The line above a footer belongs to it.
         if let Some(t) = &mut top {
             for item in &self.items {
@@ -327,21 +329,27 @@ fn is_repeated(line: &Line, text: &str, near: &[Rc<Scene>]) -> bool {
 
 /// Join groups of items that are on top of each other or side by side.
 fn units(groups: Vec<Vec<Item>>) -> Vec<Unit> {
-    let unit = |items: Vec<Item>| Unit { area: union(items.iter().map(|i| i.area)), items };
-    let mut rest: Vec<Unit> = groups.into_iter().map(unit).collect();
-    rest.sort_by(|a, b| b.area.y1.total_cmp(&a.area.y1));
-    let mut out: Vec<Unit> = vec![];
-    for mut u in rest {
+    let unit = |items: Vec<Item>| (union(items.iter().map(|i| i.area)), VecDeque::from(items));
+    let mut rest: Vec<(Bounds, VecDeque<Item>)> = groups.into_iter().map(unit).collect();
+    rest.sort_by(|a, b| b.0.y1.total_cmp(&a.0.y1));
+    let mut out: Vec<(Bounds, VecDeque<Item>)> = vec![];
+    for (mut area, mut items) in rest {
         // Joining makes a unit larger, so it may now reach others.
-        while let Some(i) = out.iter().rposition(|o| share_y(&o.area, &u.area)) {
-            let o = out.remove(i);
-            u.items.extend(o.items);
-            u.area = union([u.area, o.area]);
+        while let Some(i) = out.iter().rposition(|o| share_y(&o.0, &area)) {
+            let (other, mut behind) = out.remove(i);
+            // The shorter list moves: a drawing can have thousands of parts.
+            if items.len() < behind.len() {
+                items.into_iter().rev().for_each(|i| behind.push_front(i));
+                items = behind;
+            } else {
+                items.append(&mut behind);
+            }
+            area = union([area, other]);
         }
-        out.push(u);
+        out.push((area, items));
     }
-    out.sort_by(|a, b| b.area.y1.total_cmp(&a.area.y1));
-    out
+    out.sort_by(|a, b| b.0.y1.total_cmp(&a.0.y1));
+    out.into_iter().map(|(area, items)| Unit { area, items: items.into() }).collect()
 }
 
 impl Room {

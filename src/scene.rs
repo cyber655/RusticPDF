@@ -2,14 +2,14 @@
 //! (made of runs and glyphs) and pictures, including those nested in forms.
 
 use crate::document::{PageBox, PageContent, Pdf, Resolve, name_of, num_of};
-use crate::flow::paragraph;
+use crate::flow::{LineFacts, facts_of, paragraph};
 use crate::font::{Code, Font, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::lexer::{Op, Token, parse};
 use crate::pdfium::StdWidths;
 use crate::shape::{self, Shape};
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -261,6 +261,8 @@ pub struct Scene {
     pub drawings: Vec<Drawing>,
     /// The paragraphs of the lines somebody has asked for, see [`Scene::paragraph`].
     paragraphs: RefCell<HashMap<usize, Vec<usize>>>,
+    /// See [`Scene::facts`].
+    facts: OnceCell<Vec<LineFacts>>,
 }
 
 #[derive(Clone)]
@@ -391,6 +393,7 @@ impl Scene {
                 pictures: vec![],
                 drawings: vec![],
                 paragraphs: RefCell::default(),
+                facts: OnceCell::new(),
             },
         };
         let gfx = Gfx {
@@ -424,6 +427,11 @@ impl Scene {
 
     pub fn text(&self, line: usize, units: Range<usize>) -> String {
         self.lines[line].units[units].iter().map(|u| &u.text[..]).collect()
+    }
+
+    /// What is needed again and again to find out which lines belong together.
+    pub(crate) fn facts(&self) -> &[LineFacts] {
+        self.facts.get_or_init(|| facts_of(self))
     }
 
     /// Number of typed line breaks between a line and the one above, if that is
