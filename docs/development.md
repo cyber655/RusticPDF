@@ -16,7 +16,7 @@ cargo clippy --all-targets  # linter, rules are in Cargo.toml
 ./bundle.sh                 # the same for Windows (.zip, installer) and Linux (.tar.gz, .deb)
 ```
 
-`vendor/pdfium` contains PDFium (build 8218, Apple Silicon) from
+`vendor/pdfium` contains PDFium (build 8230, Apple Silicon) from
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries).
 
 [GitHub Actions](../.github/workflows/deploy.yml) tests and builds all systems. It only starts by hand, under
