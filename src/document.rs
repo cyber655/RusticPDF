@@ -17,6 +17,10 @@ use std::sync::Arc;
 /// Upper bound for a single decompressed stream (guards against zip bombs).
 const MAX_STREAM: usize = 512 << 20;
 
+/// The smallest step between the tiles of a pattern that is drawn, in parts of
+/// the size of a tile.
+const MIN_TILE_STEP: f64 = 0.05;
+
 /// Lookups that follow references and treat `null` as absent.
 pub trait Resolve {
     fn deref<'a>(&'a self, o: &'a Object) -> &'a Object;
@@ -961,9 +965,26 @@ impl<'a> Copier<'a> {
             Object::Stream(s) => {
                 let mut copy = s.clone();
                 copy.dict = self.map_dict(&s.dict);
+                if self.for_display {
+                    self.widen_steps(&s.dict, &mut copy.dict);
+                }
                 Object::Stream(copy)
             }
             other => other.clone(),
+        }
+    }
+
+    /// PDFium draws every tile of a pattern. If they are almost on top of each
+    /// other, that would go on for hours, and nothing else could be drawn.
+    fn widen_steps(&self, tile: &Dictionary, copy: &mut Dictionary) {
+        let Some(Object::Array(sides)) = self.src.look(tile, b"BBox") else { return };
+        let sides: Vec<f64> = sides.iter().filter_map(|o| num_of(Some(self.src.deref(o)))).collect();
+        let [x0, y0, x1, y1] = sides[..] else { return };
+        for (key, size) in [(&b"XStep"[..], x1 - x0), (b"YStep", y1 - y0)] {
+            let least = MIN_TILE_STEP * size.abs();
+            if let Some(step) = num_of(self.src.look(tile, key)).filter(|s| s.abs() < least) {
+                copy.set(key, least.copysign(step));
+            }
         }
     }
 

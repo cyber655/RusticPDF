@@ -401,6 +401,26 @@ fn parts_that_only_pdfium_can_read_are_kept() {
     }
 }
 
+/// PDFium would draw 90 billion tiles.
+#[test]
+fn patterns_with_tiny_steps_are_drawn_in_time() {
+    let bytes = raw(&[
+        "<</Type /Catalog /Pages 2 0 R>>",
+        "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+        "<</Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources <</Pattern <</P 5 0 R>>>>>>",
+        "<</Length 40>>\nstream\n/Pattern cs /P scn 0 0 300 300 re f     \nendstream",
+        "<</PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 0.001 /YStep 0.001 /Resources <<>> /Length 14>>\n\
+         stream\n0 0 10 10 re f\nendstream",
+    ]);
+    let pdf = open(&bytes);
+    let image = render(pdf.single_page(pdf.pages()[0]), 0, (300.0, 300.0));
+    assert!(image.rgba.as_chunks::<4>().0.iter().all(|p| p[0] < 64));
+    // Only for the screen. The file stays as it is.
+    let saved = open(&pdf.to_bytes().unwrap());
+    let step = saved.doc.get_object((5, 0)).unwrap().as_stream().unwrap().dict.get(b"XStep").unwrap();
+    assert!((step.as_float().unwrap() - 0.001).abs() < 1e-6);
+}
+
 #[test]
 fn rotated_pages_map_to_the_screen() {
     let pdf = open(FORMS);
