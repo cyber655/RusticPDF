@@ -363,6 +363,44 @@ fn broken_files_give_errors_or_are_repaired() {
     assert_eq!(pdf.pages().len(), 2);
 }
 
+/// A PDF with exactly these objects, the first of which is the catalog.
+fn raw(objects: &[&str]) -> Vec<u8> {
+    let (mut out, mut table) = (String::from("%PDF-1.7\n"), String::from("0000000000 65535 f \n"));
+    for (i, o) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    let (n, start) = (objects.len() + 1, out.len());
+    out += &format!("xref\n0 {n}\n{table}trailer\n<</Size {n}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n");
+    out.into_bytes()
+}
+
+/// The parser leaves them out without an error. Saving used to lose them for good.
+#[test]
+fn parts_that_only_pdfium_can_read_are_kept() {
+    let content = "BT /F 20 Tf 10 20 Td (Still here) Tj ET";
+    let with_length = format!("<</Length {}>>\nstream\n{content}\nendstream", content.len());
+    let without_length = format!("<<>>\nstream\n{content}\nendstream");
+    let font = "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding>>";
+    // A name must not contain a space.
+    let bad_font = "<</Type /Font /Subtype /Type1 /BaseFont /Times New,Roman /Encoding /WinAnsiEncoding>>";
+    for (content, font) in [(&with_length, font), (&without_length, font), (&with_length, bad_font)] {
+        let bytes = raw(&[
+            "<</Type /Catalog /Pages 2 0 R>>",
+            "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+            "<</Type /Page /Parent 2 0 R /MediaBox [0 0 200 50] /Contents 4 0 R /Resources <</Font <</F 5 0 R>>>>>>",
+            content,
+            font,
+        ]);
+        let pdf = open(&bytes);
+        assert_eq!(lines(&scene(&pdf, 0)), ["Still here"], "{content} {font}");
+        let before = render(bytes, 0, (200.0, 50.0));
+        assert!(diff(&pdf, 0, &before, &blank(&before), &[]) > 100);
+        assert_eq!(diff(&pdf, 0, &before, &shot(&pdf, 0), &[]), 0);
+        assert_eq!(lines(&scene(&open(&pdf.to_bytes().unwrap()), 0)), ["Still here"]);
+    }
+}
+
 #[test]
 fn rotated_pages_map_to_the_screen() {
     let pdf = open(FORMS);

@@ -5,6 +5,7 @@ use crate::pdfium::Engine;
 use crate::sysfont::SystemFonts;
 use anyhow::{Context, Result, bail};
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+use lopdf::xref::XrefEntry;
 use lopdf::{
     Dictionary, Document, EncryptionState, EncryptionVersion, LoadOptions, Object, ObjectId, Permissions, Stream,
     StringFormat, dictionary,
@@ -216,18 +217,55 @@ impl Pdf {
                 };
             }
         };
-        match Self::parse(bytes, password) {
-            Ok(pdf) if pdf.pages.len() == expected && expected > 0 => Ok(pdf),
-            _ => {
-                let (owned, key) = copy();
-                let mut pdf = Self::parse(&engine.run(move |p| p.repair(&owned, key.as_deref()))?, None)?;
-                pdf.was_restricted = password.is_none() && bytes.windows(8).any(|w| w == b"/Encrypt");
-                if pdf.pages.is_empty() {
-                    bail!("the file contains no pages");
-                }
-                Ok(pdf)
+        let strict = Self::parse(bytes, password).ok().filter(|pdf| pdf.pages.len() == expected && expected > 0);
+        let strict = match strict {
+            Some(pdf) if !pdf.has_unread_parts() => return Ok(pdf),
+            damaged => damaged,
+        };
+        let repair = || {
+            let (owned, key) = copy();
+            let mut pdf = Self::parse(&engine.run(move |p| p.repair(&owned, key.as_deref()))?, None)?;
+            pdf.was_restricted = password.is_none() && bytes.windows(8).any(|w| w == b"/Encrypt");
+            if pdf.pages.is_empty() {
+                bail!("the file contains no pages");
+            }
+            Ok(pdf)
+        };
+        match (repair(), strict) {
+            // Better a file with a gap than none, or one with fewer pages.
+            (Ok(pdf), Some(strict)) if pdf.pages.len() != expected => Ok(strict),
+            (Err(_), Some(strict)) => Ok(strict),
+            (repaired, _) => repaired,
+        }
+    }
+
+    /// Whether the pages need something that is in the file but could not be
+    /// read. It would be missing on the screen, and for good once the file is saved.
+    fn has_unread_parts(&self) -> bool {
+        let is_in_file = |id: &ObjectId| {
+            matches!(self.doc.reference_table.get(id.0), Some(XrefEntry::Normal { .. } | XrefEntry::Compressed { .. }))
+        };
+        // Without a usable length, the parser leaves the content out.
+        let is_unread = |s: &Stream| {
+            s.content.is_empty() && !matches!(self.doc.look(&s.dict, b"Length"), Some(Object::Integer(0)))
+        };
+        let mut seen: HashSet<ObjectId> = self.pages.iter().copied().collect();
+        let mut rest: Vec<&Object> = self.pages.iter().filter_map(|p| self.doc.objects.get(p)).collect();
+        while let Some(o) = rest.pop() {
+            match o {
+                Object::Reference(id) if seen.insert(*id) => match self.doc.objects.get(id) {
+                    Some(o) => rest.push(o),
+                    None if is_in_file(id) => return true,
+                    None => {}
+                },
+                Object::Array(a) => rest.extend(a),
+                Object::Dictionary(d) => rest.extend(d.iter().map(|(_, o)| o)),
+                Object::Stream(s) if is_unread(s) => return true,
+                Object::Stream(s) => rest.extend(s.dict.iter().map(|(_, o)| o)),
+                _ => {}
             }
         }
+        false
     }
 
     pub fn open_path(path: &Path, engine: &Engine) -> Result<Pdf> {
@@ -246,6 +284,15 @@ impl Pdf {
         let was_encrypted = doc.is_encrypted() || doc.encryption_state.is_some();
         if doc.is_encrypted() && doc.encryption_state.is_none() {
             doc.decrypt(password.unwrap_or_default())?;
+        }
+        // The parser does not find the method if it is stored in another place, and
+        // then takes the encrypted data for the content.
+        let is_unknown = |s: &EncryptionState| {
+            let method = s.default_stream_filter();
+            s.version() >= 4 && !method.is_empty() && method != b"Identity" && !s.crypt_filters().contains_key(method)
+        };
+        if doc.encryption_state.as_ref().is_some_and(is_unknown) {
+            bail!("the encryption of the file is not known");
         }
         // Encryption without a password is only there for restrictions.
         let allows_all = |s: &EncryptionState| s.permissions().contains(Permissions::all());
