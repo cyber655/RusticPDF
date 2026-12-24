@@ -1756,6 +1756,22 @@ const PARAGRAPH: [(f64, f64, f64, &str); 4] = [
     (72.0, 600.0, 12.0, "Another paragraph."),
 ];
 
+/// The fields for the size used to raise it to the smallest one that can be chosen.
+#[test]
+fn selecting_something_tiny_does_not_change_it() {
+    let mut h = open_texts("tiny_text", 0, &[(72.0, 700.0, 0.3, "Tiny"), (72.0, 600.0, 12.0, "Normal")]);
+    let p = word(&mut h, "Tiny");
+    click(&mut h, p);
+    h.run_steps(5);
+    assert!(app(&mut h).selected.is_some() && !dirty(&mut h));
+    let mut h = open_page(content_page("tiny_box", 0, "1 0 0 RG 0 1 0 rg 1 w 200 600 0.6 0.6 re B"));
+    let page = scene(&mut h, 0).page;
+    let p = app(&mut h).screen_pos(page, (200.3, 600.3)).unwrap();
+    click(&mut h, p);
+    h.run_steps(5);
+    assert!(app(&mut h).selected.is_some() && !dirty(&mut h));
+}
+
 #[test]
 fn a_full_line_continues_on_the_next_one() {
     let mut h = open_texts("wrap", 0, &PARAGRAPH);

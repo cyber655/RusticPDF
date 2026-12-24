@@ -6,6 +6,7 @@ use crate::geom::{Affine, Point, Quad};
 use crate::scene::{Rgb, Selection};
 use crate::shape::{Kind, Shape, stretch};
 use eframe::egui::{self, Align, Color32, DragValue, Id, Layout, Rect, Response, Ui};
+use std::ops::RangeInclusive;
 
 const ENTER_WIDTH: f32 = 42.0;
 /// Space for the letter at the left end of a field.
@@ -29,6 +30,18 @@ fn top_left(view: &Affine, quad: &Quad) -> Point {
 
 fn points(v: &mut f64) -> DragValue<'_> {
     DragValue::new(v).speed(0.25).max_decimals(2).update_while_editing(false)
+}
+
+/// For a size that can be chosen in this range. What already is smaller or
+/// larger stays that way: the field would otherwise change it by itself.
+fn size_points(v: &mut f64, range: RangeInclusive<f64>) -> DragValue<'_> {
+    let range = range.start().min(*v)..=range.end().max(*v);
+    points(v).range(range)
+}
+
+/// How much larger something gets. The arrow keys can go below zero.
+fn factor(new: f64, old: f64) -> f64 {
+    if new > 0.0 && old > 0.0 { new / old } else { 1.0 }
 }
 
 /// Colors in a PDF are the numbers on the screen, not amounts of light, for
@@ -262,12 +275,12 @@ impl App {
         ui.horizontal(|ui| {
             let field = pair_width(ui);
             let label = if is_line { "" } else { "W" };
-            let mut fields = vec![self.number(ui, field, label, points(&mut width).range(1.0..=20000.0))];
+            let mut fields = vec![self.number(ui, field, label, size_points(&mut width, 1.0..=20000.0))];
             if !is_line {
-                fields.push(self.number(ui, field, "H", points(&mut height).range(1.0..=20000.0)));
+                fields.push(self.number(ui, field, "H", size_points(&mut height, 1.0..=20000.0)));
             }
             if fields.iter().any(Response::changed) {
-                let factors = (width / shape.width.max(1e-6), if is_line { 1.0 } else { height / shape.height.max(1e-6) });
+                let factors = (factor(width, shape.width), if is_line { 1.0 } else { factor(height, shape.height) });
                 // The upper left corner stays, as with the position.
                 self.apply("Resize", stretch(&shape.quad(), factors, (0.0, 1.0)));
             }
@@ -276,9 +289,9 @@ impl App {
         if let Some(old) = shape.thickness {
             section(ui, if is_line { "Thickness (pt)" } else { "Line thickness (pt)" });
             let mut new = old;
-            let r = self.number(ui, pair_width(ui), "", points(&mut new).range(0.1..=100.0).speed(0.05));
+            let r = self.number(ui, pair_width(ui), "", size_points(&mut new, 0.1..=100.0).speed(0.05));
             if r.changed() {
-                self.set_style("Thickness", |s| s.thickness = Some(new));
+                self.set_style("Thickness", |s| s.thickness = Some(new.max(0.0)));
             }
             self.finish_typed(&r);
         }
@@ -367,10 +380,10 @@ impl App {
                 let width = pair_width(ui);
                 let mut fields = vec![];
                 let label = if is_text { "" } else { "W" };
-                fields.push((self.number(ui, width, label, points(&mut size).range(0.5..=20000.0)), size / p.size.max(1e-6)));
+                fields.push((self.number(ui, width, label, size_points(&mut size, 0.5..=20000.0)), factor(size, p.size)));
                 if !is_text {
-                    let r = self.number(ui, width, "H", points(&mut height).range(0.5..=20000.0));
-                    fields.push((r, height / p.height.max(1e-6)));
+                    let r = self.number(ui, width, "H", size_points(&mut height, 0.5..=20000.0));
+                    fields.push((r, factor(height, p.height)));
                 }
                 for (r, k) in &fields {
                     if r.changed() {
