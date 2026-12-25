@@ -1,14 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-<!-- The app icon. icon.png, icon.icns and icon.ico are made from this file. Below 64 pixels they leave out "Rustic" and
-show the rest larger, below 48 also without the two lines, and at 16 pixels there is only the P. -->
-<rect x="100" y="100" width="824" height="824" rx="185" fill="#B3302C"/>
-<path d="M328.8 278.7V192.7H354.6A24.1 24.1 0 0 1 354.6 240.9H328.8M353.7 240.9L378.7 278.7M408.1 225.7V254.9A23.9 23.9 0 0 0 455.8 254.9V225.7M526.5 225.7H498.4A13.2 13.2 0 0 0 498.4 252.2H514.3A13.2 13.2 0 0 1 514.3 278.7H485.1M556.9 225.7H591.9M569.7 192.7V256.5A22.3 22.3 0 0 0 591.9 278.7H594M623.4 225.7V278.7M623.4 192.7h.01M695.2 225.7H679.3A26.5 26.5 0 0 0 679.3 278.7H695.2" fill="none" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
-<g transform="translate(55.3 120.9) scale(0.88)">
-<path d="M344 256H546V378A58 58 0 0 0 604 436H738V470A172 172 0 0 1 566 642H476V774A44 44 0 0 1 432 818H344A44 44 0 0 1 300 774V300A44 44 0 0 1 344 256Z" fill="#fff"/>
-<path d="M586 256L738 396H626A40 40 0 0 1 586 356Z" fill="#fff"/>
-<rect x="364" y="480" width="256" height="34" rx="17" fill="#B3302C"/>
-<rect x="364" y="552" width="176" height="34" rx="17" fill="#B3302C"/>
-<path d="M526 682H566A68 68 0 0 1 566 818H526A10 10 0 0 1 516 808V692A10 10 0 0 1 526 682ZM556 716V784H566A34 34 0 0 0 566 716Z" fill="#fff"/>
-<path d="M666 682H728A10 10 0 0 1 738 692V706A10 10 0 0 1 728 716H696V735H718A10 10 0 0 1 728 745V759A10 10 0 0 1 718 769H696V808A10 10 0 0 1 686 818H666A10 10 0 0 1 656 808V692A10 10 0 0 1 666 682Z" fill="#fff"/>
-</g>
+<!-- The app icon: a crab, as in Rust, that looks over a page. icon.png, icon.icns and icon.ico are made from this file. Below 64
+pixels the eyes are larger and there are only two lines. At 24 and 16 pixels everything is on whole pixels, at 16 with one line.
+The tile is open below the page, or its red would shine through at the edge. -->
+<path d="M285 100H739A185 185 0 0 1 924 285V739A185 185 0 0 1 739 924H724V860H300V924H285A185 185 0 0 1 100 739V285A185 185 0 0 1 285 100Z" fill="#B3302C"/>
+<path d="M262 400Q262 540 380 590M762 400Q762 540 644 590" fill="none" stroke="#F3B9B2" stroke-width="54" stroke-linecap="round"/>
+<path d="M346 640V530A166 150 0 0 1 678 530V640Z" fill="#F3B9B2"/>
+<path d="M446 420V330M578 420V330" fill="none" stroke="#F3B9B2" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M257 381L336 329A86 86 0 1 1 262 286Z" fill="#F3B9B2" stroke="#F3B9B2" stroke-width="18" stroke-linejoin="round"/>
+<path d="M767 381L762 286A86 86 0 1 1 688 329Z" fill="#F3B9B2" stroke="#F3B9B2" stroke-width="18" stroke-linejoin="round"/>
+<circle cx="446" cy="308" r="62" fill="#fff"/>
+<circle cx="446" cy="314" r="30" fill="#B3302C"/>
+<circle cx="578" cy="308" r="62" fill="#fff"/>
+<circle cx="578" cy="314" r="30" fill="#B3302C"/>
+<path d="M344 518H680A76 76 0 0 1 756 594V850H268V594A76 76 0 0 1 344 518Z" fill="#B3302C"/>
+<path d="M344 540H680A54 54 0 0 1 734 594V924H290V594A54 54 0 0 1 344 540Z" fill="#fff"/>
+<rect x="366" y="640" width="292" height="36" rx="18" fill="#B3302C"/>
+<rect x="366" y="720" width="292" height="36" rx="18" fill="#B3302C"/>
+<rect x="366" y="800" width="180" height="36" rx="18" fill="#B3302C"/>
 </svg>
