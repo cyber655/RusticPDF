@@ -54,6 +54,8 @@ const SURE: f32 = 0.8;
 const CLEARLY: f64 = 0.6;
 /// Above this, a font is not the right one, just a similar one.
 const SIMILAR: f64 = 0.1;
+/// Letters with more rows of pixels are first compared at half the size.
+const MANY_ROWS: usize = 32;
 /// Some letters alone that are that small, compared to the rest of the page, are
 /// rather other signs that were read as letters.
 const TINY: f64 = 0.6;
@@ -513,19 +515,19 @@ impl Measured {
         // them, letters of the line above would be taken for a part of this one.
         let rough = Letters::find(&strip, &frame, (0.0, length), size)?;
         let shape = rough.straight(&strip);
-        let fits = (0..faces.len()).filter_map(|f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
-        let fit = fits.min_by(|a, b| a.error.total_cmp(&b.error)).context("No suitable font was found on this computer")?;
+        let fits = for_each(faces, |f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
+        let fit = fits.into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).context("No suitable font was found on this computer")?;
         let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
         let letters = Letters::find(&strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
         let shape = letters.straight(&strip);
         let reserve = letters.reserve(&strip);
-        let look = |(i, f): (usize, &Face)| {
+        let look = |i: usize| {
             let fit = Fit::of_line(fonts, faces, i, &shape, &line.words, fit.size)?;
-            let error = fit.error * doubt(f.style, f64::from(strength(fit.ink)), reserve);
+            let error = fit.error * doubt(faces[i].style, f64::from(strength(fit.ink)), reserve);
             let (size, is_spaced) = (fit.size, fit.spacing != 0.0);
             Some(Look { face: i, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
         };
-        let fits = faces.iter().enumerate().map(look).collect();
+        let fits = for_each(faces, look);
         let to_page = Affine::translate(left as f64, top as f64);
         let (patch, patch_place) = letters.patch(&strip);
         let (color, paper) = letters.color(&strip);
@@ -1126,6 +1128,41 @@ impl Raster {
         self.values = out;
     }
 
+    /// Half as wide and high.
+    fn halved(&self) -> Raster {
+        let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let mut values = vec![0.0; width * height];
+        for (y, row) in self.values.chunks_exact(self.width).enumerate() {
+            for (x, value) in row.iter().enumerate() {
+                values[y / 2 * width + x / 2] += value / 4.0;
+            }
+        }
+        Raster { x0: self.x0 / 2.0, y0: self.y0 / 2.0, width, height, values }
+    }
+
+    /// How much this and other letters share if those are moved up by some rows. Both
+    /// have the same width.
+    fn shared(&self, other: &Raster, up: isize) -> f32 {
+        let rows = self.values.chunks_exact(self.width).enumerate();
+        let other_row = |i: usize| {
+            let row = usize::try_from(i as isize - up).ok().filter(|r| *r < other.height)?;
+            Some(&other.values[row * other.width..][..other.width])
+        };
+        rows.filter_map(|(i, row)| Some((row, other_row(i)?))).flat_map(|(a, b)| a.iter().zip(b)).map(|(a, b)| a * b).sum()
+    }
+
+    /// By how many rows to move other letters up so that both share the most, and how
+    /// much that is. To try every row would take seconds for the letters of a title.
+    fn best_place(&self, other: &Raster) -> Option<(isize, f32)> {
+        let ups = if self.height > MANY_ROWS {
+            let near = 2 * self.halved().best_place(&other.halved())?.0;
+            near - 3..near + 4
+        } else {
+            1 - other.height as isize..self.height as isize
+        };
+        ups.map(|up| (up, self.shared(other, up))).max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     /// From the lowest to the highest ink.
     fn ink_height(&self) -> f64 {
         let has_ink = |row: &[f32]| row.iter().any(|v| *v > INK);
@@ -1228,6 +1265,22 @@ fn doubt(style: Style, strength: f64, reserve: f64) -> f64 {
     too_thin * too_pale * if style.bold || style.italic { UNUSUAL } else { 1.0 }
 }
 
+/// The results for the numbers of all fonts, in their order. Somebody may be waiting for
+/// them, so some threads share the work.
+fn for_each<T: Send>(faces: &[Face], of: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    const THREADS: usize = 4;
+    let numbers: Vec<usize> = (0..faces.len()).collect();
+    let of = &of;
+    std::thread::scope(|scope| {
+        let part = |part: &[usize]| {
+            let part = part.to_vec();
+            scope.spawn(move || part.into_iter().map(of).collect::<Vec<T>>())
+        };
+        let parts: Vec<_> = numbers.chunks(faces.len().div_ceil(THREADS).max(1)).map(part).collect();
+        parts.into_iter().flat_map(|p| p.join().expect("comparing fonts does not fail")).collect()
+    })
+}
+
 /// How the text of a line fits to it in some font.
 struct Fit {
     size: f64,
@@ -1312,19 +1365,9 @@ impl Fit {
         own.fill(&edges);
         let ink = shown.values.iter().sum::<f32>() / own.values.iter().sum::<f32>().max(1e-6);
         own.blur();
-        // How much both share if the own letters are moved up by some rows.
-        let shared = |own: &Raster, up: isize| -> f32 {
-            let rows = shown.values.chunks_exact(shown.width).enumerate();
-            let own_row = |i: usize| {
-                let row = usize::try_from(i as isize - up).ok().filter(|r| *r < own.height)?;
-                Some(&own.values[row * own.width..][..own.width])
-            };
-            rows.filter_map(|(i, row)| Some((row, own_row(i)?))).flat_map(|(a, b)| a.iter().zip(b)).map(|(a, b)| a * b).sum()
-        };
-        let ups = 1 - own.height as isize..shown.height as isize;
-        let (up, most) = ups.map(|up| (up, shared(&own, up))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let (up, most) = shown.best_place(&own)?;
         // The top of the curve through the best one and those beside it.
-        let (below, above) = (shared(&own, up - 1), shared(&own, up + 1));
+        let (below, above) = (shown.shared(&own, up - 1), shown.shared(&own, up + 1));
         let bend = 2.0 * most - below - above;
         let beside = if bend > 0.0 { f64::from((above - below) / (2.0 * bend)).clamp(-0.5, 0.5) } else { 0.0 };
         let baseline = shown.y0 - own.y0 + up as f64 + beside;
@@ -1333,7 +1376,7 @@ impl Fit {
         let whole = length(shown);
         let mut alike = 0.0f32;
         for _ in 0..6 {
-            alike = alike.max(shared(&own, up) / (whole * length(&own)).max(1e-6));
+            alike = alike.max(shown.shared(&own, up) / (whole * length(&own)).max(1e-6));
             own.blur();
         }
         Some(Fit { size, spacing, baseline, words: words.to_vec(), starts, widths, places, error: f64::from(1.0 - alike), ink })
