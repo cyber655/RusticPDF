@@ -46,7 +46,7 @@ fn zoom_factor(typed: &str) -> Option<f32> {
     Some((percent / 100.0).clamp(MIN_ZOOM, MAX_ZOOM))
 }
 
-fn mark_all(ui: &Ui, field: egui::Id, text: &str) {
+pub(super) fn mark_all(ui: &Ui, field: egui::Id, text: &str) {
     if let Some(mut state) = TextEditState::load(ui.ctx(), field) {
         state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
         state.store(ui.ctx(), field);

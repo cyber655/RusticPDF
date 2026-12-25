@@ -1112,6 +1112,8 @@ fn empty_pages_are_added_with_a_right_click() {
     right_click(&mut h, Pos2::new(90.0, 330.0));
     shot(&mut h, "31_add_page");
     h.get_by_label("Add empty page").click();
+    h.run_steps(4);
+    h.get_by_label("Same size as this page").click();
     settle(&mut h);
     shot(&mut h, "32_page_added");
     assert!(h.query_by_label("Add empty page").is_none(), "the menu is closed");
@@ -1135,8 +1137,15 @@ fn empty_pages_are_added_with_the_button_below_the_list() {
     let buttons = ["Add PDF…", "New page", "Delete the selected pages"];
     let places = buttons.map(|b| h.get_by_label(b).rect());
     assert!(places.windows(2).all(|p| p[0].right() <= p[1].left()), "side by side: {places:?}");
-    h.get_by_label("New page").click();
-    settle(&mut h);
+    let add = |h: &mut Ui, size: &str| {
+        h.get_by_label("New page").click();
+        h.run_steps(4);
+        shot(h, "33_page_sizes");
+        h.get_by_label(size).click();
+        settle(h);
+        assert!(h.query_by_label(size).is_none(), "the menu is closed");
+    };
+    add(&mut h, "Same size as this page");
     shot(&mut h, "33_new_page");
     let current = app(&mut h).current_index();
     let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
@@ -1144,6 +1153,9 @@ fn empty_pages_are_added_with_the_button_below_the_list() {
     assert_eq!(pdf.pages(), [old[0], old[1], new, old[2]], "right after the page in view");
     assert_eq!(pdf.page_box(new), pdf.page_box(old[1]));
     assert_eq!(current, 2, "the new page is in view");
+    add(&mut h, "A5");
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    assert_eq!((pdf.pages().len(), pdf.page_box(pdf.pages()[3]).size()), (5, (419.53, 595.28)));
 
     // As narrow as the list gets.
     let edge = Pos2::new(app(&mut h).page_area().left() - 1.0, 400.0);
@@ -1156,6 +1168,44 @@ fn empty_pages_are_added_with_the_button_below_the_list() {
     let places = buttons.map(|b| h.get_by_label(b).rect());
     assert!(places.windows(2).all(|p| p[0].right() <= p[1].left()), "side by side: {places:?}");
     assert!(places[2].right() <= list);
+}
+
+#[test]
+fn an_empty_page_can_have_any_size() {
+    let (mut h, old) = open_blank("custom_size", &[(595, 842), (300, 842)]);
+    let ask = |h: &mut Ui| {
+        h.get_by_label("New page").click();
+        h.run_steps(4);
+        h.get_by_label("Custom size…").click();
+        settle(h);
+    };
+    ask(&mut h);
+    shot(&mut h, "35_custom_size");
+    // What is filled in gets replaced.
+    h.event(Event::Text("160".into()));
+    h.run_steps(2);
+    keys(&mut h, Key::Tab, 1);
+    h.event(Event::Text("90,5".into()));
+    h.run_steps(2);
+    keys(&mut h, Key::Enter, 1);
+    settle(&mut h);
+    assert!(h.query_by_label("Add page").is_none(), "the window is closed");
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    let new = pdf.pages()[1];
+    assert_eq!(pdf.pages(), [old[0], new, old[1]]);
+    assert_eq!(pdf.page_box(new).size(), (453.54, 256.54));
+    // The size of the page in view is filled in, and stays the same in another unit.
+    ask(&mut h);
+    h.get_by_label("pt").click();
+    settle(&mut h);
+    h.get_by_label("Add page").click();
+    settle(&mut h);
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    assert_eq!((pdf.pages().len(), pdf.page_box(pdf.pages()[2])), (4, pdf.page_box(new)));
+    ask(&mut h);
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert_eq!(page_count(&mut h), 4);
 }
 
 /// Where the numbers below the pages in the list are, by page.
@@ -4727,6 +4777,9 @@ fn the_window_has_menus_where_the_screen_has_none() {
     choose(&mut h, &["Delete"]);
     assert_eq!(lines(&mut h, 0).len(), old.len() - 1);
     assert!(h.query_by_label("Cut").is_none(), "the menu closes");
+    choose(&mut h, &["Edit", "Add Empty Page", "A4 (landscape)"]);
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    assert_eq!(pdf.page_box(pdf.pages()[1]).size(), (841.89, 595.28));
     choose(&mut h, &["File", "Exit"]);
     assert!(h.query_by_label("Don't save").is_some());
     choose(&mut h, &["Cancel", "Settings", "Select Text By"]);

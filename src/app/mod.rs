@@ -15,6 +15,7 @@ mod handwriting;
 mod history;
 pub mod install;
 mod marks;
+mod page_size;
 mod panel;
 mod password;
 mod platform;
@@ -134,6 +135,8 @@ pub struct App {
     about: Option<about::About>,
     /// The window that asks for a password, while it is open.
     password_window: Option<password::PasswordWindow>,
+    /// The window that asks for the size of a new page, while it is open.
+    size_window: Option<page_size::SizeWindow>,
     /// The connection to the menus at the top of the screen.
     menu: Option<commands::Menu>,
     /// Files that somebody opens with the app while it runs.
@@ -221,6 +224,7 @@ impl App {
             default_app: default_app::DefaultApp::default(),
             about: None,
             password_window: None,
+            size_window: None,
             menu: None,
             files: None,
             menus_in_window: !cfg!(target_os = "macos"),
@@ -292,7 +296,7 @@ impl App {
                 self.known_sides = text_box::KnownSides::default();
                 (self.selected, self.adjust, self.editor) = (None, None, None);
                 self.placing_text = false;
-                (self.handwriting, self.password_window) = (None, None);
+                (self.handwriting, self.password_window, self.size_window) = (None, None, None);
                 (self.search, self.drawing, self.form_editor) = (None, None, None);
                 self.recognition = None;
                 self.canvas = CanvasState::default();
@@ -321,7 +325,7 @@ impl App {
 
     /// The same, but without the question at the start, which can wait.
     fn has_urgent_window(&self) -> bool {
-        self.confirm.is_some() || self.about.is_some() || self.password_window.is_some()
+        self.confirm.is_some() || self.about.is_some() || self.password_window.is_some() || self.size_window.is_some()
     }
 
     /// Whether there is a bar at the top of the pages for what is being added.
@@ -952,6 +956,7 @@ impl App {
         self.confirm_dialog();
         self.about_window();
         self.show_password_window();
+        self.page_size_window();
         self.default_app_window();
         self.show_message(ui);
         self.update_title();

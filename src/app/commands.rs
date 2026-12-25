@@ -3,7 +3,9 @@
 
 use super::updates::Reason;
 use super::clipboard::{COPY, PASTE};
+use super::page_size::SizeEntry;
 use super::{App, FIND, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme, website};
+use crate::document::PageSize;
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
 use std::cell::Cell;
@@ -30,6 +32,8 @@ pub enum Command {
     Delete,
     Find,
     RecognizeText,
+    /// After the page in view.
+    AddPage(SizeEntry),
     RotateLeft,
     RotateRight,
     ZoomIn,
@@ -60,6 +64,10 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Line,
         Entry("Print…", Some(PRINT), Command::Print),
     ];
+    let add_page = |name, size| Entry(name, None, Command::AddPage(size));
+    let mut sizes = vec![add_page("Same Size as Current Page", SizeEntry::Size(PageSize::Same)), Line];
+    sizes.extend(PageSize::PAPER.map(|(name, size)| add_page(name, SizeEntry::Size(size))));
+    sizes.extend([Line, add_page("Custom Size…", SizeEntry::Custom)]);
     let edit = vec![
         Entry("Undo", Some(UNDO), Command::Undo),
         Entry("Redo", Some(REDO), Command::Redo),
@@ -72,6 +80,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Find…", Some(FIND), Command::Find),
         Entry("Recognize Text in Scans", None, Command::RecognizeText),
         Line,
+        Menu("Add Empty Page", sizes),
         Entry("Rotate Page Left", Some(ROTATE_LEFT), Command::RotateLeft),
         Entry("Rotate Page Right", Some(ROTATE_RIGHT), Command::RotateRight),
     ];
@@ -238,6 +247,7 @@ impl App {
             Command::Copy => self.ctx.input_mut(|i| i.events.push(Event::Copy)),
             Command::Find => self.start_search(),
             Command::RecognizeText => self.recognize_all(),
+            Command::AddPage(size) => self.add_page_here(size),
             Command::RotateLeft => self.rotate_pages(-90),
             Command::RotateRight => self.rotate_pages(90),
             // The text comes back as an event.

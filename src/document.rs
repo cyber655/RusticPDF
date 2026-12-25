@@ -113,6 +113,28 @@ pub struct PageBox {
     pub rotate: i64,
 }
 
+/// How large a new page is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageSize {
+    /// Like the page before it, and turned the same way.
+    Same,
+    /// Width and height in PDF points.
+    Points(f64, f64),
+}
+
+impl PageSize {
+    /// The sizes that paper usually has.
+    pub const PAPER: [(&'static str, Self); 7] = [
+        ("A3", Self::Points(841.89, 1190.55)),
+        ("A4", Self::Points(595.28, 841.89)),
+        ("A4 (landscape)", Self::Points(841.89, 595.28)),
+        ("A5", Self::Points(419.53, 595.28)),
+        ("Letter", Self::Points(612.0, 792.0)),
+        ("Letter (landscape)", Self::Points(792.0, 612.0)),
+        ("Legal", Self::Points(612.0, 1008.0)),
+    ];
+}
+
 /// What a page consists of.
 pub struct PageContent {
     pub data: Vec<u8>,
@@ -612,12 +634,19 @@ impl Pdf {
         }
     }
 
-    /// Insert an empty page after another one, with the same size and rotation.
-    pub fn add_page(&mut self, after: ObjectId) -> ObjectId {
+    /// Insert an empty page after another one.
+    pub fn add_page(&mut self, after: ObjectId, size: PageSize) -> ObjectId {
         let mut page = dictionary! { "Type" => "Page", "Resources" => Dictionary::new() };
-        for key in [&b"MediaBox"[..], b"CropBox", b"Rotate", b"UserUnit"] {
-            if let Ok(v) = self.page_dict(after).get(key) {
-                page.set(key, v.clone());
+        match size {
+            PageSize::Same => {
+                for key in [&b"MediaBox"[..], b"CropBox", b"Rotate", b"UserUnit"] {
+                    if let Ok(v) = self.page_dict(after).get(key) {
+                        page.set(key, v.clone());
+                    }
+                }
+            }
+            PageSize::Points(width, height) => {
+                page.set("MediaBox", [0.0, 0.0, width, height].map(Object::from).to_vec());
             }
         }
         let id = self.add(page);

@@ -1,6 +1,6 @@
 //! End-to-end tests: edit, save, reload, render – and compare pixels.
 
-use rusticpdf::document::{Pdf, Resolve};
+use rusticpdf::document::{PageSize, Pdf, Resolve};
 use rusticpdf::edit;
 use rusticpdf::geom::{Affine, Quad, quad_contains, quad_of};
 use rusticpdf::pdfium::{Engine, Image, PasswordNeeded, View};
@@ -323,7 +323,7 @@ fn an_empty_page_can_be_written_on_and_saved() {
     dict.set("Rotate", 90);
     pdf.set(first, dict);
     pdf.commit("turn");
-    let new = pdf.add_page(first);
+    let new = pdf.add_page(first, PageSize::Same);
     assert_eq!((pdf.pages().len(), pdf.pages()[1]), (3, new));
     assert_eq!(pdf.page_box(new), pdf.page_box(first));
     assert!(pdf.commit("add"));
@@ -334,6 +334,21 @@ fn an_empty_page_can_be_written_on_and_saved() {
     let saved = open(&pdf.to_bytes().unwrap());
     assert_eq!((saved.pages().len(), lines(&scene(&saved, 1))), (3, vec![edit::PLACEHOLDER.to_string()]));
     assert_ne!(lines(&scene(&saved, 0)), lines(&scene(&saved, 1)), "the first page is not affected");
+}
+
+#[test]
+fn an_empty_page_in_a_paper_size_takes_nothing_from_the_page_before() {
+    let mut pdf = open(FORMS);
+    let first = pdf.pages()[0];
+    pdf.rotate_pages(&HashSet::from([first]), 90);
+    for (name, size) in PageSize::PAPER {
+        let PageSize::Points(width, height) = size else { panic!("{name} has no size") };
+        pdf.add_page(first, size);
+        assert!(pdf.commit("add"));
+        let saved = open(&pdf.to_bytes().unwrap());
+        let page = saved.page_box(saved.pages()[1]);
+        assert_eq!((page.size(), page.rotate), ((width, height), 0), "{name}");
+    }
 }
 
 #[test]
@@ -961,7 +976,7 @@ fn numbers_of_pages_that_were_taken_back_can_be_used_again() {
             for _ in 0..objects {
                 pdf.add(lopdf::Object::Null);
             }
-            pdf.add_page(first);
+            pdf.add_page(first, PageSize::Same);
             pdf.rollback();
         }
         let s = scene(&pdf, 0);

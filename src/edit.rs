@@ -5,7 +5,7 @@ mod draw;
 mod redact;
 mod scan;
 
-use crate::document::{PageBox, Pdf, Resolve, num_of};
+use crate::document::{PageBox, PageSize, Pdf, Resolve, num_of};
 use crate::flow::{
     BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, last_line, look_of, spread, usual_text, visible_units, word_of,
 };
@@ -1923,7 +1923,7 @@ fn write_plan(
             out.new += write_plan(pdf, scene, PageEdit::default(), &plan, next, frame, Some(transfer))?.new;
             scene.page
         } else {
-            let page = pdf.add_page(before);
+            let page = pdf.add_page(before, PageSize::Same);
             let mut st = Stream::new(Dictionary::new(), transfer.data);
             let _ = st.compress();
             let content = pdf.add(st);

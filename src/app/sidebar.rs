@@ -1,8 +1,9 @@
 //! Page list: select, reorder, turn, add and delete pages, and drop other PDFs in.
 
+use super::page_size::{SizeEntry, size_entries};
 use super::theme::{self, Side, icons};
 use super::{App, platform};
-use crate::document::Pdf;
+use crate::document::{PageSize, Pdf};
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, vec2};
 use lopdf::ObjectId;
 use std::collections::HashSet;
@@ -97,7 +98,7 @@ enum MenuEntry {
     DeletePages,
     /// Clockwise, in degrees.
     RotatePages(i64),
-    AddPageAfter(ObjectId),
+    AddPageAfter(ObjectId, SizeEntry),
 }
 
 /// Height of the page number below a page.
@@ -172,10 +173,25 @@ impl App {
         self.selected = None;
     }
 
-    fn add_page(&mut self, after: ObjectId) {
+    /// Add an empty page after the one in view.
+    pub(super) fn add_page_here(&mut self, size: SizeEntry) {
+        let current = self.open.as_ref().and_then(|o| o.pdf.pages().get(self.current_index()).copied());
+        if let Some(current) = current {
+            self.add_page_after(current, size);
+        }
+    }
+
+    fn add_page_after(&mut self, page: ObjectId, size: SizeEntry) {
+        match size {
+            SizeEntry::Size(size) => self.add_page(page, size),
+            SizeEntry::Custom => self.ask_for_page_size(page),
+        }
+    }
+
+    pub(super) fn add_page(&mut self, after: ObjectId, size: PageSize) {
         self.finish_edits();
         let Some(open) = &mut self.open else { return };
-        let page = open.pdf.add_page(after);
+        let page = open.pdf.add_page(after, size);
         let number = page_numbers(open.pdf.pages(), &HashSet::from([page]));
         open.pdf.commit_about("Add page", number);
         self.selected = None;
@@ -242,11 +258,9 @@ impl App {
                 self.delete_pages();
             }
             let new = theme::icon_button(ui, true, icons::ADD_PAGE, "New page");
-            if new.on_hover_text("Add an empty page after the current one, in the same size").clicked()
-                && let Some(open) = &self.open
-                && let Some(&current) = open.pdf.pages().get(self.current_index())
-            {
-                self.add_page(current);
+            let new = new.on_hover_text("Add an empty page after the current one, in the size you choose");
+            if let Some(size) = theme::menu(&new).show(size_entries).and_then(|r| r.inner) {
+                self.add_page_here(size);
             }
         });
     }
@@ -409,7 +423,7 @@ impl App {
         match input.chosen {
             Some(MenuEntry::DeletePages) => self.delete_pages(),
             Some(MenuEntry::RotatePages(degrees)) => self.rotate_pages(degrees),
-            Some(MenuEntry::AddPageAfter(page)) => self.add_page(page),
+            Some(MenuEntry::AddPageAfter(page, size)) => self.add_page_after(page, size),
             None => {}
         }
         if let Some(page) = input.clicked {
@@ -492,13 +506,13 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize) -> Opti
     let pages = if selected > 1 { format!("{selected} pages") } else { "page".into() };
     let left = ui.button(format!("Rotate {pages} left")).clicked();
     let right = ui.button(format!("Rotate {pages} right")).clicked();
-    let add = ui.button("Add empty page").on_hover_text("Right after this page, in the same size").clicked();
+    let size = ui.menu_button("Add empty page", size_entries).inner.flatten();
     if delete {
         Some(MenuEntry::DeletePages)
     } else if left || right {
         Some(MenuEntry::RotatePages(if left { -90 } else { 90 }))
     } else {
-        add.then_some(MenuEntry::AddPageAfter(page))
+        size.map(|size| MenuEntry::AddPageAfter(page, size))
     }
 }
 
