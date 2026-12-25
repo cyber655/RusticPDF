@@ -926,9 +926,10 @@ impl Letters {
 
     /// Paper for all places where the ink was, and where it goes in the strip.
     fn patch(&self, strip: &Strip) -> (NewPicture, Affine) {
-        let near_ink: Vec<bool> = self.ink.iter().zip(&self.hidden).map(|(k, hidden)| *hidden || k.abs() > 0.25).collect();
+        let near_other = strip.grown(&self.other, 1);
+        let near_ink: Vec<bool> = self.hidden.iter().zip(near_other).map(|(hidden, other)| *hidden || other).collect();
         let near_ink = strip.grown(&near_ink, 1);
-        let paper = Paper::new(strip, &near_ink, (0.7 * self.size) as usize);
+        let paper = Paper::new(strip, &near_ink, self.size);
         // Where to look for a piece of paper to copy. Always in the same order, so that
         // pixels next to each other come from the same place, and the grain with them.
         let ways: Vec<(isize, isize)> = [0.4, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0]
@@ -948,7 +949,7 @@ impl Letters {
         let mut pixels = Vec::with_capacity(4 * width * height);
         for i in (0..height).flat_map(|y| (0..width).map(move |x| (top + y) * strip.width + left + x)) {
             let (x, y) = ((i % strip.width) as isize, (i / strip.width) as isize);
-            let mut color = paper.at(i);
+            let mut color = paper.colors[i];
             if self.hidden[i] {
                 let from = ways.iter().find_map(|(dx, dy)| {
                     let (x, y) = (x + dx, y + dy);
@@ -956,8 +957,8 @@ impl Letters {
                     is_there.then(|| y as usize * strip.width + x as usize).filter(|i| !near_ink[*i])
                 });
                 if let Some(from) = from {
-                    let there = paper.at(from);
-                    color = std::array::from_fn(|c| color[c] + strip.rgb[from][c] - there[c]);
+                    let grain = paper.grain(strip, from);
+                    color = std::array::from_fn(|c| color[c] + grain[c]);
                 }
             }
             pixels.extend(color.map(|v| v.round().clamp(0.0, 255.0) as u8));
@@ -1023,51 +1024,145 @@ fn tilt(points: &[Point], size: f64) -> Affine {
     turn(best(best(0.0, 0.1, 15), 0.02, 5))
 }
 
-/// Color of the paper, without its grain.
+/// The paper without its grain, also behind the ink. It can be a photo.
 struct Paper {
-    /// Sums of the colors and number of the pixels above and left of each corner.
-    sums: Vec<[f64; 4]>,
-    width: usize,
-    height: usize,
-    reach: usize,
+    colors: Vec<[f32; 3]>,
+    /// The most that grain differs from it. More than that is a part of a photo.
+    max_grain: f32,
 }
 
 impl Paper {
-    fn new(strip: &Strip, is_ink: &[bool], reach: usize) -> Paper {
-        let (width, height) = (strip.width, strip.height);
+    /// `size` is that of the letters.
+    fn new(strip: &Strip, is_ink: &[bool], size: f64) -> Paper {
+        // How far around each pixel the grain is evened out.
+        let reach = (0.06 * size).clamp(2.0, 4.0) as usize;
+        let means = Means::new(strip.width, strip.height, |i| (!is_ink[i]).then(|| strip.rgb[i].map(f64::from)));
+        let color = |i: usize| means.around(i, reach).filter(|_| !is_ink[i]).map_or([255.0; 3], |mean| mean.map(|v| v as f32));
+        let mut colors: Vec<[f32; 3]> = (0..is_ink.len()).map(color).collect();
+        fill_gaps(&mut colors, is_ink, strip.width);
+        continue_lines(&mut colors, is_ink, strip.width, (0.3 * size) as usize);
+        let differences = (0..is_ink.len()).filter(|i| !is_ink[*i]).map(|i| (strip.rgb[i][1] - colors[i][1]).abs());
+        let mut differences: Vec<f32> = differences.collect();
+        let middle = differences.len() / 2;
+        let usual = if differences.is_empty() { 0.0 } else { *differences.select_nth_unstable_by(middle, f32::total_cmp).1 };
+        Paper { colors, max_grain: 4.0 * usual }
+    }
+
+    /// How a pixel differs from the paper around it.
+    fn grain(&self, strip: &Strip, i: usize) -> [f32; 3] {
+        std::array::from_fn(|c| (strip.rgb[i][c] - self.colors[i][c]).clamp(-self.max_grain, self.max_grain))
+    }
+}
+
+/// The means of some values in squares around pixels, however large those are.
+struct Means {
+    /// Sums of the values and their number above and left of each corner.
+    sums: Vec<[f64; 4]>,
+    width: usize,
+    height: usize,
+}
+
+impl Means {
+    fn new(width: usize, height: usize, values: impl Fn(usize) -> Option<[f64; 3]>) -> Means {
         let mut sums = vec![[0.0; 4]; (width + 1) * (height + 1)];
         for y in 0..height {
             let mut row = [0.0; 4];
             for x in 0..width {
-                let i = y * width + x;
-                if !is_ink[i] {
-                    let [r, g, b] = strip.rgb[i].map(f64::from);
-                    [r, g, b, 1.0].iter().zip(&mut row).for_each(|(v, sum)| *sum += v);
+                if let Some([a, b, c]) = values(y * width + x) {
+                    [a, b, c, 1.0].iter().zip(&mut row).for_each(|(v, sum)| *sum += v);
                 }
                 let above = sums[y * (width + 1) + x + 1];
                 sums[(y + 1) * (width + 1) + x + 1] = std::array::from_fn(|c| above[c] + row[c]);
             }
         }
-        Paper { sums, width, height, reach: reach.max(3) }
+        Means { sums, width, height }
     }
 
-    fn at(&self, i: usize) -> [f32; 3] {
+    fn around(&self, i: usize, reach: usize) -> Option<[f64; 3]> {
         let (x, y) = (i % self.width, i / self.width);
-        let mut reach = self.reach;
-        loop {
-            let (x0, y0) = (x.saturating_sub(reach), y.saturating_sub(reach));
-            let (x1, y1) = ((x + reach + 1).min(self.width), (y + reach + 1).min(self.height));
-            let corner = |x: usize, y: usize| &self.sums[y * (self.width + 1) + x];
-            let sum = |c: usize| corner(x1, y1)[c] - corner(x0, y1)[c] - corner(x1, y0)[c] + corner(x0, y0)[c];
-            let count = sum(3);
-            if count >= 10.0 {
-                return std::array::from_fn(|c| (sum(c) / count) as f32);
-            }
-            if reach > self.width.max(self.height) {
-                return [255.0; 3];
-            }
-            reach *= 2;
+        let (x0, y0) = (x.saturating_sub(reach), y.saturating_sub(reach));
+        let (x1, y1) = ((x + reach + 1).min(self.width), (y + reach + 1).min(self.height));
+        let corner = |x: usize, y: usize| &self.sums[y * (self.width + 1) + x];
+        let sum = |c: usize| corner(x1, y1)[c] - corner(x0, y1)[c] - corner(x1, y0)[c] + corner(x0, y0)[c];
+        (sum(3) > 0.5).then(|| std::array::from_fn(|c| sum(c) / sum(3)))
+    }
+}
+
+/// If a photo has stripes or edges around gaps that are filled already, let them go on
+/// there. `reach` is how far around each pixel to look for them.
+fn continue_lines(colors: &mut [[f32; 3]], is_gap: &[bool], width: usize, reach: usize) {
+    let height = is_gap.len() / width;
+    let light = |i: usize| f64::from(colors[i].iter().sum::<f32>());
+    // How the light changes from left to right and from top to bottom: both squares, and
+    // the product.
+    let change = |i: usize| {
+        let (x, y) = (i % width, i / width);
+        let is_inside = x > 0 && y > 0 && x + 1 < width && y + 1 < height;
+        if !is_inside || [i, i - 1, i + 1, i - width, i + width].iter().any(|n| is_gap[*n]) {
+            return None;
         }
+        let (across, down) = (light(i + 1) - light(i - 1), light(i + width) - light(i - width));
+        Some([across * across, down * down, across * down])
+    };
+    let changes = Means::new(width, height, change);
+    let color = |i: usize| {
+        let [across, down, both] = changes.around(i, reach)?;
+        if across + down < 1e-6 {
+            return None;
+        }
+        // From 0, all directions are the same, to 1, there is only one.
+        let clear = (across - down).hypot(2.0 * both) / (across + down);
+        // Along a stripe, the light does not change.
+        let (sin, cos) = (0.5 * (2.0 * both).atan2(across - down)).sin_cos();
+        let end = |sign: f64| {
+            let place = |step: usize| {
+                let far = sign * step as f64;
+                let (x, y) = ((i % width) as f64 - sin * far, (i / width) as f64 + cos * far);
+                let (x, y) = (x.round(), y.round());
+                let is_there = x >= 0.0 && y >= 0.0 && x < width as f64 && y < height as f64;
+                is_there.then(|| (step as f32, y as usize * width + x as usize))
+            };
+            (1..=4 * reach).map_while(place).find(|(_, n)| !is_gap[*n])
+        };
+        let ((a, from), (b, to)) = (end(-1.0)?, end(1.0)?);
+        let share = (clear * clear) as f32;
+        let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+        Some((i, std::array::from_fn(|c| mix(colors[i][c], mix(colors[from][c], colors[to][c], a / (a + b)), share))))
+    };
+    let new: Vec<(usize, [f32; 3])> = (0..is_gap.len()).filter(|i| is_gap[*i]).filter_map(color).collect();
+    new.into_iter().for_each(|(i, color)| colors[i] = color);
+}
+
+/// Let the colors around gaps go on in them, so that nobody sees where they were.
+fn fill_gaps(colors: &mut [[f32; 3]], is_gap: &[bool], width: usize) {
+    const ROUNDS: usize = 12;
+    let gaps: Vec<usize> = (0..is_gap.len()).filter(|i| is_gap[*i]).collect();
+    if gaps.is_empty() || gaps.len() == is_gap.len() {
+        return;
+    }
+    // Roughly first, in a picture of half the size, where the gaps are smaller.
+    let height = is_gap.len() / width;
+    let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+    let half = |i: usize| i / width / 2 * half_width + i % width / 2;
+    let mut sums = vec![[0.0f32; 4]; half_width * half_height];
+    for i in (0..is_gap.len()).filter(|i| !is_gap[*i]) {
+        let [r, g, b] = colors[i];
+        [r, g, b, 1.0].iter().zip(&mut sums[half(i)]).for_each(|(v, sum)| *sum += v);
+    }
+    let mut small: Vec<[f32; 3]> = sums.iter().map(|[r, g, b, count]| [r, g, b].map(|v| v / count.max(1.0))).collect();
+    let is_small_gap: Vec<bool> = sums.iter().map(|s| s[3] == 0.0).collect();
+    fill_gaps(&mut small, &is_small_gap, half_width);
+    gaps.iter().for_each(|i| colors[*i] = small[half(*i)]);
+    // Then each pixel becomes the mean of those beside it, again and again.
+    for round in 0..ROUNDS {
+        let mut even_out = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            let beside = [(x > 0).then(|| i - 1), (x + 1 < width).then_some(i + 1), (y > 0).then(|| i - width), (y + 1 < height).then_some(i + width)];
+            let count = beside.iter().flatten().count() as f32;
+            colors[i] = std::array::from_fn(|c| beside.iter().flatten().map(|n| colors[*n][c]).sum::<f32>() / count);
+        };
+        // From both ends in turn, or the colors would drift in one direction.
+        if round % 2 == 0 { gaps.iter().for_each(|i| even_out(*i)) } else { gaps.iter().rev().for_each(|i| even_out(*i)) }
     }
 }
 
@@ -1382,5 +1477,24 @@ impl Fit {
             own.blur();
         }
         Some(Fit { size, spacing, baseline, words: words.to_vec(), starts, widths, places, error: f64::from(1.0 - alike), ink })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{continue_lines, fill_gaps};
+
+    #[test]
+    fn stripes_of_a_photo_go_on_behind_letters() {
+        let (width, height) = (160, 120);
+        let stripe = |i: usize| 128.0 + 60.0 * (((i / width) as f32 - 0.2 * (i % width) as f32) / 6.0).sin();
+        // A letter like "l".
+        let is_gap: Vec<bool> = (0..width * height).map(|i| (70..82).contains(&(i % width)) && (20..100).contains(&(i / width))).collect();
+        let mut colors: Vec<[f32; 3]> = (0..is_gap.len()).map(|i| [if is_gap[i] { 255.0 } else { stripe(i) }; 3]).collect();
+        fill_gaps(&mut colors, &is_gap, width);
+        continue_lines(&mut colors, &is_gap, width, 30);
+        let errors: Vec<f32> = (0..is_gap.len()).filter(|i| is_gap[*i]).map(|i| (colors[i][0] - stripe(i)).abs()).collect();
+        let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        assert!(mean < 5.0, "{mean}");
     }
 }
