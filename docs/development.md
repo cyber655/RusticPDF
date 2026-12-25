@@ -26,10 +26,11 @@ powershell -ExecutionPolicy Bypass -File fetch-windows.ps1
 `vendor/pdfium` contains PDFium (build 8230, Apple Silicon) from
 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries).
 
-[GitHub Actions](../.github/workflows/deploy.yml) tests and builds all systems. It only starts by hand, under
-**Actions → Deploy → Run workflow**. For a new release, run `./bump-version.sh`: it raises the version and shows the commands
-that push it with its tag, such as `v0.2.0`. Then run the workflow on that tag instead of `main`, and publish the draft that
-appears under Releases. [Another workflow](../.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
+[GitHub Actions](../.github/workflows/deploy.yml) tests and builds all systems. It only starts by hand, under **Actions →
+Deploy → Run workflow**. For a new release, run `./bump-version.sh` on `main`: it raises the version, commits it, pushes it
+with its tag, such as `v0.2.0`, and asks whether to start the workflow on that tag. That needs the [GitHub
+CLI](https://cli.github.com). Then publish the draft that appears under Releases. [Another
+workflow](../.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
 [homebrew-tap](https://github.com/cyber655/homebrew-tap). [A third one](../.github/workflows/winget.yml) suggests it to
 [WinGet](https://github.com/microsoft/winget-pkgs), where Microsoft checks it first. It needs the secret `WINGET_TOKEN`: a
 classic GitHub token with the scope `public_repo`.

@@ -220,6 +220,9 @@ pub struct Font {
     /// 1/1000 em, by code (simple) or CID (composite).
     widths: HashMap<u32, f64>,
     default_width: f64,
+    /// Codes whose width is certain although the PDF has no widths; `None` means
+    /// it has them, so all are.
+    certain: Option<HashSet<u32>>,
     encode: OnceLock<HashMap<char, u32>>,
     /// Codes known to have a glyph; `None` means every encoded code does.
     drawable: Option<HashSet<u32>>,
@@ -283,6 +286,7 @@ impl Font {
             text: HashMap::new(),
             widths: HashMap::new(),
             default_width: 0.0,
+            certain: None,
             encode: OnceLock::new(),
             drawable: None,
             name,
@@ -299,10 +303,7 @@ impl Font {
 
         // Which glyphs are really there? Subset fonts contain only the letters
         // the document used, whatever their encoding claims.
-        let embedded = desc.is_some_and(|d| {
-            [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.has(k))
-        });
-        if embedded || subtype == "Type3" {
+        if is_embedded(desc) || subtype == "Type3" {
             let mut known: HashSet<u32> = font.text.keys().copied().collect();
             if tagged && !composite && !dict.has(b"ToUnicode") {
                 known = desc
@@ -450,12 +451,20 @@ impl Font {
                     self.widths.insert(first.saturating_add(i as u32), w * unit);
                 }
             }
-        } else if let Some(table) = std.get(self.standard_name()) {
+        } else {
+            let table = std.get(self.standard_name());
+            // Every program has the standard fonts. All others are only similar to one.
+            let is_standard = !is_embedded(desc) && self.name == self.standard_name();
+            let mut certain = HashSet::new();
             for (code, t) in &self.text {
-                if let Some(w) = t.chars().next().and_then(|c| table.get(&c)) {
-                    self.widths.insert(*code, *w);
+                let Some(w) = t.chars().next().and_then(|c| table?.get(&c)) else { continue };
+                self.widths.insert(*code, *w);
+                // Two letters in one are not as wide as the first of them.
+                if is_standard && t.chars().count() == 1 {
+                    certain.insert(*code);
                 }
             }
+            self.certain = Some(certain);
         }
     }
 
@@ -508,6 +517,12 @@ impl Font {
         self.widths.get(&self.cid(code.code)).copied().unwrap_or(self.default_width)
     }
 
+    /// Whether the width is not just a guess. Otherwise nobody knows for certain
+    /// where the letters behind it are.
+    pub fn is_width_certain(&self, code: Code) -> bool {
+        self.certain.as_ref().is_none_or(|c| c.contains(&code.code))
+    }
+
     /// Remember that the document draws this code, so its glyph must exist.
     pub fn mark_used(&mut self, code: Code) {
         if let Some(d) = &mut self.drawable {
@@ -540,6 +555,11 @@ impl Font {
         };
         Some(Code { code, len: len as u8 })
     }
+}
+
+/// Whether the PDF brings the font along.
+fn is_embedded(descriptor: Option<&Dictionary>) -> bool {
+    descriptor.is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.has(k)))
 }
 
 fn simple_truetype_glyph(face: &ttf_parser::Face, code: u32, text: &str) -> Option<ttf_parser::GlyphId> {

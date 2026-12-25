@@ -965,6 +965,7 @@ impl Builder<'_> {
         let mut push = |scene: &mut Scene, tok: &Token| match tok {
             Token::Str(s) => {
                 for c in scene.fonts[font].decode(s) {
+                    scene.has_unknown |= !scene.fonts[font].is_width_certain(c);
                     scene.fonts[font].mark_used(c);
                     items.push(Item::Glyph(c));
                 }

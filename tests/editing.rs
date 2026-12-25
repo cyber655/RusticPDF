@@ -1258,7 +1258,8 @@ fn links_notes_and_fields_are_removed_and_the_title_is_mentioned() {
     let id = doc.page_iter().next().unwrap();
     let part = doc.add_object(dictionary! { "S" => "P", "P" => root, "Pg" => id, "ActualText" => text("SECRET") });
     let catalog = doc.get_object_mut(root).unwrap().as_dict_mut().unwrap();
-    catalog.set("AcroForm", dictionary! { "Fields" => vec![group.into()] });
+    // Some forms have all values a second time.
+    catalog.set("AcroForm", dictionary! { "Fields" => vec![group.into()], "XFA" => text("<name>SECRET</name>") });
     catalog.set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot", "K" => part });
     let page = doc.get_object_mut(id).unwrap().as_dict_mut().unwrap();
     page.set("Annots", [gone, kept, note, popup, widget].map(Object::from).to_vec());
@@ -1272,6 +1273,73 @@ fn links_notes_and_fields_are_removed_and_the_title_is_mentioned() {
     let all = everything_in(&pdf.to_bytes().unwrap());
     assert!(!has(&all, "SECRET"), "{}", String::from_utf8_lossy(&all));
     assert!(has(&all, "https://example.com/other") && has(&all, "Other"));
+}
+
+#[test]
+fn what_was_filled_in_on_a_deleted_page_is_gone_from_the_file() {
+    use lopdf::{Object, ObjectId, dictionary};
+    let page = "BT /F 10 Tf 20 200 Td (Text) Tj ET";
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &[page, page])).unwrap();
+    let pages: Vec<ObjectId> = doc.page_iter().collect();
+    let text = |s: &str| Object::string_literal(s);
+    let rect = || [20_i32, 100, 80, 110].map(Object::from).to_vec();
+    // One field is only on the second page, one is in a group there, and one is on both pages.
+    let single = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "Rect" => rect(), "FT" => "Tx", "T" => text("single"), "V" => text("SECRET"),
+    });
+    let [outer, inner, shared] = [(); 3].map(|()| doc.new_object_id());
+    let mut place = |field: ObjectId| {
+        doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Widget", "Rect" => rect(), "Parent" => field })
+    };
+    let (alone, first, second) = (place(inner), place(shared), place(shared));
+    let field = |name: &str, value: &str, kids: Vec<Object>| {
+        dictionary! { "FT" => "Tx", "T" => text(name), "V" => text(value), "Kids" => kids }
+    };
+    let mut nested = field("inner", "SECRET", vec![alone.into()]);
+    nested.set("Parent", outer);
+    doc.objects.insert(inner, nested.into());
+    doc.objects.insert(outer, dictionary! { "T" => text("SECRET group"), "Kids" => vec![inner.into()] }.into());
+    doc.objects.insert(shared, field("shared", "On both", vec![first.into(), second.into()]).into());
+    let note = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(), "Contents" => text("SECRET") });
+    // The structure has a chapter on both pages, with a paragraph on the first
+    // one and a picture on the second one. Only what is in it says where that is.
+    let [tree, chapter] = [(); 2].map(|()| doc.new_object_id());
+    let paragraph = doc.add_object(dictionary! { "S" => "P", "P" => chapter, "Pg" => pages[0], "K" => 0, "ActualText" => text("Paragraph") });
+    let content = dictionary! { "Type" => "MCR", "Pg" => pages[1], "MCID" => 0 };
+    let link = dictionary! { "Type" => "OBJR", "Pg" => pages[1], "Obj" => note };
+    let picture = doc.add_object(dictionary! {
+        "S" => "Figure", "P" => chapter, "Alt" => text("SECRET"), "K" => vec![content.into(), link.into()],
+    });
+    let parts = [paragraph, picture].map(Object::from).to_vec();
+    doc.objects.insert(chapter, dictionary! { "S" => "Sect", "P" => tree, "T" => text("Chapter"), "K" => parts }.into());
+    doc.objects.insert(tree, dictionary! { "Type" => "StructTreeRoot", "K" => chapter }.into());
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let catalog = doc.get_object_mut(root).unwrap().as_dict_mut().unwrap();
+    let fields = [single, outer, shared].map(Object::from).to_vec();
+    catalog.set("AcroForm", dictionary! { "Fields" => fields, "XFA" => text("<single>SECRET</single>") });
+    catalog.set("StructTreeRoot", tree);
+    for (page, places) in pages.iter().zip([vec![first], vec![single, alone, second, note]]) {
+        let places: Vec<Object> = places.into_iter().map(Object::from).collect();
+        doc.get_object_mut(*page).unwrap().as_dict_mut().unwrap().set("Annots", places);
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+
+    let mut pdf = open(&bytes);
+    pdf.delete_pages(&HashSet::from([pdf.pages()[1]])).unwrap();
+    pdf.commit("Delete pages");
+    let bytes = pdf.to_bytes().unwrap();
+    let all = everything_in(&bytes);
+    assert!(!has(&all, "SECRET"), "{}", String::from_utf8_lossy(&all));
+    for kept in ["On both", "Paragraph", "Chapter"] {
+        assert!(has(&all, kept), "{kept} is not only on the deleted page");
+    }
+    let saved = open(&bytes);
+    let names: Vec<_> = rusticpdf::form::fields(&saved, saved.pages()[0]).into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["shared"]);
+    pdf.undo();
+    let all = everything_in(&pdf.to_bytes().unwrap());
+    assert_eq!(String::from_utf8_lossy(&all).matches("SECRET").count(), 6, "undo brings all of it back");
 }
 
 #[test]
@@ -1325,6 +1393,20 @@ fn text_in_a_mask_turns_the_page_into_a_picture() {
     let bytes = pdf.to_bytes().unwrap();
     assert!(!has(&everything_in(&bytes), "SECRET"));
     assert!(brightness(&shot(&open(&bytes), 0), 60.0, 205.0) < 10);
+}
+
+#[test]
+fn a_font_without_widths_turns_the_page_into_a_picture() {
+    // It is only similar to a standard font, so some letters could be next to
+    // where they seem to be, and stay in the file below the black.
+    let page = "BT /F 10 Tf 20 200 Td (Account SECRET) Tj ET";
+    let mut pdf = open(&build(standard_font("Verdana"), None, &[page]));
+    assert!(black_out(&mut pdf, [60.0, 195.0, 80.0, 212.0]).is_picture);
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert!(lines(&scene(&saved, 0)).is_empty());
+    // The width of a standard font is certain.
+    let mut pdf = open(&build(standard_font("Times-Bold"), None, &[page]));
+    assert_eq!(black_out(&mut pdf, [60.0, 195.0, 80.0, 212.0]), NOT_A_PICTURE);
 }
 
 #[test]

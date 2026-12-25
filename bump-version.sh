@@ -1,32 +1,34 @@
 #!/bin/bash
-# Raises the version in Cargo.toml and Cargo.lock. Asks which part to raise, or
-# takes it as an argument: ./bump-version.sh [patch|minor|major]
+# Raises the version in Cargo.toml and Cargo.lock, commits that and pushes it with
+# its tag. Then it can start the deployment. Asks which part to raise, or takes it
+# as an argument: ./bump-version.sh [patch|minor|major]
+#
+# If something goes wrong, just run it again: a version that is not on GitHub yet
+# is pushed instead of raised once more.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Everything that could stop it later is checked before anything changes.
+[ "$(git branch --show-current)" = main ] || fail "Releases are made from main. Run this first: git switch main"
+changes=$(git status --porcelain)
+[ -z "$changes" ] || fail "Commit these changes first, or they would be missing in the new version:
+$changes"
+git fetch --quiet origin main || fail "GitHub cannot be reached, nothing was changed."
+git merge-base --is-ancestor origin/main main || fail "GitHub has newer commits. Run this first: git pull"
+
 old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 if [[ ! $old =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-  echo "Cargo.toml has no version like 1.2.3" >&2
-  exit 1
+  fail "Cargo.toml has no version like 1.2.3"
 fi
 major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
 next_patch=$major.$minor.$((patch + 1))
 next_minor=$major.$((minor + 1)).0
 next_major=$((major + 1)).0.0
-
-part=${1:-}
-if [ -z "$part" ]; then
-  echo "Current version: $old"
-  echo "  1) patch  $next_patch  (default)"
-  echo "  2) minor  $next_minor"
-  echo "  3) major  $next_major"
-  read -r -p "Which one? [1] " part
-fi
-case "$part" in
-  "" | 1 | patch) new=$next_patch ;;
-  2 | minor) new=$next_minor ;;
-  3 | major) new=$next_major ;;
-  *) echo "Unknown: $part. Use patch, minor or major." >&2; exit 1 ;;
-esac
 
 # Replaces only the version of the app, not those of its dependencies.
 raise() {
@@ -38,14 +40,47 @@ raise() {
     END { exit found != 1 }
   ' "$1" || { echo "$1 does not have version $old, nothing was changed" >&2; return 1; }
 }
-toml=$(raise Cargo.toml)
-lock=$(raise Cargo.lock)
-printf '%s\n' "$toml" > Cargo.toml
-printf '%s\n' "$lock" > Cargo.lock
 
-echo "Raised $old to $new. To release it:"
-echo "  git commit -m \"Version $new\" Cargo.toml Cargo.lock"
-echo "  git tag v$new"
-echo "  git push origin main v$new"
-echo "Then start the deployment on GitHub: Actions > Deploy > Run workflow, with the tag v$new."
-echo "Publish the draft of the release that it makes. Homebrew and WinGet then get it by themselves."
+pushed=$(git ls-remote --tags origin "refs/tags/v$old")
+if [ -z "$pushed" ]; then
+  echo "Version $old is not on GitHub yet, so it is pushed now instead of raised again."
+  new=$old
+else
+  part=${1:-}
+  if [ -z "$part" ]; then
+    echo "Current version: $old"
+    echo "  1) patch  $next_patch  (default)"
+    echo "  2) minor  $next_minor"
+    echo "  3) major  $next_major"
+    read -r -p "Which one? [1] " part
+  fi
+  case "$part" in
+    "" | 1 | patch) new=$next_patch ;;
+    2 | minor) new=$next_minor ;;
+    3 | major) new=$next_major ;;
+    *) fail "Unknown: $part. Use patch, minor or major." ;;
+  esac
+  [ -z "$(git ls-remote --tags origin "refs/tags/v$new")" ] || fail "GitHub already has v$new, nothing was changed."
+
+  toml=$(raise Cargo.toml)
+  lock=$(raise Cargo.lock)
+  printf '%s\n' "$toml" > Cargo.toml
+  printf '%s\n' "$lock" > Cargo.lock
+  if ! git commit --quiet -m "Version $new" Cargo.toml Cargo.lock; then
+    git restore --staged --worktree Cargo.toml Cargo.lock
+    fail "The commit failed, the version is still $old."
+  fi
+  echo "Raised $old to $new"
+fi
+
+git rev-parse --quiet --verify "refs/tags/v$new" > /dev/null || git tag "v$new"
+# Both or none of them.
+git push --quiet --atomic origin main "v$new" ||
+  fail "Version $new is only on this computer so far. Run ./bump-version.sh again to push it."
+echo "Pushed main and v$new"
+
+read -r -p "Start the deployment now? [Y/n] " answer || answer=n
+if [[ $answer == [nN]* ]] || ! gh workflow run deploy.yml --ref "v$new"; then
+  echo "To start it on GitHub: Actions > Deploy > Run workflow, with the tag v$new."
+fi
+echo "When it has finished, publish the draft of the release that it makes. Homebrew and WinGet then get it by themselves."

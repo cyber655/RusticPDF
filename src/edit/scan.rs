@@ -655,7 +655,7 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64) -> Vec<Option<L
         let sizes = groups.iter().filter(|(face, size)| *face == look.face && off(*size) < near && !look.is_spaced);
         look.usual_size = sizes.map(|g| g.1).min_by(|a, b| off(*a).total_cmp(&off(*b)));
         let is_like = |own: Rgb| own.iter().zip(&color).all(|(a, b)| (a - b).abs() < 0.2);
-        look.color = Some(color).filter(|_| is_like(color_of(line, look)));
+        look.color = is_like(color_of(line, look)).then_some(color);
         look.angle = Some(angle).filter(|a| between(line.angle(), *a).abs() < turn);
     }
     for (line, look) in lines.iter().zip(&mut looks) {

@@ -93,6 +93,8 @@ keep their thickness. A box made of separate lines is selected as a whole, the l
 **Pages.** Drop PDFs between the pages in the list on the left to insert them. The buttons below the list add another
 PDF or an empty page after the current one, and delete the selected pages. A right-click on a page works, too: it also turns
 the page to the left or right. For the page in view, <kbd>⌘</kbd> <kbd>L</kbd> and <kbd>⌘</kbd> <kbd>R</kbd> do the same.
+What was on a deleted page is not in the saved file any more, including what was filled in there. Bookmarks to it and attached
+files stay.
 
 **Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
 same way.

@@ -135,7 +135,7 @@ fn read(pdf: &Pdf, widget: ObjectId) -> Option<Field> {
 }
 
 /// The field that has the value: the first one with a name of its own.
-pub(crate) fn owner(pdf: &Pdf, widget: ObjectId) -> ObjectId {
+fn owner(pdf: &Pdf, widget: ObjectId) -> ObjectId {
     let mut at = widget;
     for _ in 0..MAX_DEPTH {
         let Some(dict) = dict_of(pdf, at).filter(|d| !d.has(b"T")) else { return at };
@@ -205,9 +205,32 @@ fn finish(pdf: &mut Pdf, places: &[ObjectId]) {
     };
     let pages: Vec<ObjectId> = pdf.pages().iter().copied().filter(shows).collect();
     pages.into_iter().for_each(|p| pdf.touch(p));
+    remove_xfa(pdf);
+}
 
-    // Some forms have all values a second time, and programs that know this
-    // would show the old ones.
+/// Take a field or a note out of the file. What it belongs to, such as the field
+/// that has the value, goes as well if it is not shown in another place.
+pub(crate) fn remove(pdf: &mut Pdf, place: ObjectId) {
+    let mut next = Some(place);
+    while let Some(id) = next {
+        let Some(dict) = dict_of(pdf, id) else { return };
+        let parent = dict.get(b"Parent").and_then(|p| p.as_reference()).ok();
+        // Emptied, because other parts of the file may still refer to it.
+        pdf.set(id, Object::Null);
+        let is_left_over = |d: &Dictionary| {
+            // Damaged files could name a page here, which has to stay.
+            let kind = name_of(pdf.doc.look(d, b"Type"));
+            let is_needed = matches!(kind.as_deref(), Some("Page" | "Pages" | "Catalog"));
+            let kids = pdf.doc.look(d, b"Kids").and_then(|k| k.as_array().ok());
+            !is_needed && kids.is_none_or(|k| k.iter().all(|o| matches!(pdf.doc.deref(o), Object::Null)))
+        };
+        next = parent.filter(|p| dict_of(pdf, *p).is_some_and(is_left_over));
+    }
+}
+
+/// Some forms have all values a second time. Programs that know this would show
+/// the old ones, and what was removed would still be in the file.
+pub(crate) fn remove_xfa(pdf: &mut Pdf) {
     let Some(mut form) = form(pdf).filter(|f| f.has(b"XFA")).cloned() else { return };
     form.remove(b"XFA");
     let Ok(root) = pdf.doc.trailer.get(b"Root").and_then(|r| r.as_reference()) else { return };

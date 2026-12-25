@@ -58,6 +58,7 @@ pub fn redact(pdf: &mut Pdf, scene: &Scene, corners: (Point, Point), engine: &En
         become_picture(pdf, scene, &area, engine)?;
     }
     remove_descriptions(pdf, scene.page);
+    crate::form::remove_xfa(pdf);
     pdf.touch(scene.page);
     Ok(Redacted { is_picture: !is_done, is_mentioned: is_mentioned(pdf, &texts) })
 }
@@ -688,16 +689,7 @@ fn remove_annotations(pdf: &mut Pdf, page: ObjectId, area: &Bounds) {
             stay.retain(|o| o.as_reference().ok() != Some(popup));
             pdf.set(popup, Object::Null);
         }
-        let field = crate::form::owner(pdf, id);
-        pdf.set(id, Object::Null);
-        let is_empty = |field: &Dictionary| {
-            let kids = pdf.doc.look(field, b"Kids").and_then(|k| k.as_array().ok());
-            kids.is_none_or(|k| k.iter().all(|o| matches!(pdf.doc.deref(o), Object::Null)))
-        };
-        // The value stays only if the field is shown in another place as well.
-        if field != id && pdf.doc.objects.get(&field).and_then(|o| o.as_dict().ok()).is_some_and(is_empty) {
-            pdf.set(field, Object::Null);
-        }
+        crate::form::remove(pdf, id);
     }
     if stay.is_empty() {
         dict.remove(b"Annots");
@@ -710,19 +702,23 @@ fn remove_annotations(pdf: &mut Pdf, page: ObjectId, area: &Bounds) {
 /// The structure of the file, for screen readers, can repeat the text of a page.
 fn remove_descriptions(pdf: &mut Pdf, page: ObjectId) {
     let is_elsewhere = |d: &Dictionary| d.get(b"Pg").and_then(|p| p.as_reference()).is_ok_and(|p| p != page);
-    let is_part = |d: &Dictionary| d.has(b"S") && d.has(b"P") && !d.has(b"Rect") && !is_elsewhere(d);
-    let mut changed = vec![];
-    for (id, object) in &pdf.doc.objects {
-        let Object::Dictionary(d) = object else { continue };
-        if is_part(d) {
-            let mut new = d.clone();
-            describe_nothing(&mut new, 0);
-            if new != *d {
-                changed.push((*id, new));
-            }
-        }
+    let parts = pdf.doc.objects.iter().filter(|(_, o)| o.as_dict().is_ok_and(|d| is_part(d) && !is_elsewhere(d)));
+    let parts: Vec<ObjectId> = parts.map(|(id, _)| *id).collect();
+    parts.into_iter().for_each(|id| remove_description(pdf, id));
+}
+
+/// Whether this is a part of the structure, such as a heading or a picture.
+fn is_part(d: &Dictionary) -> bool {
+    d.has(b"S") && d.has(b"P") && !d.has(b"Rect")
+}
+
+fn remove_description(pdf: &mut Pdf, part: ObjectId) {
+    let Some(old) = pdf.doc.objects.get(&part).and_then(|o| o.as_dict().ok()) else { return };
+    let mut new = old.clone();
+    describe_nothing(&mut new, 0);
+    if new != *old {
+        pdf.set(part, new);
     }
-    changed.into_iter().for_each(|(id, new)| pdf.set(id, new));
 }
 
 fn describe_nothing(part: &mut Dictionary, depth: usize) {
@@ -741,6 +737,54 @@ fn describe_nothing(part: &mut Dictionary, depth: usize) {
         }
         _ => {}
     }
+}
+
+/// Remove what the rest of the file still says about pages that were just
+/// deleted: what was filled in or noted there, and descriptions.
+pub(crate) fn forget_pages(pdf: &mut Pdf, deleted: &HashSet<ObjectId>) {
+    // Damaged files use the same ones on several pages.
+    let stay: HashSet<ObjectId> = pdf.pages().iter().flat_map(|p| annotations(pdf, *p)).collect();
+    let gone: Vec<ObjectId> = deleted.iter().flat_map(|p| annotations(pdf, *p)).filter(|id| !stay.contains(id)).collect();
+    gone.into_iter().for_each(|id| crate::form::remove(pdf, id));
+    crate::form::remove_xfa(pdf);
+    parts_without_page(pdf).into_iter().for_each(|id| remove_description(pdf, id));
+}
+
+fn annotations(pdf: &Pdf, page: ObjectId) -> Vec<ObjectId> {
+    let all = pdf.doc.look(pdf.page_dict(page), b"Annots").and_then(|o| o.as_array().ok());
+    all.into_iter().flatten().filter_map(|o| o.as_reference().ok()).collect()
+}
+
+/// The parts of the structure that only describe pages that are not there any
+/// more. A chapter that goes on on another page is none of them.
+fn parts_without_page(pdf: &Pdf) -> Vec<ObjectId> {
+    let pages: HashSet<ObjectId> = pdf.pages().iter().copied().collect();
+    let (mut present, mut missing) = (HashSet::new(), HashSet::new());
+    for (id, object) in &pdf.doc.objects {
+        let Some(part) = object.as_dict().ok().filter(|d| is_part(d)) else { continue };
+        for page in linked_pages(pdf, part) {
+            let found = if pages.contains(&page) { &mut present } else { &mut missing };
+            // What contains this part is about the page as well.
+            let mut next = Some(*id);
+            while let Some(id) = next.filter(|id| found.insert(*id)) {
+                let around = pdf.doc.objects.get(&id).and_then(|o| o.as_dict().ok());
+                next = around.and_then(|d| d.get(b"P").and_then(|p| p.as_reference()).ok());
+            }
+        }
+    }
+    missing.difference(&present).copied().collect()
+}
+
+/// The pages that a part of the structure, and what is right inside of it, are
+/// linked to.
+fn linked_pages(pdf: &Pdf, part: &Dictionary) -> Vec<ObjectId> {
+    let kids = match pdf.doc.look(part, b"K") {
+        Some(Object::Array(kids)) => &kids[..],
+        Some(kid) => std::slice::from_ref(kid),
+        None => &[],
+    };
+    let kids = kids.iter().filter_map(|kid| pdf.doc.deref(kid).as_dict().ok());
+    std::iter::once(part).chain(kids).filter_map(|d| d.get(b"Pg").and_then(|p| p.as_reference()).ok()).collect()
 }
 
 /// Whether the title of the file or a bookmark has some of these texts.

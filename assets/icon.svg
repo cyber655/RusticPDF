@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
 <!-- The app icon. icon.png, icon.icns and icon.ico are made from this file. Below 64 pixels they leave out "Rustic" and
 show the rest larger, below 48 also without the two lines, and at 16 pixels there is only the P. -->
-<rect x="100" y="100" width="824" height="824" rx="185" fill="#D92D2A"/>
-<path d="M328.8 269.7V183.7H354.6A24.1 24.1 0 0 1 354.6 231.9H328.8M353.7 231.9L378.7 269.7M408.1 216.7V245.9A23.9 23.9 0 0 0 455.8 245.9V216.7M526.5 216.7H498.4A13.2 13.2 0 0 0 498.4 243.2H514.3A13.2 13.2 0 0 1 514.3 269.7H485.1M556.9 216.7H591.9M569.7 183.7V247.5A22.3 22.3 0 0 0 591.9 269.7H594M623.4 216.7V269.7M623.4 183.7h.01M695.2 216.7H679.3A26.5 26.5 0 0 0 679.3 269.7H695.2" fill="none" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
-<g transform="translate(55.3 129.9) scale(0.88)">
-<path d="M344 206H530V338A64 64 0 0 0 594 402H738V452A190 190 0 0 1 548 642H476V774A44 44 0 0 1 432 818H344A44 44 0 0 1 300 774V250A44 44 0 0 1 344 206Z" fill="#fff"/>
-<path d="M570 206L738 362H614A44 44 0 0 1 570 318Z" fill="#fff"/>
-<rect x="364" y="452" width="290" height="40" rx="20" fill="#D92D2A"/>
-<rect x="364" y="536" width="202" height="40" rx="20" fill="#D92D2A"/>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="#B3302C"/>
+<path d="M328.8 278.7V192.7H354.6A24.1 24.1 0 0 1 354.6 240.9H328.8M353.7 240.9L378.7 278.7M408.1 225.7V254.9A23.9 23.9 0 0 0 455.8 254.9V225.7M526.5 225.7H498.4A13.2 13.2 0 0 0 498.4 252.2H514.3A13.2 13.2 0 0 1 514.3 278.7H485.1M556.9 225.7H591.9M569.7 192.7V256.5A22.3 22.3 0 0 0 591.9 278.7H594M623.4 225.7V278.7M623.4 192.7h.01M695.2 225.7H679.3A26.5 26.5 0 0 0 679.3 278.7H695.2" fill="none" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(55.3 120.9) scale(0.88)">
+<path d="M344 256H546V378A58 58 0 0 0 604 436H738V470A172 172 0 0 1 566 642H476V774A44 44 0 0 1 432 818H344A44 44 0 0 1 300 774V300A44 44 0 0 1 344 256Z" fill="#fff"/>
+<path d="M586 256L738 396H626A40 40 0 0 1 586 356Z" fill="#fff"/>
+<rect x="364" y="480" width="256" height="34" rx="17" fill="#B3302C"/>
+<rect x="364" y="552" width="176" height="34" rx="17" fill="#B3302C"/>
 <path d="M526 682H566A68 68 0 0 1 566 818H526A10 10 0 0 1 516 808V692A10 10 0 0 1 526 682ZM556 716V784H566A34 34 0 0 0 566 716Z" fill="#fff"/>
 <path d="M666 682H728A10 10 0 0 1 738 692V706A10 10 0 0 1 728 716H696V735H718A10 10 0 0 1 728 745V759A10 10 0 0 1 718 769H696V808A10 10 0 0 1 686 818H666A10 10 0 0 1 656 808V692A10 10 0 0 1 666 682Z" fill="#fff"/>
 </g>

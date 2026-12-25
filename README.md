@@ -35,16 +35,17 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Fast**: a native app written in Rust, without a browser inside.
 - **Edit text**: double-click and type. What is below moves down when the text gets longer.
 - **Style text**: change its font, size and color, or move it.
+- **Scans (OCR)**: turn them into real text that can be edited and searched. Nothing leaves your computer.
 - **Mark text**: highlight it in four colors, or strike it through.
 - **Pictures**: add, move and resize them. Copy one in Word or another program and paste it right onto the page.
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
 - **Lines, arrows and boxes**: draw new ones, or move, resize, recolor or delete them.
 - **Forms**: fill in fields, tick boxes and choose from lists.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
-- **Black out**: removes text and parts of pictures from the file for good, instead of just covering them.
-- **Passwords**: open protected PDFs, and add, change or remove a password.
+- **Black out**: removes text, parts of pictures and what was filled in from the file for good, instead of just covering them.
+- **Passwords**: open protected PDFs, and add, change or remove a password. The file is encrypted with AES-256.
+- **Private**: your files never leave your computer. Scripts in PDFs do not run, and deleted pages do not stay hidden in the file.
 - **Search**: find text in the whole file.
-- **Scans**: turn them into text that can be edited and searched, right on your computer.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.
@@ -79,7 +80,11 @@ winget install cyber655.RusticPDF
 ```
 
 Or download `windows-x64-setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open
-it. Windows does not know this file yet and may show a blue window: click **More info**, then **Run anyway**.
+it. The file is not signed and still new, so there may be two warnings:
+
+- **Edge** says that it “isn't commonly downloaded”: choose **Keep** in the menu **…** next to it, then **Show more** and
+  **Keep anyway**.
+- **“Windows protected your PC”**: click **More info**, then **Run anyway**.
 
 To use the editor without installing it, take the `.zip`.
 
@@ -87,7 +92,8 @@ To use the editor without installing it, take the `.zip`.
 
 Download the file from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest):
 
-- **Ubuntu, Debian, Mint**: open `linux-x64.deb` with the app center.
+- **Ubuntu, Debian, Mint**: open `linux-x64.deb` with the app center. Ubuntu warns about apps that are not from its own store
+  and asks you to confirm.
 - **Others**: unpack `linux-x64.tar.gz` and start `rusticpdf`.
 
 On Windows and Linux computers with an ARM processor, take the file with `arm64` instead of `x64`. Older systems may not work:

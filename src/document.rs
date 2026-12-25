@@ -577,12 +577,15 @@ impl Pdf {
 
     // ---- pages -----------------------------------------------------------
 
+    /// Also removes what the rest of the file says about these pages, such as
+    /// what was filled in there.
     pub fn delete_pages(&mut self, ids: &HashSet<ObjectId>) -> Result<()> {
         let left: Vec<_> = self.pages.iter().copied().filter(|p| !ids.contains(p)).collect();
         if left.is_empty() {
             bail!("A PDF needs at least one page.");
         }
         self.set_pages(left);
+        crate::edit::forget_pages(self, ids);
         Ok(())
     }
 
