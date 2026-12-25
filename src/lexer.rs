@@ -313,9 +313,14 @@ pub fn parse(data: &[u8]) -> Vec<Op> {
                 if name == b"BI" {
                     // Fold the whole inline image into a single operator.
                     while let Some(l) = lx.next_lexeme() {
-                        if matches!(l, Lexeme::Keyword(ref k) if k == b"ID") {
-                            lx.skip_inline_image();
-                            break;
+                        match l {
+                            // Its color space can be one of the resources.
+                            Lexeme::Operand(t) => args.push(t),
+                            Lexeme::Keyword(k) if k == b"ID" => {
+                                lx.skip_inline_image();
+                                break;
+                            }
+                            Lexeme::Keyword(_) => {}
                         }
                     }
                 }
@@ -366,6 +371,7 @@ mod tests {
         let ops = parse(src);
         assert_eq!(ops.len(), 3);
         assert_eq!(ops[1].name, b"BI");
+        assert!(ops[1].args.contains(&Token::Name(b"G".to_vec())), "{:?}", ops[1].args);
         assert!(src[ops[1].range.clone()].ends_with(b"\x02 EI"));
     }
 

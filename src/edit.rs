@@ -2284,8 +2284,43 @@ enum Kind {
 struct Level {
     /// CTM (relative to the stream) when this `q` level was opened.
     start: Affine,
-    /// Operators that changed the state on this level.
-    entries: Vec<(Range<usize>, Kind)>,
+    /// What changed the state on this level.
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    bytes: Range<usize>,
+    kind: Kind,
+    /// The operator, if it only sets something, so that a later one can replace it.
+    setter: Option<usize>,
+}
+
+impl Level {
+    fn add(&mut self, bytes: Range<usize>, kind: Kind) {
+        self.entries.push(Entry { bytes, kind, setter: None });
+    }
+
+    /// Without what this replaces: a chart can set thousands of colors on the same
+    /// level, and all of them would be written again for each of its pieces.
+    fn set(&mut self, ops: &[Op], at: usize, kind: Kind) {
+        self.entries.retain(|e| e.setter.is_none_or(|before| !replaces(&ops[at], &ops[before])));
+        self.entries.push(Entry { bytes: ops[at].range.clone(), kind, setter: Some(at) });
+    }
+}
+
+/// Whether an operator sets everything again that an earlier one has set.
+fn replaces(op: &Op, before: &Op) -> bool {
+    let old = &before.name[..];
+    match &op.name[..] {
+        b"g" | b"rg" | b"k" | b"cs" => matches!(old, b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn"),
+        b"G" | b"RG" | b"K" | b"CS" => matches!(old, b"G" | b"RG" | b"K" | b"CS" | b"SC" | b"SCN"),
+        // The color space stays.
+        b"sc" | b"scn" => matches!(old, b"sc" | b"scn"),
+        b"SC" | b"SCN" => matches!(old, b"SC" | b"SCN"),
+        // What it sets is in the resources.
+        b"gs" => old == b"gs" && op.args == before.args,
+        name => old == name,
+    }
 }
 
 /// The open `q` levels at some operator and what was set on each. Replaying it
@@ -2324,7 +2359,7 @@ impl<'a> Walk<'a> {
     /// The state in front of an operator. Only goes forward.
     fn to(&mut self, upto: usize) -> &State {
         let Walk { ctx, page, at, state: State { levels, ctm }, path, clip } = self;
-        for op in &ctx.ops[*at..upto.max(*at)] {
+        for (i, op) in ctx.ops.iter().enumerate().take(upto).skip(*at) {
             let top = levels.last_mut().unwrap();
             match &op.name[..] {
                 b"q" => levels.push(Level { start: *ctm, entries: vec![] }),
@@ -2336,15 +2371,15 @@ impl<'a> Walk<'a> {
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = op.nums() {
                         *ctm = Affine::new(a, b, c, d, e, f).then(ctm);
-                        top.entries.push((op.range.clone(), Kind::Other));
+                        top.add(op.range.clone(), Kind::Other);
                     }
                 }
                 b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn" => {
-                    top.entries.push((op.range.clone(), Kind::Fill));
+                    top.set(&ctx.ops, i, Kind::Fill);
                 }
                 b"G" | b"RG" | b"K" | b"CS" | b"SC" | b"SCN" | b"gs" | b"w" | b"J" | b"j" | b"M" | b"d"
                 | b"ri" | b"i" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" => {
-                    top.entries.push((op.range.clone(), Kind::Other));
+                    top.set(&ctx.ops, i, Kind::Other);
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     match path {
@@ -2366,7 +2401,7 @@ impl<'a> Walk<'a> {
                 b"n" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
                     *path = None;
                     if let Some(Path { bytes, covers_page }) = clip.take() {
-                        top.entries.push((bytes, if covers_page { Kind::PageClip } else { Kind::Clip }));
+                        top.add(bytes, if covers_page { Kind::PageClip } else { Kind::Clip });
                     }
                 }
                 _ => {}
@@ -2392,7 +2427,7 @@ impl State {
     }
 
     fn outermost_clip(&self) -> Option<usize> {
-        self.levels.iter().position(|l| l.entries.iter().any(|(_, k)| *k == Kind::Clip))
+        self.levels.iter().position(|l| l.entries.iter().any(|e| e.kind == Kind::Clip))
     }
 
     /// Close all levels from `level` on. Level 0 is the wrapper `q` that
@@ -2410,12 +2445,12 @@ impl State {
     }
 
     fn replay_level(&self, out: &mut Vec<u8>, ctx: &StreamCtx, l: &Level, what: Replay) {
-        for (range, kind) in &l.entries {
-            let is_clip = matches!(kind, Kind::Clip | Kind::PageClip);
+        for e in &l.entries {
+            let is_clip = matches!(e.kind, Kind::Clip | Kind::PageClip);
             if is_clip && what == Replay::WithoutClips {
                 continue;
             }
-            out.extend_from_slice(&ctx.data[range.clone()]);
+            out.extend_from_slice(&ctx.data[e.bytes.clone()]);
             out.extend_from_slice(if is_clip { b" n\n" } else { b"\n" });
         }
     }
@@ -2429,8 +2464,8 @@ impl State {
 
     fn restore_fill(&self, out: &mut Vec<u8>, ctx: &StreamCtx) {
         let mut any = false;
-        for (range, _) in self.levels.iter().flat_map(|l| &l.entries).filter(|(_, k)| *k == Kind::Fill) {
-            out.extend_from_slice(&ctx.data[range.clone()]);
+        for e in self.levels.iter().flat_map(|l| &l.entries).filter(|e| e.kind == Kind::Fill) {
+            out.extend_from_slice(&ctx.data[e.bytes.clone()]);
             out.push(b'\n');
             any = true;
         }
