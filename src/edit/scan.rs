@@ -16,7 +16,7 @@ use crate::geom::{Affine, Point, quad_contains, quad_of};
 use crate::ocr;
 use crate::pdfium::{Engine, Image, StdWidths, View};
 use crate::picture::NewPicture;
-use crate::scene::{Bounds, PATCH, Rgb, Run, Scene, Selection};
+use crate::scene::{Bounds, Line, PATCH, Rgb, Run, Scene, Selection};
 use crate::sysfont::{Outlined, SystemFonts};
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, LumaA, Rgba};
@@ -198,11 +198,14 @@ fn use_normal_spaces(lines: &mut [TracedLine]) {
 /// Make text of a single recognized line, see [`Scene::scanned_lines`], however
 /// different it looks. Nothing is on the page yet.
 pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) -> Result<TracedLine> {
-    let own = Rough::of_scanned(scene, line);
+    let own = Rough::of_line(scene, &scene.scanned_lines[line]);
     ensure!(!own.words.is_empty(), "There is no text here");
     let middle = scene.scanned_lines[line].quad();
     let scale = sharpness(pdf, scene, Some(crate::geom::quad_center(&middle)));
-    let tilt = tilt_of(&(0..scene.scanned_lines.len()).map(|l| Rough::of_scanned(scene, l)).collect::<Vec<_>>());
+    let rough = |lines: &[Line]| lines.iter().map(|l| Rough::of_line(scene, l)).collect::<Vec<_>>();
+    let (scanned, real) = (rough(&scene.scanned_lines), rough(&scene.lines));
+    // Long lines of the scan may all have become real text by now.
+    let tilt = tilt_of(scanned.iter().filter(|l| l.is_long())).or_else(|| tilt_of(scanned.iter().chain(&real)));
     let area = own.around(scale);
     let (page_w, page_h) = scene.page_box.size();
     let (left, top) = (area.x0.floor().max(0.0), area.y0.floor().max(0.0));
@@ -432,8 +435,7 @@ impl Rough {
         Some(Rough { words: line.words.iter().map(|w| w.text.clone()).collect(), frame, length, size })
     }
 
-    fn of_scanned(scene: &Scene, line: usize) -> Rough {
-        let l = &scene.scanned_lines[line];
+    fn of_line(scene: &Scene, l: &Line) -> Rough {
         let (x0, x1) = l.extent(&(0..l.units.len()));
         let text: String = l.units.iter().map(|u| &u.text[..]).collect();
         let frame = Affine::translate(x0, 0.0).then(&l.frame).then(&scene.page_box.to_view());
