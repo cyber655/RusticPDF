@@ -3,6 +3,7 @@
 use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
 use super::align::{self, Aligned, Edges};
+use super::area::Area;
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
 use crate::edit::{self, Cut, Format, NewText, Notes, TracedLine};
@@ -50,10 +51,12 @@ pub struct CanvasState {
     drag_from: Pos2,
     /// What the text that is being moved lines up with.
     pub(super) aligned: Option<Aligned>,
+    /// Everything in there is being selected.
+    pub(super) marked: Option<Area>,
     /// Visible pages and where they are on screen.
     visible: Vec<PlacedPage>,
     /// The same for all pages.
-    places: Vec<PlacedPage>,
+    pub(super) places: Vec<PlacedPage>,
     /// The part of the window the pages are shown in.
     area: Rect,
     /// Where the menu of a right-click on an empty place was opened: on the
@@ -81,6 +84,7 @@ impl Default for CanvasState {
             drag: None,
             drag_from: Pos2::ZERO,
             aligned: None,
+            marked: None,
             visible: vec![],
             places: vec![],
             area: Rect::ZERO,
@@ -138,6 +142,7 @@ impl CanvasState {
     pub(super) fn end_drag(&mut self) {
         self.drag = None;
         self.aligned = None;
+        self.marked = None;
     }
 }
 
@@ -1253,6 +1258,13 @@ impl App {
         }
 
         let handles = self.handles(visible);
+        let is_grip = |p: Pos2| {
+            let grabbed = handles.as_ref().and_then(|h| h.grab(p));
+            grabbed.is_some_and(|d| !matches!(d, Drag::Move { .. }))
+        };
+        if self.mark_area(ui, bg, visible, is_grip) {
+            return;
+        }
         if bg.drag_started_by(PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
             && self.field_at(press, visible).is_none()
@@ -1277,9 +1289,7 @@ impl App {
         let on_field = self.canvas.drag.is_none() && self.show_form(ui, bg, visible);
         // A click on a grip was meant for that, unless something else is there.
         let is_on_grip = |app: &mut App| {
-            let grabbed = pointer.zip(handles.as_ref()).and_then(|(p, h)| h.grab(p));
-            grabbed.is_some_and(|d| !matches!(d, Drag::Move { .. }))
-                && pointer.is_some_and(|p| app.pick(p, page_under(visible, p)).is_none())
+            pointer.is_some_and(|p| is_grip(p) && app.pick(p, page_under(visible, p)).is_none())
         };
         if (bg.clicked() || bg.double_clicked()) && !on_field && !is_on_grip(self) {
             self.click(pointer, bg.double_clicked(), visible);
@@ -1289,7 +1299,7 @@ impl App {
             && let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
         {
             (self.canvas.paste_at, self.canvas.can_copy) = (None, false);
-            if self.type_at(pos, page) {
+            if !self.is_on_group(pos, page) && self.type_at(pos, page) {
                 self.text_menu(bg);
                 return;
             }
@@ -1311,14 +1321,7 @@ impl App {
     /// The handles of what is selected, if its page is visible.
     fn handles(&mut self, visible: &[PlacedPage]) -> Option<SelectionHandles> {
         let page = self.selected.as_ref()?.page;
-        let rect = rect_of(visible, page)?;
-        let zoom = self.canvas.zoom as f64;
-        let to_screen = self
-            .scene(page)?
-            .page_box
-            .to_view()
-            .then(&Affine::scale(zoom, zoom))
-            .then(&Affine::translate(rect.min.x as f64, rect.min.y as f64));
+        let to_screen = to_screen(&*self.scene(page)?, rect_of(visible, page)?, self.canvas.zoom);
         let kind = self.shape().map(|s| s.kind);
         let quad = self.placement()?.quad;
         let frame = self.selected_frame(&quad);
@@ -1425,6 +1428,7 @@ impl App {
                     ui.ctx().set_cursor_icon(h.handles.cursor(sides));
                 }
             }
+            _ if ui.input(|i| i.modifiers.shift) => ui.ctx().set_cursor_icon(CursorIcon::Crosshair),
             _ => {
                 let page = page_under(visible, pos);
                 let hit = self.pick_or_box(pos, page);
@@ -1459,6 +1463,9 @@ impl App {
     /// Where they are now: a drag in this frame has moved them.
     fn paint_handles(&mut self, ui: &Ui, to_screen: &Affine) {
         let Some(p) = self.placement() else { return };
+        if self.selected.as_ref().is_some_and(|s| matches!(s.sel, Selection::Group(_))) {
+            self.paint_selected(ui, to_screen);
+        }
         let frame = self.selected_frame(&p.quad);
         let h = Handles::new(&p.quad, frame.as_ref(), to_screen, self.shape().map(|s| s.kind));
         h.paint(ui);
@@ -1569,7 +1576,7 @@ impl App {
             Selection::Paragraph(lines) => {
                 (lines[0], 0..scene.lines[lines[0]].units.len(), Flow::whole(&scene, &lines))
             }
-            Selection::Picture(_) | Selection::Drawing(_) => return,
+            Selection::Picture(_) | Selection::Drawing(_) | Selection::Group(_) => return,
         };
         let edited = if flow.whole { &flow.lines[..] } else { &[line] };
         // Bullets are often from a font that does not say what they are.
@@ -2054,6 +2061,12 @@ pub(super) fn to_page(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> Option
     Some(scene.page_box.to_view().invert()?.apply((v.x as f64, v.y as f64)))
 }
 
+/// Page space → screen, for a page drawn at `rect`.
+pub(super) fn to_screen(scene: &Scene, rect: Rect, zoom: f32) -> Affine {
+    let zoom = Affine::scale(zoom as f64, zoom as f64);
+    scene.page_box.to_view().then(&zoom).then(&Affine::translate(rect.min.x as f64, rect.min.y as f64))
+}
+
 /// Selection outline with its grips, in screen coordinates.
 struct Handles {
     corners: [Pos2; 4],
@@ -2078,7 +2091,7 @@ impl SelectionHandles {
 }
 
 /// Corners further away from their center.
-fn grown(corners: &[Pos2; 4], by: f32) -> [Pos2; 4] {
+pub(super) fn grown(corners: &[Pos2; 4], by: f32) -> [Pos2; 4] {
     let (right, up) = ((corners[1] - corners[0]).normalized() * by, (corners[3] - corners[0]).normalized() * by);
     [corners[0] - right - up, corners[1] + right - up, corners[2] + right + up, corners[3] - right + up]
 }

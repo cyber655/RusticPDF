@@ -3,6 +3,7 @@
 use rusticpdf::document::{PageSize, Pdf, Resolve};
 use rusticpdf::edit;
 use rusticpdf::geom::{Affine, Quad, quad_contains, quad_of};
+use rusticpdf::group::in_area;
 use rusticpdf::pdfium::{Engine, Image, PasswordNeeded, View};
 use rusticpdf::scene::{Granularity, Scene, Selection};
 use rusticpdf::shape::{Shape, Style, stretch};
@@ -369,6 +370,43 @@ fn copied_text_looks_the_same_in_another_file_and_brings_nothing_else() {
     };
     let count = |kind: &[u8]| saved.doc.objects.values().filter(|o| is(o, kind)).count();
     assert_eq!((count(b"Image"), count(b"Type0")), (0, 1), "something else came along");
+}
+
+#[test]
+fn everything_on_a_page_can_be_copied_moved_and_deleted_together() {
+    let source = open(CHROME);
+    let s = scene(&source, 0);
+    let (width, height) = s.page_box.size();
+    let sel = in_area(&s, [(0.0, 0.0), (width, height)], Granularity::Paragraph).unwrap();
+    let Selection::Group(group) = &sel else { panic!("{sel:?}") };
+    assert!(!group.text.is_empty() && !group.pictures.is_empty());
+
+    // Onto an empty page, to the same place.
+    let excerpt = edit::Excerpt::of(&source, &s, group).unwrap();
+    let mut pdf = Pdf::blank(width, height).unwrap();
+    let shown = s.quads(&sel).into_iter().flatten().map(|p| s.page_box.to_view().apply(p));
+    let corner = shown.fold((f64::MAX, f64::MAX), |c, p| (c.0.min(p.0), c.1.min(p.1)));
+    let empty = scene(&pdf, 0);
+    excerpt.put(&mut pdf, &empty, (corner.0.max(0.0), corner.1.max(0.0))).unwrap();
+    assert!(pdf.commit("Paste"));
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!(scene(&saved, 0).pictures.len(), group.pictures.len());
+    assert!(diff(&saved, 0, &shot(&source, 0), &shot(&saved, 0), &[]) < 20);
+
+    let mut pdf = open(CHROME);
+    let m = Affine::translate(4.0, -3.0);
+    edit::transform(&mut pdf, &s, &sel, &m).unwrap();
+    assert!(pdf.commit("Move"));
+    let now = scene(&pdf, 0);
+    let Some(Selection::Group(moved)) = now.follow(&s, &sel, &m) else { panic!("it is lost") };
+    let left = |s: &Scene, line: usize| s.lines[line].frame.e;
+    assert!((left(&now, moved.text[0].0) - left(&s, group.text[0].0) - 4.0).abs() < 0.01);
+
+    let mut pdf = open(CHROME);
+    edit::delete(&mut pdf, &s, &sel).unwrap();
+    assert!(pdf.commit("Delete"));
+    let now = scene(&pdf, 0);
+    assert!(now.pictures.is_empty() && lines(&now).iter().all(|l| l.trim().is_empty()), "{:?}", lines(&now));
 }
 
 #[test]

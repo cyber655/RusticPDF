@@ -372,7 +372,7 @@ fn frame(pieces: &[Piece], side: &Chain) -> Option<Vec<usize>> {
 }
 
 /// Everything that one click on a drawing selects.
-fn whole(scene: &Scene, i: usize) -> Vec<usize> {
+pub(crate) fn whole(scene: &Scene, i: usize) -> Vec<usize> {
     let d = &scene.drawings[i];
     let Some(own) = &d.paint else { return vec![i] };
     let turn = Affine::rotate_deg(direction(scene, i).unwrap_or(0.0));
@@ -465,17 +465,19 @@ fn covers(scene: &Scene, i: usize, p: Point, slack: f64) -> bool {
     fills && is_inside(&paths, p, FillRule::of(last)) || paths.iter().any(|path| near(path, reach))
 }
 
+/// Where an operator is, from the page down to its stream. What is painted later has
+/// a larger one.
+pub(crate) fn order(scene: &Scene, mut stream: usize, op: usize) -> Vec<usize> {
+    let mut path = vec![op];
+    while let Some(shown_by) = scene.streams[stream].parent {
+        path.insert(0, shown_by.op);
+        stream = shown_by.stream;
+    }
+    path
+}
+
 /// What is under a point where there is no text: the topmost picture or shape.
 pub fn hit(scene: &Scene, p: Point, slack: f64) -> Option<Selection> {
-    // From the page down to the operator, in the order in which they are painted.
-    let order = |mut stream: usize, op: usize| {
-        let mut path = vec![op];
-        while let Some(shown_by) = scene.streams[stream].parent {
-            path.insert(0, shown_by.op);
-            stream = shown_by.stream;
-        }
-        path
-    };
     let is_hit = |i: &usize| !scene.pictures[*i].is_patch && quad_contains(&scene.quad(&Selection::Picture(*i)), p, slack);
     let picture = (0..scene.pictures.len()).rev().find(is_hit);
     // Lines are hard to hit exactly.
@@ -483,7 +485,7 @@ pub fn hit(scene: &Scene, p: Point, slack: f64) -> Option<Selection> {
     match (picture, drawing) {
         (Some(i), Some(k)) => {
             let (a, b) = (&scene.pictures[i], &scene.drawings[k]);
-            let is_above = order(b.stream, b.ops.start) > order(a.stream, a.op);
+            let is_above = order(scene, b.stream, b.ops.start) > order(scene, a.stream, a.op);
             Some(if is_above { Selection::Drawing(whole(scene, k)) } else { Selection::Picture(i) })
         }
         (Some(i), None) => Some(Selection::Picture(i)),

@@ -116,7 +116,7 @@ impl App {
         let len = |a: usize, b: usize| (quad[a].0 - quad[b].0).hypot(quad[a].1 - quad[b].1);
         let turn = normalize_angle(m.angle_deg());
         let size = match &selected.sel {
-            Selection::Picture(_) | Selection::Drawing(_) => len(0, 1),
+            Selection::Picture(_) | Selection::Drawing(_) | Selection::Group(_) => len(0, 1),
             text => scene.lines[crate::flow::sample(&scene, &scene.parts(text))?.0].size * m.det().abs().sqrt(),
         };
         Some(Placement {

@@ -226,7 +226,7 @@ impl App {
     /// Returns how far it goes instead.
     pub(super) fn align_moved(&mut self, total: Point) -> Point {
         self.canvas.aligned = None;
-        let Some(selected) = self.selected.clone() else { return total };
+        let Some(selected) = self.selected.clone().filter(|s| s.sel.is_text()) else { return total };
         let Some(scene) = self.selection_scene() else { return total };
         let Some(start) = start_of(&scene, &selected.sel) else { return total };
         let Some(model) = self.model_for(selected.page) else { return total };

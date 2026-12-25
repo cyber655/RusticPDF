@@ -328,8 +328,9 @@ impl App {
         self.apply_list_input(input, &pages);
     }
 
-    /// How far to scroll along when something is dragged to the edge of the list.
-    fn edge_scroll(&self, area: Rect, dragged_to: Option<Pos2>) -> f32 {
+    /// How far to scroll along when something is dragged to the edge of a list, or of
+    /// the pages.
+    pub(super) fn edge_scroll(&self, area: Rect, dragged_to: Option<Pos2>) -> f32 {
         let Some(p) = dragged_to.filter(|p| area.x_range().contains(p.x)) else { return 0.0 };
         let step = SCROLL_SPEED * self.ctx.input(|i| i.stable_dt).min(0.05);
         let scroll = if p.y < area.top() + SCROLL_EDGE {

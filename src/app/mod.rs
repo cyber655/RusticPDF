@@ -4,6 +4,7 @@ mod about;
 mod add;
 mod adjust;
 mod align;
+mod area;
 mod canvas;
 mod clipboard;
 pub mod commands;
@@ -543,6 +544,7 @@ impl App {
                 let what = match s.sel {
                     Selection::Picture(_) => "Delete picture",
                     Selection::Drawing(_) => "Delete shape",
+                    Selection::Group(_) => "Delete selection",
                     _ => "Delete text",
                 };
                 open.pdf.commit_about(what, history::subject(&scene, &s.sel));

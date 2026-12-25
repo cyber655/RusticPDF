@@ -5,6 +5,7 @@
 //! * `document`  – the open file: pages, undo history, import, save
 //! * `lexer`     – splits a content stream into operators *with byte ranges*
 //! * `scene`     – interprets a page into editable text lines, pictures and shapes
+//! * `group`     – everything in an area of a page, selected together
 //! * `shape`     – which pieces are one line or box, and how it changes
 //! * `edit`      – rewrites only the bytes that belong to an edited element
 //! * `flow`      – line breaks while typing, and the paragraphs they need
@@ -28,6 +29,7 @@ pub mod flow;
 pub mod font;
 pub mod form;
 pub mod geom;
+pub mod group;
 pub mod lexer;
 #[cfg(target_os = "macos")]
 pub mod menu;

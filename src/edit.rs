@@ -13,11 +13,12 @@ use crate::flow::{
 };
 use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
+use crate::group::{Group, picture_area};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::ocr;
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
-use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
+use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
@@ -84,6 +85,7 @@ pub fn transform(pdf: &mut Pdf, scene: &Scene, sel: &Selection, m: &Affine) -> R
             write_stream(pdf, scene, pic.stream, vec![Replacement { op: pic.op, bytes }], vec![])
         }
         Selection::Drawing(all) => reshape(pdf, scene, all, m, &Look::default()),
+        Selection::Group(group) => PageEdit::of_group(scene, group, *m, 0).write(pdf, scene),
         _ => restyle(pdf, scene, &scene.parts(sel), Clips::Leave, |p| p.transform = Some(*m)),
     }
 }
@@ -195,6 +197,8 @@ pub fn delete(pdf: &mut Pdf, scene: &Scene, sel: &Selection) -> Result<()> {
             let ops = own.flat_map(|d| d.ops.clone()).map(Replacement::removed).collect();
             write_stream(pdf, scene, stream, ops, vec![])
         }
+        // As if it went to another page.
+        Selection::Group(group) => PageEdit::of_group(scene, group, Affine::IDENTITY, 1).write(pdf, scene),
         Selection::Paragraph(lines) => {
             let runs = lines.iter().flat_map(|l| &scene.lines[*l].runs);
             let out = PageEdit { runs: runs.map(|r| (*r, vec![])).collect(), ..PageEdit::default() };
@@ -1459,6 +1463,10 @@ fn restyle(
     clips: Clips,
     style: impl Fn(&mut Part),
 ) -> Result<()> {
+    restyled(scene, ranges, clips, style).write(pdf, scene)
+}
+
+fn restyled(scene: &Scene, ranges: &[(usize, Range<usize>)], clips: Clips, style: impl Fn(&mut Part)) -> PageEdit {
     let mut out = PageEdit { clips, ..Default::default() };
     let runs = ranges.iter().flat_map(|(line, units)| {
         let line = &scene.lines[*line];
@@ -1483,7 +1491,7 @@ fn restyle(
         }
         out.runs.push((run_index, parts));
     }
-    out.write(pdf, scene)
+    out
 }
 
 // ---- text: writing -------------------------------------------------------
@@ -1616,6 +1624,24 @@ impl StreamEdit {
 type StreamEdits = BTreeMap<usize, StreamEdit>;
 
 impl PageEdit {
+    /// Move everything in a group, or bring it to one of the next pages.
+    fn of_group(scene: &Scene, group: &Group, transform: Affine, sheet: usize) -> Self {
+        let moved = (transform != Affine::IDENTITY).then_some(transform);
+        let clips = if moved.is_some() { Clips::Leave } else { Clips::Keep };
+        let mut out = restyled(scene, &group.text, clips, |p| {
+            (p.transform, p.sheet) = (moved, sheet);
+        });
+        out.others.extend(group.pictures.iter().map(|i| {
+            let Picture { stream, op, .. } = scene.pictures[*i];
+            Moved { stream, ops: op..op + 1, area: picture_area(scene, *i), transform, sheet }
+        }));
+        out.others.extend(group.drawings.iter().map(|i| {
+            let d = &scene.drawings[*i];
+            Moved { stream: d.stream, ops: d.ops.clone(), area: d.area, transform, sheet }
+        }));
+        out
+    }
+
     /// Move a whole line as it is.
     fn move_line(&mut self, scene: &Scene, line: usize, transform: Affine, sheet: usize, breaks: Option<usize>) {
         for (i, r) in scene.lines[line].runs.iter().enumerate() {

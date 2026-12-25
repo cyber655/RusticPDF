@@ -39,7 +39,7 @@ pub(super) fn whole_lines(scene: &Scene, sel: &Selection) -> Option<Vec<usize>> 
             let all = flow::visible_units(&scene.lines[*line]);
             (units.start <= all.start && units.end >= all.end).then(|| vec![*line])
         }
-        Selection::Picture(_) | Selection::Drawing(_) => None,
+        Selection::Picture(_) | Selection::Drawing(_) | Selection::Group(_) => None,
     }
 }
 

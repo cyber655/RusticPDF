@@ -18,12 +18,24 @@ pub fn subject(scene: &Scene, sel: &Selection) -> String {
     match sel {
         Selection::Picture(_) => "Picture".into(),
         Selection::Drawing(all) => Shape::of(scene, all).map_or("Shape", |s| s.name()).into(),
-        _ => {
-            let parts = scene.parts(sel);
-            let text: Vec<String> = parts.into_iter().map(|(l, units)| scene.text(l, units).trim().to_string()).collect();
-            format!("“{}”", text.join(" "))
+        Selection::Group(group) => {
+            let count = |n: usize, one: &str| match n {
+                0 => None,
+                1 => Some(format!("1 {one}")),
+                n => Some(format!("{n} {one}s")),
+            };
+            let text = (!group.text.is_empty()).then(|| quoted(scene, sel));
+            let all = [count(group.pictures.len(), "picture"), count(group.drawings.len(), "shape"), text];
+            all.into_iter().flatten().collect::<Vec<_>>().join(", ")
         }
+        Selection::Text { .. } | Selection::Paragraph(_) => quoted(scene, sel),
     }
+}
+
+fn quoted(scene: &Scene, sel: &Selection) -> String {
+    let parts = scene.parts(sel);
+    let text: Vec<String> = parts.into_iter().map(|(l, units)| scene.text(l, units).trim().to_string()).collect();
+    format!("“{}”", text.join(" "))
 }
 
 /// The words that differ between two versions of a line.

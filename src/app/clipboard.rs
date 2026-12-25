@@ -8,12 +8,15 @@ use crate::document::Pdf;
 use crate::edit::{self, Excerpt};
 use crate::flow;
 use crate::geom::{Quad, quad_contains};
+use crate::group::Group;
 use crate::pdfium::{Engine, View};
 use crate::picture::{NewPicture, QUALITY};
 use crate::scene::{Scene, Selection};
 use crate::shape::Shape;
 use anyhow::{Context as _, Result, ensure};
-use eframe::egui::{self, ColorImage, Context, Event, Key, KeyboardShortcut, Modifiers, Pos2, Ui, ViewportCommand};
+use eframe::egui::{
+    self, Color32, ColorImage, Context, Event, Key, KeyboardShortcut, Modifiers, Pos2, Ui, ViewportCommand,
+};
 use lopdf::ObjectId;
 use std::ops::Range;
 use std::rc::Rc;
@@ -68,6 +71,30 @@ pub(super) struct CopiedPicture {
     pixels: [usize; 2],
     /// In points.
     size: (f64, f64),
+    /// What it shows, if that is pasted instead: pictures and shapes that were
+    /// selected together. With the colors by which the picture is recognized.
+    group: Option<(Rc<Excerpt>, Vec<Color32>)>,
+}
+
+impl CopiedPicture {
+    /// What to paste for a picture with as many pixels.
+    fn group_in(&self, image: &ColorImage) -> Option<Rc<Excerpt>> {
+        // The clipboard may change colors a little.
+        let is_like = |(a, b): (&Color32, &Color32)| {
+            a.to_array().into_iter().zip(b.to_array()).all(|(a, b)| a.abs_diff(b) <= 8)
+        };
+        let (excerpt, colors) = self.group.as_ref()?;
+        colors.iter().zip(&samples(image)).all(is_like).then(|| excerpt.clone())
+    }
+}
+
+/// Colors from all over a picture.
+fn samples(image: &ColorImage) -> Vec<Color32> {
+    const STEPS: usize = 32;
+    let [width, height] = image.resolution();
+    let at = |step: usize, size: usize| (2 * step + 1) * size / (2 * STEPS);
+    let places = (0..STEPS * STEPS).map(|i| at(i / STEPS, height) * width + at(i % STEPS, width));
+    places.filter_map(|i| image.pixels().get(i).copied()).collect()
 }
 
 /// On a Mac it is ⌘C, but many people are used to Ctrl from other systems.
@@ -145,6 +172,10 @@ impl App {
         self.finish_adjust();
         let Some(selected) = self.selected.clone() else { return };
         let Some(scene) = self.scene(selected.page) else { return };
+        if let Selection::Group(group) = &selected.sel {
+            self.copy_group(&scene, &selected.sel, group);
+            return;
+        }
         if !scene.parts(&selected.sel).iter().all(|(line, _)| scene.is_readable(*line)) {
             self.error(anyhow::anyhow!("This PDF does not say which letters this text contains, so it cannot be copied."));
             return;
@@ -152,12 +183,32 @@ impl App {
         let text = match &selected.sel {
             Selection::Text { line, units } => scene.text(*line, units.clone()).trim().to_string(),
             Selection::Paragraph(lines) => flow::text_of(&scene, lines),
-            Selection::Picture(_) | Selection::Drawing(_) => return self.copy_as_picture(&scene, &selected.sel),
+            Selection::Picture(_) | Selection::Drawing(_) | Selection::Group(_) => {
+                return self.copy_as_picture(&scene, &selected.sel, None);
+            }
         };
         if !text.is_empty() {
             self.remember_look(&text, &scene, &scene.parts(&selected.sel));
             self.ctx.copy_text(text);
         }
+    }
+
+    /// In here, all of it is pasted the way it looks. Other programs get its text or,
+    /// if there is none, a picture.
+    fn copy_group(&mut self, scene: &Scene, sel: &Selection, group: &Group) {
+        let Some(open) = &self.open else { return };
+        let excerpt = match Excerpt::of(&open.pdf, scene, group) {
+            Ok(excerpt) => Rc::new(excerpt),
+            Err(e) => return self.error(e.context("This could not be copied")),
+        };
+        let text = group.text(scene);
+        if text.is_empty() {
+            return self.copy_as_picture(scene, sel, Some(excerpt));
+        }
+        self.copied_text = Some(CopiedText { excerpt, text: text.clone() });
+        self.ctx.copy_text(text);
+        let paste = self.ctx.format_shortcut(&PASTE);
+        self.notify(format!("Copied everything that is selected. {paste} pastes it here or into another tab."));
     }
 
     /// Remember how copied text looks: ranges of units in some lines.
@@ -177,23 +228,26 @@ impl App {
     }
 
     /// Copy the box around a picture or shape the way it looks, with everything
-    /// that is in front of it and behind it.
-    fn copy_as_picture(&mut self, scene: &Scene, sel: &Selection) {
+    /// that is in front of it and behind it. A `group` has more to paste in here.
+    fn copy_as_picture(&mut self, scene: &Scene, sel: &Selection, group: Option<Rc<Excerpt>>) {
         let Some(open) = &self.open else { return };
         let to_view = scene.page_box.to_view();
         let quad = scene.quad(sel).map(|p| to_view.apply(p));
         // Half of a line is outside of the box it belongs to.
         let thickness = match sel {
             Selection::Drawing(all) => Shape::of(scene, all).and_then(|s| s.thickness).unwrap_or(0.0),
+            Selection::Group(group) => group.thickness(scene),
             _ => 0.0,
         };
         match picture_of(&open.pdf, &self.engine, scene.page, &quad, thickness / 2.0) {
             Ok((image, size)) => {
-                self.copied_picture = Some(CopiedPicture { pixels: image.resolution(), size });
+                let what = if group.is_some() { "Copied everything that is selected" } else { "Copied as a picture" };
+                let group = group.map(|excerpt| (excerpt, samples(&image)));
+                self.copied_picture = Some(CopiedPicture { pixels: image.resolution(), size, group });
                 self.copied_text = None;
                 self.ctx.copy_image(image);
                 let paste = self.ctx.format_shortcut(&PASTE);
-                self.notify(format!("Copied as a picture. {paste} pastes it here or into another tab."));
+                self.notify(format!("{what}. {paste} pastes it here or into another tab."));
             }
             Err(e) => self.error(e.context("This could not be copied")),
         }
@@ -280,7 +334,8 @@ impl App {
 
     /// In the text at the place, it always looks like that. On an empty place, text
     /// that was copied here keeps its look, unless it should match the page. All
-    /// other text has none.
+    /// other text has none. Together with pictures or shapes it always keeps it, as
+    /// they cannot go into text.
     fn paste_text(&mut self, text: &str) {
         let now = self.ctx.input(|i| i.time);
         let matches = self.matches_until.take().is_some_and(|until| now < until);
@@ -290,7 +345,8 @@ impl App {
         let copied = self.copied_text.as_ref().filter(|c| !matches && c.text == text.trim());
         let excerpt = copied.map(|c| c.excerpt.clone());
         // The text field that opens here takes what is pasted, still in this frame.
-        if let Some((pos, page)) = place
+        if excerpt.as_ref().is_none_or(|e| e.has_only_text())
+            && let Some((pos, page)) = place
             && self.type_at(pos, page)
         {
             if excerpt.is_some() && self.editor.is_some() {
@@ -307,8 +363,8 @@ impl App {
         }
     }
 
-    /// Put copied text on the page the way it looked. It starts at the place, or
-    /// has its middle there.
+    /// Put what was copied on the page the way it looked. It starts at the place, or
+    /// has its middle there. `text` is all text in it.
     fn place_excerpt(&mut self, excerpt: &Excerpt, text: &str, (pos, page): Place, starts_there: bool) {
         let Some(scene) = self.scene(page.id) else { return };
         let Some(open) = &mut self.open else { return };
@@ -322,12 +378,20 @@ impl App {
         );
         if let Err(e) = excerpt.put(&mut open.pdf, &scene, at) {
             open.pdf.rollback();
-            self.error(e.context("The text could not be pasted"));
+            self.error(e.context("This could not be pasted"));
             return;
         }
-        open.pdf.commit_about("Paste text", format!("“{}”", text.trim().replace('\n', " ")));
-        let lines = self.scene(page.id).map(|now| edit::new_lines(&now, scene.runs.len())).unwrap_or_default();
-        self.selected = (!lines.is_empty()).then_some(Selected { page: page.id, sel: Selection::Paragraph(lines) });
+        let text = text.trim().replace('\n', " ");
+        let label = if excerpt.has_only_text() { "Paste text" } else { "Paste" };
+        open.pdf.commit_about(label, if text.is_empty() { "Pictures and shapes".into() } else { format!("“{text}”") });
+        let sel = self.scene(page.id).and_then(|now| {
+            if excerpt.is_group() {
+                return Group::added(&now, &scene).select(&now, self.granularity);
+            }
+            let lines = edit::new_lines(&now, scene.runs.len());
+            (!lines.is_empty()).then_some(Selection::Paragraph(lines))
+        });
+        self.selected = sel.map(|sel| Selected { page: page.id, sel });
 
         let look = if excerpt.is_white() {
             "This text is white, so you may not see it here."
@@ -335,7 +399,11 @@ impl App {
             "Pasted with its original look."
         };
         let keys = self.ctx.format_shortcut(&PASTE_MATCHING);
-        self.notify(format!("{look} With {keys}, it matches the text on this page."));
+        self.notify(match (excerpt.has_only_text(), text.is_empty()) {
+            (true, _) => format!("{look} With {keys}, it matches the text on this page."),
+            (false, false) => format!("{look} {keys} pastes only its text, which then matches this page."),
+            (false, true) => look.into(),
+        });
     }
 
     /// Put a pasted picture on the page. Returns false if none was pasted.
@@ -352,6 +420,14 @@ impl App {
         if self.open.is_some() {
             let at = self.paste_place();
             let copied = self.copied_picture.as_ref().filter(|c| c.pixels == image.resolution());
+            if let Some(excerpt) = copied.and_then(|c| c.group_in(image)) {
+                self.finish_edits();
+                self.placing_text = false;
+                if let Some(place) = at.or_else(|| self.middle_of_view()) {
+                    self.place_excerpt(&excerpt, "", place, false);
+                }
+                return;
+            }
             let size = copied.map(|c| c.size);
             let mut picture = NewPicture::pasted(image);
             if size.is_some() {

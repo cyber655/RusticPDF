@@ -6133,6 +6133,107 @@ fn esc_discards_what_was_typed_into_a_field() {
     assert!(dark_points(&mut h, [75, 703, 140, 719]) > 12);
 }
 
+// ---- selecting an area ---------------------------------------------------
+
+/// A page with two texts, a picture and a box close to each other and one more text,
+/// and an empty page.
+fn open_mixed<'a>(name: &str) -> Ui<'a> {
+    let first = text(72.0, 700.0, "Heading")
+        + "q 100 0 0 50 72 600 cm /Im Do Q\nq 1 0 0 rg 200 600 60 40 re f Q\n"
+        + &text(72.0, 560.0, "Caption below")
+        + &text(72.0, 200.0, "Far away");
+    open_pages(name, 0, &[first, String::new()], None)
+}
+
+/// Hold Shift and drag, in points from the top left corner of the first page.
+fn mark_area(h: &mut Ui, from: (f64, f64), to: (f64, f64)) -> Selection {
+    let (from, to) = (on_page(h, 0, from.0, from.1), on_page(h, 0, to.0, to.1));
+    drag_with(h, from, &[from + (to - from) / 2.0, to], Modifiers::SHIFT);
+    app(h).selected.clone().expect("nothing selected").sel
+}
+
+/// How many pictures and shapes there are on a page.
+fn others(h: &mut Ui, page: usize) -> (usize, usize) {
+    let s = scene(h, page);
+    (s.pictures.len(), s.drawings.len())
+}
+
+#[test]
+fn everything_in_an_area_is_copied_to_another_page() {
+    let mut h = open_mixed("area_copy");
+    let sel = mark_area(&mut h, (60.0, 120.0), (400.0, 300.0));
+    shot(&mut h, "area");
+    let Selection::Group(group) = sel else { panic!("{sel:?}") };
+    assert_eq!((&group.pictures[..], &group.drawings[..]), (&[0][..], &[0][..]));
+    assert_eq!(selected_text(&mut h), ["Heading", "Caption below"]);
+    assert!(!dirty(&mut h));
+    let copied = copy(&mut h, false).unwrap();
+    assert_eq!(copied, "Heading\nCaption below");
+
+    for _ in 0..30 {
+        wheel(&mut h, -100.0);
+    }
+    settle(&mut h);
+    let at = on_page(&mut h, 1, 100.0, 400.0);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    h.event(Event::Paste(copied.clone()));
+    h.run_steps(4);
+    shot(&mut h, "area_pasted");
+    assert_eq!(lines(&mut h, 1), ["Heading", "Caption below"]);
+    assert_eq!(others(&mut h, 1), (1, 1));
+    assert!(matches!(app(&mut h).selected.clone().unwrap().sel, Selection::Group(_)));
+    app(&mut h).undo();
+    assert!(!dirty(&mut h), "one undo step");
+
+    // To match the page, only the text is pasted.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    h.step();
+    h.event(Event::Paste(copied));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    assert!(!lines(&mut h, 1).is_empty());
+    assert_eq!(others(&mut h, 1), (0, 0));
+}
+
+#[test]
+fn an_area_without_text_is_pasted_as_what_it_was() {
+    let mut h = open_mixed("area_picture");
+    mark_area(&mut h, (60.0, 205.0), (400.0, 235.0));
+    assert_eq!(copy(&mut h, false), None);
+    let image = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyImage(image) => Some(image.clone()),
+        _ => None,
+    });
+    let image = image.expect("nothing was copied");
+    let at = on_page(&mut h, 0, 300.0, 450.0);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    h.event(Event::PasteImage(Arc::new(image)));
+    settle(&mut h);
+    assert_eq!(others(&mut h, 0), (2, 2));
+}
+
+#[test]
+fn everything_in_an_area_is_deleted_and_moved_together() {
+    let mut h = open_mixed("area_change");
+    mark_area(&mut h, (400.0, 300.0), (60.0, 120.0));
+    keys(&mut h, Key::Delete, 1);
+    assert_eq!((lines(&mut h, 0), others(&mut h, 0)), (vec!["Far away".to_string()], (0, 0)));
+    app(&mut h).undo();
+    assert!(!dirty(&mut h), "one undo step");
+
+    mark_area(&mut h, (60.0, 120.0), (400.0, 300.0));
+    keys(&mut h, Key::ArrowRight, 3);
+    settle(&mut h);
+    let s = scene(&mut h, 0);
+    assert!(near(s.lines[0].frame.e, 75.0) && near(s.pictures[0].matrix.e, 75.0), "{:?}", s.pictures[0].matrix);
+    assert!(near(s.drawings[0].paint.as_ref().unwrap().extent.x0, 203.0));
+    // A single thing is selected like with a click.
+    let sel = mark_area(&mut h, (190.0, 210.0), (300.0, 230.0));
+    assert_eq!(sel, Selection::Drawing(vec![0]));
+}
+
 // ---- blacking out --------------------------------------------------------
 
 #[test]

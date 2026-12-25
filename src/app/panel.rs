@@ -107,6 +107,7 @@ impl App {
                         Selection::Paragraph(_) => "Paragraph",
                         Selection::Picture(_) => "Picture",
                         Selection::Drawing(_) => self.shape().map_or("Shape", |s| s.name()),
+                        Selection::Group(_) => "Selection",
                     };
                     self.header(ui, title);
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -122,6 +123,8 @@ impl App {
                     self.header(ui, "Nothing selected");
                     ui.add_space(2.0);
                     ui.weak("Click text, a picture, a line or a box on the page. Click text twice to type in it.");
+                    ui.add_space(6.0);
+                    ui.weak("Hold Shift and drag over the page to select everything there.");
                 }
             }
         });
@@ -259,6 +262,9 @@ impl App {
     fn look(&mut self, sel: &Selection) -> Option<(Rgb, String)> {
         if self.editor.is_some() {
             return self.typed_look();
+        }
+        if !sel.is_text() {
+            return None;
         }
         let scene = self.selection_scene()?;
         let (line, units) = crate::flow::sample(&scene, &scene.parts(sel))?;

@@ -5,6 +5,7 @@ use crate::document::{PageBox, PageContent, Pdf, Resolve, name_of, num_of};
 use crate::flow::{LineFacts, facts_of, paragraph};
 use crate::font::{Code, Font, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
+use crate::group::Group;
 use crate::lexer::{Op, Token, parse};
 use crate::pdfium::StdWidths;
 use crate::shape::{self, Shape};
@@ -233,6 +234,8 @@ pub enum Selection {
     Picture(usize),
     /// The pieces of a line, box or other shape.
     Drawing(Vec<usize>),
+    /// Everything in an area.
+    Group(Group),
 }
 
 impl Selection {
@@ -484,7 +487,23 @@ impl Scene {
             Selection::Text { line, units } => vec![(*line, units.clone())],
             Selection::Paragraph(lines) => lines.iter().map(|l| (*l, 0..self.lines[*l].units.len())).collect(),
             Selection::Picture(_) | Selection::Drawing(_) => vec![],
+            Selection::Group(group) => group.text.clone(),
         }
+    }
+
+    /// The outlines of all that is selected, those of text line by line.
+    pub fn quads(&self, sel: &Selection) -> Vec<Quad> {
+        let text = self.parts(sel).into_iter().map(|(line, units)| self.quad(&Selection::Text { line, units }));
+        let mut out: Vec<Quad> = text.collect();
+        match sel {
+            Selection::Picture(_) | Selection::Drawing(_) => out.push(self.quad(sel)),
+            Selection::Group(group) => {
+                out.extend(group.pictures.iter().map(|i| self.quad(&Selection::Picture(*i))));
+                out.extend(group.drawings.iter().map(|i| self.drawings[*i].area.corners()));
+            }
+            Selection::Text { .. } | Selection::Paragraph(_) => {}
+        }
+        out
     }
 
     pub fn quad(&self, sel: &Selection) -> Quad {
@@ -501,6 +520,14 @@ impl Scene {
             Selection::Picture(i) => quad_of(&self.pictures[*i].matrix, 0.0, 0.0, 1.0, 1.0),
             Selection::Drawing(all) => {
                 Shape::of(self, all).map_or_else(|| self.drawings[all[0]].area.corners(), |s| s.quad())
+            }
+            Selection::Group(_) => {
+                // Upright as displayed.
+                let frame = Affine::rotate_deg(self.page_box.rotate as f64);
+                let inverse = frame.invert().unwrap_or(Affine::IDENTITY);
+                let mut b = Bounds::EMPTY;
+                self.quads(sel).iter().for_each(|q| b.add(&q.map(|p| inverse.apply(p))));
+                quad_of(&frame, b.x0, b.y0, b.x1, b.y1)
             }
             Selection::Text { line, units } => {
                 let l = &self.lines[*line];
@@ -519,6 +546,15 @@ impl Scene {
             Selection::Paragraph(lines) => !lines.is_empty() && lines.iter().all(|l| *l < self.lines.len()),
             Selection::Text { line, units } => {
                 units.start < units.end && self.lines.get(*line).is_some_and(|l| units.end <= l.units.len())
+            }
+            Selection::Group(group) => {
+                let is_there = |(line, units): &(usize, Range<usize>)| {
+                    self.is_valid(&Selection::Text { line: *line, units: units.clone() })
+                };
+                !group.is_empty()
+                    && group.text.iter().all(is_there)
+                    && group.pictures.iter().all(|i| *i < self.pictures.len())
+                    && group.drawings.iter().all(|i| *i < self.drawings.len())
             }
         }
     }
@@ -563,6 +599,16 @@ impl Scene {
     /// Find an element again after it was transformed and the page rebuilt.
     pub fn follow(&self, before: &Scene, old: &Selection, m: &Affine) -> Option<Selection> {
         let find = |s: &Selection| self.find_near(s, &before.quad(s).map(|p| m.apply(p)));
+        if let Selection::Group(group) = old {
+            // Whatever is moved off the page is not in the list of pictures any more.
+            let is_same = self.pictures.len() == before.pictures.len() && self.drawings.len() == before.drawings.len();
+            let mut text = vec![];
+            for (line, units) in group.text.iter().filter(|_| is_same).cloned() {
+                let Selection::Text { line, units } = find(&Selection::Text { line, units })? else { return None };
+                text.push((line, units));
+            }
+            return is_same.then(|| Selection::Group(Group { text, ..group.clone() }));
+        }
         let Selection::Paragraph(_) = old else { return find(old) };
         let mut lines = vec![];
         for (line, units) in before.parts(old) {
@@ -580,7 +626,7 @@ impl Scene {
         let dist = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1);
         match old {
             // Editing never changes the order of pictures and shapes.
-            Selection::Picture(_) => self.is_valid(old).then(|| old.clone()),
+            Selection::Picture(_) | Selection::Group(_) => self.is_valid(old).then(|| old.clone()),
             Selection::Drawing(all) => {
                 (self.is_valid(old) && shape::is_at(self, all, quad)).then(|| old.clone())
             }
@@ -621,6 +667,7 @@ impl Scene {
             Selection::Text { line, .. } => self.lines[*line].frame,
             Selection::Paragraph(lines) => self.lines[lines[0]].frame,
             Selection::Drawing(all) => Shape::of(self, all).map_or(Affine::IDENTITY, |s| s.frame),
+            Selection::Group(_) => Affine::rotate_deg(self.page_box.rotate as f64),
         };
         let a = m.angle_deg() - self.page_box.rotate as f64;
         // Keep the value in (-180, 180] and hide float noise.

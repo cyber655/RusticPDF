@@ -22,7 +22,8 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>Delete</kbd> | Delete the selected text, picture, shape or pages |
 | Arrow keys | Move by 1 pt (<kbd>⇧</kbd> 10 pt, <kbd>Alt</kbd> 0.1 pt) |
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
-| <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis |
+| <kbd>⇧</kbd>, then drag over the page | Select everything there: text, pictures and shapes |
+| <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis if it is pressed after the drag has begun |
 | <kbd>⌘</kbd> <kbd>L</kbd> / <kbd>⌘</kbd> <kbd>R</kbd> | Turn the selected pages, or the one in view, to the left / right |
 | Pinch or <kbd>⌘</kbd> scroll | Zoom |
 
@@ -77,6 +78,13 @@ A selected picture or shape is copied as a picture of its box, with everything y
 Pasted into the same or another PDF, it is as large as before; it can also go into other programs.
 Pasting puts text where the pointer is: into the text there, or as new text. A picture copied in another program, such as
 Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
+
+**Selecting everything in an area.** Hold <kbd>⇧</kbd> and drag over the page. All text, pictures, lines, boxes and other shapes
+that the area touches are selected together, and of text as much as a click would select. At the edge of the window, the page scrolls along.
+All of it can be moved, turned, resized, deleted or copied at once. <kbd>⌘</kbd> <kbd>V</kbd> puts it on another page, or into another
+tab, the way it looked. With <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> only its text is pasted, to match the page. Other programs get
+the text or, if there is none, a picture. An area ends at the edge of its page. The background behind it, links, notes and
+form fields are not selected.
 
 **The look of pasted text.** On an empty place, <kbd>⌘</kbd> <kbd>V</kbd> keeps the original look: the same letters, sizes, colors
 and lines, also in another tab. <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> matches it to the text on the page instead. A right-click
