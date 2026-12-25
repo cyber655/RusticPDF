@@ -2,7 +2,7 @@
 
 use super::theme::{self, icons};
 use super::App;
-use crate::flow::BREAK;
+use crate::flow::is_break;
 use crate::scene::{Scene, Selection};
 use crate::shape::Shape;
 use eframe::egui::{
@@ -34,7 +34,7 @@ pub fn changed_words(old: &str, new: &str) -> String {
     let end = a.iter().rev().zip(b.iter().rev()).take(rest).take_while(|(x, y)| x == y).count();
     let (gone, added) = (a[start..a.len() - end].join(" "), b[start..b.len() - end].join(" "));
     match (gone.is_empty(), added.is_empty()) {
-        (true, true) if old.matches(BREAK).count() != new.matches(BREAK).count() => "New line".into(),
+        (true, true) if old.matches(is_break).count() != new.matches(is_break).count() => "New line".into(),
         (true, true) => "Spaces".into(),
         (true, false) => format!("+ {added}"),
         (false, true) => format!("− {gone}"),

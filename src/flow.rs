@@ -73,8 +73,10 @@ struct Group {
     changed: Vec<bool>,
     /// The item it was or came from.
     block: usize,
-    /// It is a new item.
+    /// It is a new item, or text outside of the list.
     is_typed: bool,
+    /// How far such text is below the line above, if it was there before.
+    gap: Option<f64>,
 }
 
 impl Group {
@@ -85,13 +87,17 @@ impl Group {
         let mut at = None;
         for (r, line) in self.words.iter().enumerate() {
             for (w, word) in line.iter().enumerate() {
-                if word.joint == Joint::Item && has_text {
+                if matches!(word.joint, Joint::Item | Joint::Outer) && has_text {
                     at = at.or(Some((r, w)));
                 }
-                has_text |= !is_empty(word);
+                has_text |= !is_empty(word) || word.joint == Joint::Outer;
             }
         }
         let (r, w) = at?;
+        // Text that was outside of the list before stays where it is.
+        let was_outer = r > 0 && matches!(self.flow.joins.get(r - 1), Some(Join::Outer(_)));
+        let is_old = was_outer && self.words[r][w].joint == Joint::Outer && self.words[r][..w].iter().all(is_empty);
+        let gap = is_old.then(|| (self.heights[r - 1] - self.heights[r]) / self.flow.breaks(r).max(1) as f64);
         // Below a line that keeps some of its words.
         let keeps = (w > 0) as usize;
         let mut below = Group {
@@ -102,16 +108,16 @@ impl Group {
             changed: self.changed[r..].to_vec(),
             block: self.block,
             is_typed: true,
+            gap,
         };
         if w > 0 {
             below.places.insert(0, self.places[r].split_off(w));
             below.words.insert(0, self.words[r].split_off(w));
             self.changed[r] = true;
         }
-        below.changed[0] = true;
+        below.changed[0] |= !is_old;
         below.flow.rows = self.flow.rows[r..].to_vec();
         below.flow.starts = self.flow.starts[r..].to_vec();
-        below.flow.starts[0] = self.flow.starts[0];
         below.flow.joins = self.flow.joins[r.min(self.flow.joins.len())..].to_vec();
         self.flow.rows.truncate(r + keeps);
         self.flow.starts.truncate(r + keeps);
@@ -125,6 +131,13 @@ impl Group {
 /// A line break that was typed. The PDF gets the letters behind it in another
 /// place, and a mark, see [`crate::scene::BREAK_MARK`].
 pub const BREAK: char = '\u{2028}';
+/// The same behind an item, but the text below is outside of the list: it starts
+/// where the text in front of the list does.
+pub const OUTER: char = '\u{2029}';
+
+pub fn is_break(c: char) -> bool {
+    matches!(c, BREAK | OUTER)
+}
 
 /// Line spacing 1.0, in parts of the font size.
 pub const SINGLE: f64 = 1.2;
@@ -165,11 +178,13 @@ pub enum Joint {
     Break,
     /// A typed line break in front of the bullet of a new item.
     Item,
+    /// And one behind which the text is outside of the list, see [`OUTER`].
+    Outer,
 }
 
 impl Joint {
     pub fn is_break(self) -> bool {
-        matches!(self, Joint::Break | Joint::Item)
+        matches!(self, Joint::Break | Joint::Item | Joint::Outer)
     }
 }
 
@@ -183,6 +198,8 @@ enum Join {
     Compound,
     /// The line ends early on purpose. So many line breaks are here.
     Broken(usize),
+    /// The same, and the next line is outside of the list, see [`OUTER`].
+    Outer(usize),
 }
 
 /// The text of one line of a paragraph while it is edited.
@@ -193,6 +210,8 @@ pub struct Segment {
     pub space: bool,
     /// Line breaks that follow, typed at an earlier time.
     pub breaks: usize,
+    /// The last one of them is [`OUTER`].
+    pub outer: bool,
 }
 
 impl Segment {
@@ -202,7 +221,8 @@ impl Segment {
 
     /// What follows without being in the PDF.
     fn unseen(&self) -> impl Iterator<Item = char> {
-        self.space.then_some(' ').into_iter().chain(std::iter::repeat_n(BREAK, self.breaks))
+        let breaks = std::iter::repeat_n(BREAK, self.breaks - self.outer as usize);
+        self.space.then_some(' ').into_iter().chain(breaks).chain(self.outer.then_some(OUTER))
     }
 
     fn ends_word(&self) -> bool {
@@ -211,7 +231,7 @@ impl Segment {
 
     /// The text ends with an empty line that was typed.
     fn ends_empty(&self) -> bool {
-        self.text.chars().rev().take_while(|c| c.is_whitespace()).any(|c| c == BREAK)
+        self.text.chars().rev().take_while(|c| c.is_whitespace()).any(is_break)
     }
 }
 
@@ -240,6 +260,7 @@ pub fn change(segments: &mut [Segment], new: &str) {
     for s in segments.iter_mut() {
         let (count, len) = (s.chars(), s.text.chars().count());
         let keep = |i: usize| !gone.contains(&(start + i));
+        s.outer = s.outer && keep(count - 1);
         s.breaks = (count - s.breaks..count).filter(|i| keep(*i)).count();
         s.space = s.space && keep(len);
         s.text = s.text.chars().enumerate().filter(|(i, _)| keep(*i)).map(|(_, c)| c).collect();
@@ -258,6 +279,7 @@ pub fn change(segments: &mut [Segment], new: &str) {
             if above > 0 {
                 text.extend(s.unseen().take(s.space as usize + above));
                 (s.space, s.breaks) = (false, s.breaks - above);
+                s.outer = s.outer && s.breaks > 0;
             }
             let at = (head - start).min(text.len());
             text.splice(at..at, added.iter().copied());
@@ -791,6 +813,9 @@ impl Flow {
             let bullet = word.filter(|_| p.bullet.is_some());
             let own = &scene.lines[p.lines[0]];
             let text = word_ranges(own).get(p.mark.is_none() as usize).map_or(flow.left, |w| x + own.units[w.start].x0);
+            if p.bullet.is_some() {
+                flow.find_outer(scene, text);
+            }
             blocks.push(Block { lines: start..start + p.lines().count(), has_mark: p.mark.is_some(), bullet, text, flow });
         }
 
@@ -835,6 +860,19 @@ impl Flow {
         Flow { blocks, ..out }
     }
 
+    /// Lines typed below an item can be outside of the list. `text` is where the
+    /// text of the item starts, unless its second line shows it.
+    fn find_outer(&mut self, scene: &Scene, text: f64) {
+        let breaks: Vec<usize> = self.lines.iter().map(|l| scene.breaks(*l)).collect();
+        let left = if breaks.get(1) == Some(&0) { self.starts[1] } else { text };
+        for (n, breaks) in breaks.into_iter().enumerate().skip(1) {
+            if breaks > 0 && self.starts[n] < left - 0.5 * self.size {
+                self.joins[n - 1] = Join::Outer(breaks);
+                self.left = left;
+            }
+        }
+    }
+
     fn block(&self, nth: usize) -> Option<&Block> {
         self.blocks.iter().find(|b| b.lines.contains(&nth))
     }
@@ -872,8 +910,8 @@ impl Flow {
 
     /// Where a line of the text starts, and where it ends.
     fn line_at(text: &[char], at: usize) -> Range<usize> {
-        let start = text[..at].iter().rposition(|c| *c == BREAK).map_or(0, |i| i + 1);
-        let end = text[at..].iter().position(|c| *c == BREAK).map_or(text.len(), |i| at + i);
+        let start = text[..at].iter().rposition(|c| is_break(*c)).map_or(0, |i| i + 1);
+        let end = text[at..].iter().position(|c| is_break(*c)).map_or(text.len(), |i| at + i);
         start..end
     }
 
@@ -885,6 +923,13 @@ impl Flow {
         (line.start + len == at).then_some(line.start..at)
     }
 
+    /// Whether a position is on an empty line of a list that is not outside of it.
+    pub fn is_on_empty_line(&self, text: &str, at: usize) -> bool {
+        let text: Vec<char> = text.chars().collect();
+        let is_end = text.get(at).is_none_or(|c| is_break(*c));
+        !self.blocks.is_empty() && is_end && at.checked_sub(1).and_then(|i| text.get(i)) == Some(&BREAK)
+    }
+
     /// Turn a line break that was just typed in front of `at` into a new item.
     /// Returns the texts on the way there, the last of which is the result, and
     /// where the cursor goes.
@@ -893,7 +938,7 @@ impl Flow {
         let above = Flow::line_at(&text, at.checked_sub(1)?);
         // Without a text, the item was one too many.
         let own = self.bullet_in(&text[above.clone()]);
-        let is_last = text.get(at).is_none_or(|c| *c == BREAK);
+        let is_last = text.get(at).is_none_or(|c| is_break(*c));
         if let Some((_, len)) = own
             && above.len() <= len
             && is_last
@@ -911,7 +956,11 @@ impl Flow {
             if let Some((bullet, _)) = self.bullet_in(&text[line.clone()]) {
                 break bullet;
             }
-            line = Flow::line_at(&text, line.start.checked_sub(1)?);
+            let before = line.start.checked_sub(1)?;
+            if text[before] == OUTER {
+                return None;
+            }
+            line = Flow::line_at(&text, before);
         };
         let mut steps = vec![];
         let mut start = at;
@@ -1164,7 +1213,7 @@ impl Flow {
     /// Number of line breaks on purpose in front of a line.
     pub fn breaks(&self, nth: usize) -> usize {
         match nth.checked_sub(1).and_then(|i| self.joins.get(i)) {
-            Some(Join::Broken(n)) => *n,
+            Some(Join::Broken(n) | Join::Outer(n)) => *n,
             _ => 0,
         }
     }
@@ -1174,7 +1223,9 @@ impl Flow {
     pub fn segments(&self, scene: &Scene) -> Vec<Segment> {
         let segment = |(i, l): (usize, &usize)| {
             let text = scene.text(*l, visible_units(&scene.lines[*l]));
-            Segment { text, space: self.joins.get(i) == Some(&Join::Space), breaks: self.breaks(i + 1) }
+            let join = self.joins.get(i);
+            let (space, outer) = (join == Some(&Join::Space), matches!(join, Some(Join::Outer(_))));
+            Segment { text, space, breaks: self.breaks(i + 1), outer }
         };
         self.lines.iter().enumerate().map(segment).collect()
     }
@@ -1190,7 +1241,7 @@ impl Flow {
             for c in s.text.chars().chain(s.unseen()) {
                 let is_hyphen = is_divided && at + 1 == end && HYPHENS.contains(&c) && part.contains(&end);
                 if part.contains(&at) && !is_hyphen {
-                    out.push(if c == BREAK { '\n' } else { c });
+                    out.push(if is_break(c) { '\n' } else { c });
                 }
                 at += 1;
             }
@@ -1286,16 +1337,32 @@ impl Flow {
         for mut g in self.groups(words, changed) {
             let head = &self.blocks[g.block];
             let (mut empty, mut along) = (vec![], vec![]);
-            let drop = if g.is_typed {
+            let drop = if g.is_typed && g.words[0][0].joint == Joint::Outer {
+                g.words[0][0].joint = Joint::Space;
+                if g.gap.is_some() {
+                    g.flow.left = g.flow.starts[0];
+                } else {
+                    // Its places are already the new ones.
+                    g.flow.shift = 0.0;
+                    g.flow.left = self.sides().0;
+                    g.flow.starts.fill(g.flow.left);
+                    along = vec![g.flow.left - g.words[0][0].x0; g.words[0].len()];
+                    for (w, by) in g.words[0].iter_mut().zip(&along) {
+                        (w.x0, w.x1) = (w.x0 + by, w.x1 + by);
+                    }
+                }
+                bottom - g.gap.unwrap_or(g.flow.leading) - g.flow.rows[0]
+            } else if g.is_typed {
                 g.words[0][0].joint = Joint::Space;
                 // Its places below are already the new ones.
                 g.flow.shift = 0.0;
                 // The bullet and the text go where those of the other items are.
                 let bullet = g.words[0][0];
-                let start = head.text.max(g.flow.starts[0] + bullet.x1 - bullet.x0 + g.flow.space);
+                let left = head.flow.starts[0];
+                let start = head.text.max(left + bullet.x1 - bullet.x0 + g.flow.space);
                 let text = g.words[0].get(1).map_or(0.0, |w| w.x0);
                 along = vec![start - text; g.words[0].len()];
-                along[0] = g.flow.starts[0] - bullet.x0;
+                along[0] = left - bullet.x0;
                 for (w, by) in g.words[0].iter_mut().zip(&along) {
                     (w.x0, w.x1) = (w.x0 + by, w.x1 + by);
                 }
@@ -1324,6 +1391,9 @@ impl Flow {
                 }
                 for (k, ((l, w), height)) in empty.drain(..).enumerate() {
                     let y = bottom - (k + 1) as f64 * step;
+                    if words[l][w].joint == Joint::Outer {
+                        left = self.sides().0;
+                    }
                     moves[l][w] = (round(left - words[l][w].x0), round(y - height));
                 }
                 bottom - gap - g.flow.rows[0]
@@ -1376,9 +1446,9 @@ impl Flow {
         for blocks in joined {
             let flow = &self.blocks[blocks.start].flow;
             let flow = Flow { lines: vec![], joins: vec![], rows: vec![], starts: vec![], ..flow.clone() };
-            let (places, words_of) = (vec![], vec![]);
-            let mut g =
-                Group { flow, places, words: words_of, heights: vec![], changed: vec![], block: blocks.start, is_typed: false };
+            let (places, words_of, heights, changed_lines) = (vec![], vec![], vec![], vec![]);
+            let (block, is_typed, gap) = (blocks.start, false, None);
+            let mut g = Group { flow, places, words: words_of, heights, changed: changed_lines, block, is_typed, gap };
             for (i, b) in self.blocks[blocks].iter().enumerate() {
                 let is_joined = i > 0;
                 let drop = if is_joined { g.flow.rows[g.flow.rows.len() - 1] - g.flow.leading - b.flow.rows[0] } else { 0.0 };
@@ -1488,7 +1558,7 @@ impl Flow {
                     break;
                 }
                 let gap = match joint {
-                    Joint::Glued | Joint::Break | Joint::Item => 0.0,
+                    Joint::Glued | Joint::Break | Joint::Item | Joint::Outer => 0.0,
                     Joint::Hyphen(width) => -width,
                     Joint::Space if w == 0 => self.space,
                     Joint::Space => word.x0 - words[s][w - 1].x1,
@@ -1681,9 +1751,11 @@ fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usi
         let (upper, lower) = if up > 0.0 { (b, a) } else { (a, b) };
         // Empty lines that were typed do not make the distance larger.
         let d = d / lower.breaks.max(1) as f64;
-        // The first line of a paragraph may be indented, or stick out in a list.
+        // The first line of a paragraph may be indented, or stick out in a list. A
+        // typed one can also be outside of the list.
         let indent = (upper.left - lower.left) / size;
-        (b.alike && d < FAR * size.max(b.size) && (-3.0..4.0).contains(&indent)).then_some((k, d))
+        let is_in_column = lower.breaks > 0 || (-3.0..4.0).contains(&indent);
+        (b.alike && d < FAR * size.max(b.size) && is_in_column).then_some((k, d))
     };
     let (above, below) = (neighbor(me, 1.0), neighbor(me, -1.0));
     let above = above.filter(|_| !is_first);
@@ -1733,7 +1805,7 @@ fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usi
 pub fn word_of(words: &[Word], x: f64) -> usize {
     // A little in front of the word, so that rounding cannot tear it apart.
     let start = |i: usize| match words[i].joint {
-        Joint::Break | Joint::Item => words[i].x0 - 0.01,
+        Joint::Break | Joint::Item | Joint::Outer => words[i].x0 - 0.01,
         _ => words[i].x0 - ((words[i].x0 - words[i - 1].x1) / 2.0).min(0.01),
     };
     (1..words.len()).rev().find(|i| x >= start(*i)).unwrap_or(0)
@@ -1931,7 +2003,7 @@ mod tests {
     #[test]
     fn typing_changes_only_the_line_it_belongs_to() {
         let after = |new: &str| {
-            let line = |text: &str, space| Segment { text: text.into(), space, breaks: 0 };
+            let line = |text: &str, space| Segment { text: text.into(), space, breaks: 0, outer: false };
             let mut s = vec![line("one two", true), line("three di-", false), line("vided", false)];
             change(&mut s, new);
             assert_eq!(joined(&s), new);

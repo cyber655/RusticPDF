@@ -7,7 +7,8 @@ mod scan;
 
 use crate::document::{PageBox, PageSize, Pdf, Resolve, num_of};
 use crate::flow::{
-    BREAK, Flow, Joint, Segment, Shift, TextLook, Word, WordAt, last_line, look_of, spread, usual_text, visible_units, word_of,
+    Flow, Joint, OUTER, Segment, Shift, TextLook, Word, WordAt, is_break, last_line, look_of, spread, usual_text,
+    visible_units, word_of,
 };
 use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
@@ -511,7 +512,7 @@ impl<'a> FlowText<'a> {
         };
         let mut planned = vec![];
         // Typed breaks since the last word.
-        let mut pending = 0;
+        let mut pending: Vec<Joint> = vec![];
         for (i, (segment, start)) in segments.iter().zip(starts_of(segments)).enumerate() {
             let line = &scene.lines[flow.lines[i]];
             // Invisible spaces at the end stay in the file as long as the line
@@ -523,28 +524,37 @@ impl<'a> FlowText<'a> {
             let font_at = |c: usize| font.at(start + c).filter(|_| has_new_font[i]).map(String::as_str);
             let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, &font_at, bullet.as_ref())?;
             let x: Vec<f64> = line.carets.iter().map(|x| x + all.origin(i).0).collect();
-            let begins = pending > 0 && !flow.starts_block(i);
+            let begins = !pending.is_empty() && !flow.starts_block(i);
             let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
             let is_same = i > 0 && *segment == before[i] && !has_new_font[i];
             let mut own = if is_same { flow.words(scene, i) } else { typed };
-            let (breaks_before, follows_break) = (all.behind_breaks.len() + pending, pending > 0);
+            let (breaks_before, follows_break) = (all.behind_breaks.len() + pending.len(), !pending.is_empty());
             let mut first_word = 0;
-            if pending > 0 && !own.is_empty() {
-                let empty = pending - !own[0].joint.is_break() as usize;
+            if !pending.is_empty() && !own.is_empty() {
+                let mut joints = pending.clone();
+                if own[0].joint.is_break() {
+                    let is_new = own[0].joint != Joint::Item || !flow.starts_block(i);
+                    joints.push(if is_new { own[0].joint } else { Joint::Break });
+                }
+                let empty = joints.len() - 1;
                 first_word = empty;
-                let is_item = !flow.starts_block(i) && own[0].joint == Joint::Item;
-                own[0].joint = Joint::Break;
                 own.splice(0..0, vec![Word { x1: own[0].x0, ..own[0] }; empty]);
-                own[empty].joint = if is_item { Joint::Item } else { Joint::Break };
+                own.iter_mut().zip(joints).for_each(|(w, joint)| w.joint = joint);
                 at.iter_mut().flatten().for_each(|w| *w += empty);
-                all.behind_breaks.extend((0..pending).map(|w| (i, w)));
+                all.behind_breaks.extend((0..pending.len()).map(|w| (i, w)));
             } else if let Some(w) = own.first_mut().filter(|w| !w.joint.is_break()) {
                 // Right behind a new bullet, the place of the text is already known.
                 let above: Option<&Word> = all.words.last().and_then(|w| w.last());
                 let is_placed = above.is_some_and(|w| w.joint == Joint::Space && w.x1 <= w.x0);
                 w.joint = if is_placed { Joint::Glued } else { flow.joint(segments, i, &all.hyphens) };
             }
-            pending = if own.is_empty() { pending } else { 0 } + segment.breaks;
+            if !own.is_empty() {
+                pending.clear();
+            }
+            pending.extend(std::iter::repeat_n(Joint::Break, segment.breaks));
+            if let Some(joint) = pending.last_mut().filter(|_| segment.outer) {
+                *joint = Joint::Outer;
+            }
             all.hyphens.push(if x.len() > 1 { x[x.len() - 1] - x[x.len() - 2] } else { 0.0 });
             notes.substitute = line.notes.substitute.or(notes.substitute.take());
             notes.lacking = line.notes.lacking.or(notes.lacking.take());
@@ -555,8 +565,8 @@ impl<'a> FlowText<'a> {
         }
         if let (Some(last), Some(line)) = (all.words.last_mut(), all.lines.last()) {
             let x = line.carets[0];
-            all.behind_breaks.extend((0..pending).map(|w| (segments.len() - 1, last.len() + w)));
-            last.extend(vec![Word { x0: x, x1: x, joint: Joint::Break }; pending]);
+            all.behind_breaks.extend((0..pending.len()).map(|w| (segments.len() - 1, last.len() + w)));
+            last.extend(pending.into_iter().map(|joint| Word { x0: x, x1: x, joint }));
         }
         Ok((all, planned))
     }
@@ -796,10 +806,11 @@ fn words_between(
     let mut is_indent = false;
     for (i, (byte, c)) in text.char_indices().enumerate() {
         let (x0, x1) = (carets[i], carets[i + 1]);
-        if c == BREAK {
+        if is_break(c) {
             at.push(out.len().checked_sub(1));
             bullet_end = bullet(&text[byte + c.len_utf8()..]).map(|len| i + 1 + len);
-            out.push(Word { x0: x1, x1, joint: if bullet_end.is_some() { Joint::Item } else { Joint::Break } });
+            let joint = if c == OUTER { Joint::Outer } else { Joint::Break };
+            out.push(Word { x0: x1, x1, joint: if bullet_end.is_some() { Joint::Item } else { joint } });
             (in_word, is_indent) = (true, true);
             continue;
         }
@@ -1348,7 +1359,7 @@ fn shape(
         rest = tail;
         if blank {
             for c in word.chars() {
-                if c == BREAK {
+                if is_break(c) {
                     slots.push(None);
                     continue;
                 }
@@ -1367,7 +1378,7 @@ fn shape(
         // The bullet of a new item looks like the others.
         let before = text[..text.len() - rest.len() - word.len()].chars().next_back();
         // The space behind it can be the one at the end of the old line.
-        let is_first = before.is_none_or(|c| c == BREAK) && (rest.is_empty() || rest.starts_with(char::is_whitespace));
+        let is_first = before.is_none_or(is_break) && (rest.is_empty() || rest.starts_with(char::is_whitespace));
         let bullet = bullet.filter(|b| is_first && Flow::is_like(b.word, word));
         let chosen = family.filter(|_| bullet.is_none_or(|b| !b.font.has_symbols()));
         let face = chosen.and_then(|f| pdf.fonts.find_in(f, font.style, word));

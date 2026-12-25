@@ -51,7 +51,8 @@ line selects its text, too.
 
 **Lists** are one text, too, together with a line such as “This includes:” right above: every item wraps on its own, and
 the items below move along with their bullets.
-<kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number.
+<kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number. On an empty item, Backspace deletes
+the bullet, then ends the list, and then deletes the line.
 
 **New lines** typed with <kbd>Shift</kbd> <kbd>Enter</kbd> stay part of the paragraph, also after saving.
 

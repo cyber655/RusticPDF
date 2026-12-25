@@ -6,7 +6,7 @@ use super::align::{self, Aligned, Edges};
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
 use crate::edit::{self, Cut, Format, NewText, Notes, TracedLine};
-use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
+use crate::flow::{self, BREAK, Flow, OUTER, SINGLE, Segment};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::room::Room;
 use crate::scene::{Granularity, Line, Rgb, Scene, Selection};
@@ -779,14 +779,29 @@ impl TextEditor {
         Some(self.index_at(page, p))
     }
 
-    /// Marked like this, the field deletes the bullet of an item as a whole.
-    fn mark_deleted_bullet(&mut self, ui: &Ui) {
+    /// Backspace leaves a list in steps. First it deletes the bullet of an item as
+    /// a whole, because that is marked here. The empty line then goes to where the
+    /// text in front of the list starts, and only after that it disappears.
+    fn leave_list(&mut self, ui: &Ui) {
         let cursor = self.set_cursor.unwrap_or(self.last_cursor);
-        if !cursor.marks()
-            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Backspace))
-            && let Some(bullet) = self.flow.bullet_before(&self.text, cursor.head)
-        {
+        if cursor.marks() || !ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Backspace)) {
+            return;
+        }
+        let head = cursor.head;
+        if let Some(bullet) = self.flow.bullet_before(&self.text, head) {
             self.set_cursor = Some(Cursor { anchor: bullet.start, head: bullet.end });
+            return;
+        }
+        let indent = self.carets.get(head).map_or(0.0, |c| c.0 - self.sides().0);
+        if indent > 0.5 * self.text_line().size && self.flow.is_on_empty_line(&self.text, head) {
+            // Another line break takes the place of the one in front.
+            self.set_cursor = Some(Cursor { anchor: head - 1, head });
+            ui.input_mut(|i| {
+                let is_key = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Backspace, pressed: true, .. });
+                if let Some(event) = i.events.iter_mut().find(|e| is_key(e)) {
+                    *event = egui::Event::Text(OUTER.into());
+                }
+            });
         }
     }
 
@@ -851,7 +866,7 @@ impl TextEditor {
             for c in &mut o.commands {
                 if let egui::OutputCommand::CopyText(text) = c {
                     let is_marked = before.chars().skip(marked.start).take(marked.len()).eq(text.chars());
-                    *text = if is_marked { self.plain(marked.clone()) } else { text.replace(BREAK, "\n") };
+                    *text = if is_marked { self.plain(marked.clone()) } else { text.replace([BREAK, OUTER], "\n") };
                 }
             }
         });
@@ -1739,7 +1754,7 @@ impl App {
                 e.set_cursor = Some(Cursor { anchor: if marks { e.last_cursor.anchor } else { head }, head });
                 moved = Some(way);
             }
-            e.mark_deleted_bullet(ui);
+            e.leave_list(ui);
         }
 
         let wants_focus = self.confirm.is_none() && has_keys;
@@ -1895,12 +1910,12 @@ impl App {
         let old = e.old_text();
         let is_font = e.format == Format { font: e.format.font.clone(), ..Format::default() };
         let (label, about) = match e.is_new() {
-            false if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            false if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
             false if old == e.text && e.format.sides.is_some() => {
-                ("Text width", format!("“{}”", e.text.trim().replace(BREAK, " ")))
+                ("Text width", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " ")))
             }
-            true => ("Add text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
-            false if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            true => ("Add text", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
+            false if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
             false => ("Edit text", super::history::changed_words(&old, &e.text)),
         };
         if !open.pdf.commit_about(label, about) {

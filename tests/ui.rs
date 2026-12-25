@@ -4189,11 +4189,11 @@ fn a_list_can_get_lines_and_lose_items() {
     app(&mut h).undo();
     h.run_steps(3);
 
-    // All of an item goes, with its bullet and the line break.
+    // All of an item goes, with its bullet, the indent and the line break.
     let p = word(&mut h, "Second");
     click_twice(&mut h, p);
     keys(&mut h, Key::End, 1);
-    keys(&mut h, Key::Backspace, "Second of them;".len() + 2);
+    keys(&mut h, Key::Backspace, "Second of them;".len() + 3);
     assert_eq!(trimmed(&mut h)[3..6], ["wide it is.", "-", "Last one"]);
     assert_spots(&spots(&mut h)[4..6], &[(72.0, 686.0), (90.0, 686.0)]);
     keys(&mut h, Key::Enter, 1);
@@ -4328,6 +4328,43 @@ fn shift_enter_on_an_empty_item_ends_the_list() {
     assert_eq!(now.iter().filter(|t| *t == "-").count(), 3, "{now:?}");
     assert_eq!(now[8], "plain");
     assert_spots(&spots(&mut h)[8..9], &[(90.0, 652.0)]);
+}
+
+#[test]
+fn backspace_leaves_a_list_in_steps() {
+    let mut h = open_paragraph("leave_list", 0, &LOOSE);
+    let p = word(&mut h, "Last");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "New");
+    // The text and the bullet: still where the text of the items is.
+    keys(&mut h, Key::Backspace, "New".len() + 1);
+    type_slowly(&mut h, "in");
+    assert_spots(&spots(&mut h)[7..9], &[(90.0, 666.0), (90.0, 652.0)]);
+    keys(&mut h, Key::Backspace, "in".len());
+    // Now outside of the list, at the same height.
+    keys(&mut h, Key::Backspace, 1);
+    type_slowly(&mut h, "Out of it");
+    assert_eq!(trimmed(&mut h)[7..9], ["Last one", "Out of it"]);
+    assert_spots(&spots(&mut h)[7..9], &[(90.0, 666.0), (72.0, 652.0)]);
+    keys(&mut h, Key::Enter, 1);
+
+    // It is still there when it is edited again, and gets no bullet.
+    let before = spots(&mut h);
+    h.run_steps(20);
+    let p = word(&mut h, "Out");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "too");
+    assert_eq!(trimmed(&mut h)[7..10], ["Last one", "Out of it", "too"]);
+    assert_spots(&spots(&mut h)[..9], &before[..9]);
+    assert_spots(&spots(&mut h)[9..10], &[(72.0, 638.0)]);
+    // From there, Backspace goes to the line above.
+    keys(&mut h, Key::Backspace, "too".len() + 1);
+    type_slowly(&mut h, "!");
+    assert_eq!(trimmed(&mut h)[8], "Out of it!");
 }
 
 #[test]
