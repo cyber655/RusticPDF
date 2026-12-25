@@ -20,7 +20,7 @@
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
-  <img src="assets/screenshot-light.png" width="900" alt="The editor with an open PDF: pages on the left, a selected paragraph in the middle, its settings on the right">
+  <img src="assets/screenshot-light.png" width="900" alt="The editor with three PDFs in tabs: pages on the left, a selected paragraph in the middle, its settings on the right">
 </picture>
 </p>
 
