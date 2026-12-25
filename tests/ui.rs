@@ -4369,6 +4369,48 @@ fn a_raised_sign_does_not_tear_a_paragraph_apart() {
     assert_eq!(clicked(&mut h, "Revenue"), [texts[0].3, texts[1].3, texts[3].3]);
 }
 
+/// Some programs place every letter on its own and then jump to the end of the line.
+#[test]
+fn jumps_behind_letters_do_not_tear_a_paragraph_apart() {
+    let mut h = open_texts("no_jumps", 0, &PARAGRAPH);
+    let mut content = String::new();
+    for l in &scene(&mut h, 0).lines {
+        let end = l.units.last().unwrap().x1;
+        for u in &l.units {
+            let (x, y, size, jump) = (l.frame.e + u.x0, l.frame.f, l.size, (end - u.x1) / l.size * 1000.0);
+            content += &format!("BT /F1 {size} Tf {x} {y} Td [({}) -{jump}] TJ ET\n", u.text);
+        }
+    }
+    let mut h = open_page(content_page("jumps", 0, &content));
+    app(&mut h).granularity = Granularity::Paragraph;
+    assert_eq!(trimmed(&mut h), PARAGRAPH.map(|p| p.3));
+    assert_eq!(clicked(&mut h, "column"), PARAGRAPH[..3].iter().map(|p| p.3).collect::<Vec<_>>());
+}
+
+/// None of the lines is full, but they look the same and have equal gaps.
+#[test]
+fn short_lines_below_each_other_are_one_text() {
+    let texts = [
+        (72.0, 726.0, 14.0, "Attachments:"),
+        (72.0, 700.0, 12.0, "Balance sheets"),
+        (72.0, 686.0, 12.0, "Statements of income"),
+        (72.0, 672.0, 12.0, "Statements of cash flow"),
+        (72.0, 658.0, 12.0, "Revenue by areas of operation and by geographical regions"),
+    ];
+    let mut h = open_paragraph("short_lines", 0, &texts);
+    let all: Vec<&str> = texts[1..].iter().map(|t| t.3).collect();
+    for text in ["Balance", "income", "Revenue"] {
+        assert_eq!(clicked(&mut h, text), all, "{text}");
+    }
+    assert_eq!(clicked(&mut h, "Attachments"), ["Attachments:"]);
+    // Each one stays a line of its own when another one gets longer.
+    type_at_end(&mut h, "Balance", " of the year");
+    keys(&mut h, Key::Enter, 1);
+    let now = clicked(&mut h, "income");
+    assert_eq!(now[0], "Balance sheets of the year");
+    assert_eq!(now[1..], all[1..]);
+}
+
 #[test]
 fn an_indented_line_above_does_not_tear_a_paragraph_apart() {
     let texts = [

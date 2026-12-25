@@ -126,6 +126,13 @@ impl Run {
         }
     }
 
+    /// Width up to the end of the last letter. Some programs jump to the end of
+    /// the line behind every single letter, which nobody can see.
+    pub fn visible_width(&self, fonts: &[Font]) -> f64 {
+        let behind = self.items.last().filter(|i| matches!(i, Item::Adjust(_)));
+        self.width - behind.map_or(0.0, |i| self.advance(fonts, i).max(0.0))
+    }
+
     /// Font size as it appears on the page.
     pub fn visible_size(&self) -> f64 {
         let m = self.matrix_at(0.0);
@@ -627,7 +634,10 @@ impl Scene {
     fn lines_of(&self, runs: &[Run]) -> Vec<Line> {
         struct Open {
             stream: usize,
-            members: Vec<(usize, f64, f64)>,
+            /// Runs, and where they start.
+            members: Vec<(usize, f64)>,
+            /// Where they end, with and without a jump behind the last letter.
+            ends: [f64; 2],
             frame: Affine,
             inverse: Affine,
             size: f64,
@@ -644,7 +654,7 @@ impl Scene {
             let origin = m.apply((0.0, run.rise));
             let frame = Affine::new(ux, uy, -uy * flip, ux * flip, origin.0, origin.1);
             let size = (m.det() / len * run.size).abs();
-            let width = run.width * len;
+            let widths = [run.width, run.visible_width(&self.fonts)].map(|w| w * len);
             let Some(inverse) = frame.invert() else { continue };
 
             // Only recent lines matter; that keeps huge pages fast.
@@ -658,16 +668,21 @@ impl Scene {
                 if y.abs() > 0.3 * em || l.size.min(size) < 0.45 * em {
                     return None;
                 }
-                let end = l.members.iter().map(|m| m.2).fold(f64::MIN, f64::max);
                 let start = l.members.iter().map(|m| m.1).fold(f64::MAX, f64::min);
                 let near = |gap: f64| (-0.35 * em..1.0 * em).contains(&gap);
-                (near(x - end) || near(start - (x + width))).then_some((l, x))
+                let is_behind = l.ends.iter().any(|end| near(x - end));
+                let is_in_front = widths.iter().any(|w| near(start - (x + w)));
+                (is_behind || is_in_front).then_some((l, x))
             });
             match home {
-                Some((l, x)) => l.members.push((i, x, x + width)),
+                Some((l, x)) => {
+                    l.members.push((i, x));
+                    l.ends = [0, 1].map(|k| l.ends[k].max(x + widths[k]));
+                }
                 None => open.push(Open {
                     stream: run.stream,
-                    members: vec![(i, 0.0, width)],
+                    members: vec![(i, 0.0)],
+                    ends: widths,
                     frame,
                     inverse,
                     size,
@@ -682,10 +697,10 @@ impl Scene {
             .collect()
     }
 
-    fn finish_line(&self, runs: &[Run], members: Vec<(usize, f64, f64)>, frame: Affine, size: f64) -> Option<Line> {
+    fn finish_line(&self, runs: &[Run], members: Vec<(usize, f64)>, frame: Affine, size: f64) -> Option<Line> {
         let mut units: Vec<Unit> = vec![];
         let ends_with_space = |u: &[Unit]| u.last().is_none_or(|u: &Unit| u.text.ends_with(' '));
-        for (ri, &(run_index, start, _)) in members.iter().enumerate() {
+        for (ri, &(run_index, start)) in members.iter().enumerate() {
             let run = &runs[run_index];
             let m = run.matrix_at(0.0);
             let scale = m.a.hypot(m.b);

@@ -1001,21 +1001,30 @@ impl Flow {
             }
             wraps(a, b) && (lower || em > 22.0 || em > 12.0 && a.right < widest - 0.05 * size)
         });
-        // A paragraph can have lines that end early. The next one belongs to it if
-        // it looks the same and nothing sets it apart: no larger gap, no indent,
-        // no bullet.
+        // The next line looks the same and nothing sets it apart: no larger gap, no
+        // indent, no bullet.
+        let is_next = |a: &Seen, b: &Seen| {
+            let is_close = !is_far && leading.is_some_and(|l| a.y - b.y < 1.04 * l);
+            is_close && (a.left - b.left).abs() < 0.1 * size && b.bullet.is_none() && is_alone(a) && is_alone(b)
+                && looks_alike(scene, a.line, b.line)
+        };
+        // A paragraph can have lines that end early.
         let is_broken = |a: &Seen, b: &Seen| {
-            let is_next = leading.is_some_and(|l| a.y - b.y < 1.04 * l) && (a.left - b.left).abs() < 0.1 * size;
             let is_title = seen[block[0]].line == a.line && a.right - left < 0.6 * (widest - left);
             // Text below a bullet that is in the line has another left edge, so
             // what comes after a complete item is something else.
-            let is_next = is_next && (a.bullet.is_none_or(|x| x < a.left) || !ends_sentence(a));
-            is_next && is_wide && !is_far && !is_title && b.bullet.is_none() && is_alone(a) && is_alone(b)
-                && looks_alike(scene, a.line, b.line)
+            let goes_on = a.bullet.is_none_or(|x| x < a.left) || !ends_sentence(a);
+            is_wide && !is_title && goes_on && is_next(a, b)
+        };
+        // Short lines below each other, such as an address or a list without
+        // bullets. None of them is full, and each one stays a line of its own.
+        let is_stacked = |a: &Seen, b: &Seen| {
+            let has_box = a.text_box.is_some() || b.text_box.is_some();
+            !is_paragraph && !has_box && a.bullet.is_none() && has_letters(a) && has_letters(b) && is_next(a, b)
         };
         // A sentence that goes on was only wrapped a little early.
         let ends_early = |a: &Seen, b: &Seen| {
-            !wraps(a, b) && (ends_sentence(a) || a.right - left < 0.7 * (widest - left))
+            is_stacked(a, b) || !wraps(a, b) && (ends_sentence(a) || a.right - left < 0.7 * (widest - left))
         };
         // Lines that were typed below each other also belong together.
         let goes_on = |w: &&[usize]| {
@@ -1035,9 +1044,10 @@ impl Flow {
                 (a, b) if a != b => return false,
                 _ => b.bullet.is_none(),
             };
-            b.breaks > 0 || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b))
+            b.breaks > 0 || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b)) || is_stacked(a, b)
         };
         let at = block.iter().position(|i| *i == me).unwrap();
+        let mut right = own.right;
         for w in block[at..].windows(2).take_while(goes_on) {
             let below = &seen[w[1]];
             flow.lines.push(below.line);
@@ -1048,6 +1058,7 @@ impl Flow {
                 n => Join::Broken(n.max(1)),
             });
             flow.left = below.left;
+            right = right.max(below.right);
         }
         let above = block[..=at].windows(2).rev().take_while(goes_on);
         flow.first = above.last().map_or(line, |w| seen[w[0]].line);
@@ -1073,13 +1084,16 @@ impl Flow {
             flow.limit = if others - own.left > 0.5 * (to - from) { others } else { mirrored };
             flow.limit = flow.limit.max((own.left + 8.0 * size).min(to));
         }
-        // Not into the next column or table cell.
+        // Not into the next column or table cell. Separate lines can all get longer.
+        let rows = if is_paragraph { 1 } else { flow.rows.len() };
         for s in &seen {
-            if s.left > own.right - 0.1 * size && (-1.3 * size..0.8 * size).contains(&s.y) && s.line != line {
+            let is_beside = |y: &f64| (-1.3 * size..0.8 * size).contains(&(s.y - y));
+            if s.left > own.right - 0.1 * size && s.line != line && flow.rows[..rows].iter().any(is_beside) {
                 flow.limit = flow.limit.min(s.left - 0.6 * size);
             }
         }
-        flow.limit = flow.limit.max(own.right);
+        // What is there already fits.
+        flow.limit = flow.limit.max(right);
         if flow.lines.last().is_some_and(|l| is_above_scan(scene, *l)) {
             // What a picture shows below cannot make way for another line.
             flow.limit = (page_extent(scene, &scene.lines[line].frame).1 - 18.0).max(own.right);
@@ -1526,7 +1540,7 @@ fn text_size(scene: &Scene, line: &Line) -> f64 {
         let run = &scene.runs[*r];
         let m = run.matrix_at(0.0);
         let stretch = m.a.hypot(m.b);
-        (run.width * stretch, (m.det() / stretch * run.size).abs())
+        (run.visible_width(&scene.fonts) * stretch, (m.det() / stretch * run.size).abs())
     };
     let runs: Vec<(f64, f64)> = line.runs.iter().map(measure).collect();
     let width_of = |size: f64| runs.iter().filter(|r| (r.1 - size).abs() < 0.1).map(|r| r.0).sum::<f64>();
