@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use textures::Textures;
 pub use theme::ACCENT;
 use theme::icons;
@@ -131,6 +132,8 @@ pub struct App {
     password_window: Option<password::PasswordWindow>,
     /// The connection to the menus at the top of the screen.
     menu: Option<commands::Menu>,
+    /// Files that somebody opens with the app while it runs.
+    files: Option<Receiver<PathBuf>>,
     /// Whether the menus are in the window instead. Tests change it.
     pub menus_in_window: bool,
     /// What was chosen in them.
@@ -213,6 +216,7 @@ impl App {
             about: None,
             password_window: None,
             menu: None,
+            files: None,
             menus_in_window: !cfg!(target_os = "macos"),
             chosen: None,
             paste_target: None,
@@ -893,6 +897,7 @@ impl App {
         self.textures.poll(&ctx);
         self.poll_updates();
         self.poll_menu();
+        self.poll_files();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
             if self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) {
@@ -964,6 +969,29 @@ impl App {
     /// Open a file the way the user would, asking about unsaved changes first.
     pub fn request_open(&mut self, path: PathBuf) {
         self.start(Next::Open(path));
+    }
+
+    /// The app opens the files sent here.
+    pub fn connect_files(&mut self) -> Sender<PathBuf> {
+        let (send, files) = channel();
+        self.files = Some(files);
+        send
+    }
+
+    /// Every file gets a window of its own, as on systems that start the app once
+    /// per file.
+    fn poll_files(&mut self) {
+        let files: Vec<PathBuf> = self.files.iter().flat_map(|f| f.try_iter()).collect();
+        for path in files {
+            if self.open.as_ref().is_some_and(|o| o.path == path) {
+                continue;
+            }
+            let is_free = self.open.is_none() && !self.has_window();
+            let elsewhere = self.updates.installer.filter(|_| !is_free).map(|i| (i.restart)(Some(path.as_path())));
+            if !matches!(elsewhere, Some(Ok(()))) {
+                self.request_open(path);
+            }
+        }
     }
 }
 

@@ -4517,6 +4517,28 @@ fn a_click_installs_a_newer_version_and_another_one_starts_it() {
 }
 
 #[test]
+fn files_from_the_finder_do_not_replace_the_open_one() {
+    let mut h = with_installer(None, |_| Ok(()));
+    let files = app(&mut h).connect_files();
+    let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
+    let path = |h: &mut Ui| app(h).open.as_ref().map(|o| o.path.clone());
+    files.send(first.clone()).unwrap();
+    settle(&mut h);
+    assert_eq!(path(&mut h), Some(first.clone()));
+    // The other one gets its own window. The one that is open already does not.
+    files.send(second.clone()).unwrap();
+    files.send(first.clone()).unwrap();
+    settle(&mut h);
+    assert_eq!(RESTARTED.take(), [Some(second.clone())]);
+    assert_eq!(path(&mut h), Some(first));
+    // Without another window, it takes the place of the open one.
+    app(&mut h).updates.installer = None;
+    files.send(second.clone()).unwrap();
+    settle(&mut h);
+    assert_eq!(path(&mut h), Some(second));
+}
+
+#[test]
 fn an_installation_is_not_called_a_search() {
     let mut h = with_installer(None, |_| {
         std::thread::sleep(std::time::Duration::from_millis(500));

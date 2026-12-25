@@ -12,7 +12,8 @@ use std::path::Path;
 pub struct Installer {
     /// Puts this version, or a newer one, in the place of the running app.
     pub install: fn(Version) -> Result<()>,
-    /// Starts the app again, with this file. The running one has to close.
+    /// Starts the app once more, with this file. After an installation, the
+    /// running one has to close.
     pub restart: fn(Option<&Path>) -> Result<()>,
     /// Does the same in the terminal, if it does not work from here.
     pub command: &'static str,

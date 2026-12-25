@@ -18,6 +18,8 @@ cp vendor/pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
 cp assets/icon.icns "$app/Contents/Resources/"
 cp LICENSE NOTICE "$app/Contents/Resources/"
 python3 licenses.py "$app/Contents/Resources/Licenses" vendor/pdfium
+# Offers the app under "Open With" for PDFs. Which one opens them by default stays
+# the choice of the user.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -32,6 +34,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHumanReadableCopyright</key><string>Copyright 2026 Tristan Ruecker. Apache License 2.0.</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>PDF</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
+</dict></array>
 </dict></plist>
 PLIST
 codesign --force --sign - "$app/Contents/Frameworks/libpdfium.dylib"

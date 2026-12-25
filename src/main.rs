@@ -27,6 +27,8 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    rusticpdf::open_files::install();
     eframe::run_native(
         "RusticPDF",
         options,
@@ -46,6 +48,12 @@ fn main() -> eframe::Result {
                     let _ = send.send(command);
                     ctx.request_repaint();
                 }, state);
+                let (files, ctx) = (app.connect_files(), cc.egui_ctx.clone());
+                rusticpdf::open_files::connect(move |file| {
+                    rusticpdf::menu::show_windows();
+                    let _ = files.send(file);
+                    ctx.request_repaint();
+                });
             }
             app.look_for_updates_daily();
             if let Some(f) = file {

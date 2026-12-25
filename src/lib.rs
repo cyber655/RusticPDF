@@ -17,6 +17,7 @@
 //! * `pdfium`    – rendering only; it never edits the user's file
 //! * `print`     – the print dialog of the operating system
 //! * `menu`      – the menus at the top of the screen (macOS)
+//! * `open_files` – PDFs that are opened with the app in the Finder (macOS)
 //! * `snap`      – filling the screen by dragging the window to its top (macOS)
 //! * `app`       – the user interface
 
@@ -31,6 +32,8 @@ pub mod lexer;
 #[cfg(target_os = "macos")]
 pub mod menu;
 pub mod ocr;
+#[cfg(target_os = "macos")]
+pub mod open_files;
 pub mod pdfium;
 pub mod picture;
 pub mod print;

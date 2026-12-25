@@ -136,15 +136,20 @@ pub fn install(send: impl Fn(Command) + 'static, state: Rc<Cell<State>>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
     let send = move |command| {
-        // A window in the Dock would not show what happens.
-        for window in NSApplication::sharedApplication(mtm).windows() {
-            if window.isMiniaturized() {
-                window.deminiaturize(None);
-            }
-        }
+        show_windows();
         send(command);
     };
     extend(&bar, send, state, mtm);
+}
+
+/// Brings windows back from the Dock, where they would not show what happens.
+pub fn show_windows() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        if window.isMiniaturized() {
+            window.deminiaturize(None);
+        }
+    }
 }
 
 /// Completes a menu bar that so far has only the menu of the app.

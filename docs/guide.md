@@ -119,6 +119,9 @@ password…”, behind the arrow next to “Save” or in the menu “File”, a
 a protected file, you can change or remove the password there. The file is encrypted with AES-256, which current PDF programs can open. To insert a protected PDF into another one,
 save it without its password first. On Windows and Linux, the copy that opens for printing is not encrypted.
 
+**Opening from other places.** Right-click a PDF in the Finder or in the Windows Explorer and choose RusticPDF under “Open With”.
+There you can also make it the app that opens all PDFs. Every file gets its own window.
+
 **Window.** It opens where you closed it, in the same size. If the screen has changed, or if most of the window would be off the
 screen, it opens in the normal size again. Some Linux desktops choose the place themselves. On a Mac, dragging the window to the
 top of the screen makes it fill the screen; dragging it away brings the old size back.
