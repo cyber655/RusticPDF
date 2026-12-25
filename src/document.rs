@@ -742,8 +742,11 @@ impl Pdf {
     pub(crate) fn page_alone(&self, id: ObjectId) -> Result<Pdf> {
         let mut copy = Copier::new(&self.doc, &self.page_nodes);
         copy.allow_page(id);
+        let mut catalog = dictionary! { "Type" => "Catalog" };
+        if let Some(layers) = self.layers() {
+            catalog.set("OCProperties", copy.map_object(layers));
+        }
         copy.run();
-        let catalog = dictionary! { "Type" => "Catalog" };
         Self::from_document(assemble(copy.out, &[id], catalog, None, self.doc.max_id, "1.7"), false)
     }
 
@@ -871,12 +874,16 @@ impl Pdf {
         self.only_page(id, false)
     }
 
+    /// The layers of the file, and which of them are shown.
+    fn layers(&self) -> Option<&Object> {
+        self.doc.catalog().ok()?.get(b"OCProperties").ok()
+    }
+
     fn only_page(&self, id: ObjectId, with_marks: bool) -> Vec<u8> {
         let mut copy = Copier::new(&self.doc, &self.page_nodes);
         copy.for_display = true;
         copy.allow_page(id);
-        let layers =
-            self.doc.catalog().ok().and_then(|c| c.get(b"OCProperties").ok()).map(|o| copy.map_object(o));
+        let layers = self.layers().map(|o| copy.map_object(o));
         copy.run();
         for (_, page) in copy.out.iter_mut().filter(|(i, _)| *i == id && !with_marks) {
             if let Object::Dictionary(page) = page {

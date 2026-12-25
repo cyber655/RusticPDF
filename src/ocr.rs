@@ -6,7 +6,8 @@
 //! text that is upright.
 
 use crate::document::Pdf;
-use crate::geom::{Point, Quad};
+use crate::edit;
+use crate::geom::{Point, Quad, quad_contains};
 use crate::pdfium::{Engine, View};
 use crate::scene::Scene;
 use anyhow::{Context, Result};
@@ -441,33 +442,39 @@ fn shares(old: usize, new: usize) -> Vec<(usize, Vec<f32>)> {
     (0..new).map(share).collect()
 }
 
-/// A page that shows text only in pictures, if at all. It has everything that is
-/// needed to read it on another thread.
+/// A page that may show text in pictures. It has everything that is needed to read
+/// it on another thread.
 pub struct Scan {
-    /// A file with nothing but this page.
+    /// A file with nothing but this page, without the text that is real already.
     pub page: Vec<u8>,
     /// Of the picture to read, in pixels.
     size: [u32; 2],
     /// Pixels per point.
     scale: f64,
+    /// Where the real text is, in points of the page as displayed, and its size.
+    texts: Vec<(Quad, f64)>,
 }
 
 impl Scan {
-    /// Returns nothing if the page has text already, or cannot be changed. Invisible
-    /// text from an earlier recognition does not count.
+    /// Returns nothing if the page has text but no pictures, or cannot be changed.
+    /// Invisible text from an earlier recognition does not count.
     pub fn of(pdf: &Pdf, scene: &Scene) -> Option<Scan> {
-        if !scene.lines.is_empty() || !scene.complete {
+        // On a page without any text, shapes can be letters, too.
+        let may_show_text = scene.lines.is_empty() || scene.pictures.iter().any(|p| !p.is_patch);
+        if !may_show_text || !scene.complete {
             return None;
         }
+        let to_view = scene.page_box.to_view();
+        let texts = scene.lines.iter().map(|l| (l.quad().map(|p| to_view.apply(p)), l.size)).collect();
         let (w, h) = scene.page_box.size();
         let scale = (RESOLUTION / 72.0).min((MAX_PIXELS / (w * h)).sqrt());
         let size = [w, h].map(|v| (v * scale).round().max(1.0) as u32);
-        Some(Scan { page: pdf.page_without_marks(scene.page), size, scale })
+        Some(Scan { page: edit::page_without_text(pdf, scene).ok()?, size, scale, texts })
     }
 
-    /// Everything the page says. This may take a second.
+    /// Everything the page says that is not real text yet. This may take a second.
     pub fn read(&self, engine: &Engine, reader: &Reader) -> Result<Vec<Line>> {
-        let Scan { page, size, scale } = self;
+        let Scan { page, size, scale, .. } = self;
         let (page, size) = (page.clone(), *size);
         let view = View { page_px: size.map(|v| v as f32), origin: [0.0; 2], size };
         let image = engine.run(move |p| p.render(&page, 0, view))?;
@@ -479,6 +486,19 @@ impl Scan {
                 word.end = (word.end.0 / scale, word.end.1 / scale);
             }
         }
+        lines.retain(|l| !self.has_text_at(l));
         Ok(lines)
+    }
+
+    /// Whether most of a line is real text already. Some files have that behind the
+    /// picture of the page, where nobody sees it.
+    fn has_text_at(&self, line: &Line) -> bool {
+        let is_text = |word: &&Word| {
+            let (x, bottom) = ((word.start.0 + word.end.0) / 2.0, (word.start.1 + word.end.1) / 2.0);
+            let middle = (x, bottom - line.height / 2.0);
+            // Much larger text is a stamp across the page.
+            self.texts.iter().any(|(quad, size)| *size < 2.0 * line.height && quad_contains(quad, middle, 0.0))
+        };
+        2 * line.words.iter().filter(is_text).count() > line.words.len()
     }
 }

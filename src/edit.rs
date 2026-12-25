@@ -25,7 +25,7 @@ pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
 pub use excerpt::{Excerpt, new_lines};
 pub(crate) use redact::forget_pages;
 pub use redact::{Redacted, redact};
-pub use scan::{Shown, TracedLine, TracedPage, add_traced, put_traced, sharpness, trace_line, trace_page};
+pub use scan::{Shown, TracedLine, TracedPage, add_traced, page_without_text, put_traced, sharpness, trace_line, trace_page};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;

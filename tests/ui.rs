@@ -5732,36 +5732,41 @@ fn the_search_follows_changes_of_the_text() {
 
 // ---- recognizing text ----------------------------------------------------
 
-#[test]
-fn scans_become_text_that_can_be_found_and_edited() {
-    // A page that shows another one as a picture.
+/// A page that shows another one as a picture.
+fn open_scan<'a>(name: &str) -> Ui<'a> {
     let original = Pdf::open_path(&fixture("chrome.pdf"), &ENGINE).unwrap();
     let bytes = original.single_page(original.pages()[0]);
     let size = [1224u32, 1584];
     let view = View { page_px: size.map(|v| v as f32), origin: [0.0; 2], size };
     let drawn = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap();
     let pixels = image::RgbaImage::from_raw(size[0], size[1], drawn.rgba).unwrap();
-    let file = picture_file("scan.png", &image::DynamicImage::ImageRgba8(pixels));
+    let file = picture_file(&format!("{name}.png"), &image::DynamicImage::ImageRgba8(pixels));
     let picture = NewPicture::read(std::fs::read(&file).unwrap()).unwrap();
     std::fs::remove_file(file).unwrap();
-    let (mut h, _) = open_blank("scan", &[(612, 792)]);
+    let (mut h, _) = open_blank(name, &[(612, 792)]);
     let empty = scene(&mut h, 0);
     let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
     rusticpdf::edit::add_picture(pdf, &empty, picture, (0.0, 0.0), (612.0, 792.0)).unwrap();
     pdf.commit("Scan");
-    let recognize = |h: &mut Ui, choice: &str| {
-        h.get_by_label("OCR").click();
-        settle(h);
-        h.get_by_label(choice).click();
-        // Slow computers need longer than for drawing.
-        for _ in 0..20 {
-            settle(h);
-            if app(h).is_idle() {
-                break;
-            }
-        }
-    };
+    h
+}
 
+fn recognize(h: &mut Ui, choice: &str) {
+    h.get_by_label("OCR").click();
+    settle(h);
+    h.get_by_label(choice).click();
+    // Slow computers need longer than for drawing.
+    for _ in 0..20 {
+        settle(h);
+        if app(h).is_idle() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn scans_become_text_that_can_be_found_and_edited() {
+    let mut h = open_scan("scan");
     search_for(&mut h, "brown fox jumps");
     assert!(h.query_by_label("Not found").is_some());
     recognize(&mut h, "This page (1)");
@@ -5770,12 +5775,37 @@ fn scans_become_text_that_can_be_found_and_edited() {
     assert!(h.query_by_label("1 of 1").is_some());
     assert!(lines(&mut h, 0).iter().any(|l| l.contains("Quarterly report")));
     recognize(&mut h, "All pages (1)");
-    assert_eq!(app(&mut h).message_text(), Some("This page already has text"));
+    assert_eq!(app(&mut h).message_text(), Some("No more text was found"));
     // It is a single change.
     app(&mut h).undo();
     settle(&mut h);
     assert!(h.query_by_label("1 of 1").is_none());
     assert!(lines(&mut h, 0).is_empty());
+}
+
+#[test]
+fn a_scan_is_read_next_to_text_on_the_same_page() {
+    let mut h = open_scan("scan_and_text");
+    let before = scene(&mut h, 0);
+    let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+    // As high as the title in the scan.
+    let text = rusticpdf::edit::NewText::like(&before, (400.0, 50.0));
+    rusticpdf::edit::add_text(pdf, &before, &text).unwrap();
+    pdf.commit("Text");
+    assert_eq!(lines(&mut h, 0), ["Text"]);
+    recognize(&mut h, "This page (1)");
+    assert_eq!(app(&mut h).message_text(), Some("Recognized the text of 1 page. Now it can be edited."));
+    shot(&mut h, "recognized_next_to_text");
+    let found = lines(&mut h, 0);
+    assert!(found.iter().any(|l| l.contains("Quarterly report")));
+    assert_eq!(found.iter().filter(|l| *l == "Text").count(), 1, "it is not read once more");
+}
+
+#[test]
+fn pages_with_nothing_but_text_are_not_read() {
+    let mut h = open_texts("only_text", 0, &[(72.0, 700.0, 14.0, "Some words")]);
+    recognize(&mut h, "This page (1)");
+    assert_eq!(app(&mut h).message_text(), Some("This page already has text"));
 }
 
 // ---- turning pages -------------------------------------------------------

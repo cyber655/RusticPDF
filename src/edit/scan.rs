@@ -212,7 +212,7 @@ pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) ->
         origin: [left as f32, top as f32],
         size: [(right - left) as u32, (bottom - top) as u32],
     };
-    let bytes = pdf.page_without_marks(scene.page);
+    let bytes = page_without_text(pdf, scene)?;
     let image = engine.run(move |p| p.render(&bytes, 0, view))?;
     let shown = Shown { image, left: left as usize, top: top as usize, scale };
     let faces = Face::load(&mut pdf.fonts);
@@ -233,6 +233,23 @@ impl Shown {
         let image = engine.run(move |p| p.render(&page, 0, view))?;
         Ok(Shown { image, left: 0, top: 0, scale })
     }
+}
+
+/// A file with nothing but this page as the scan shows it: without marks, and without
+/// the text that is real already. That would only be read once more.
+pub fn page_without_text(pdf: &Pdf, scene: &Scene) -> Result<Vec<u8>> {
+    if scene.lines.is_empty() {
+        return Ok(pdf.page_without_marks(scene.page));
+    }
+    let mut edits = StreamEdits::new();
+    for run in scene.lines.iter().flat_map(|l| &l.runs).map(|r| &scene.runs[*r]) {
+        let bytes = without(scene, run, &vec![true; run.items.len()]);
+        edits.entry(run.stream).or_default().ops.push(Replacement { op: run.op, bytes });
+    }
+    let mut copy = pdf.page_alone(scene.page)?;
+    let (data, resources) = assemble(&mut copy, scene, edits, Content::Whole)?;
+    write_page(&mut copy, scene, data, resources)?;
+    Ok(copy.page_without_marks(scene.page))
 }
 
 /// Pixels per point of the scan at some place of the page, or of the sharpest one.

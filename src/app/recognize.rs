@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use eframe::egui::{self, Align2, Color32, Key, PopupCloseBehavior, RichText, Sense, TextEdit, Ui, WidgetInfo, vec2};
 use lopdf::ObjectId;
 use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ pub(super) struct Recognition {
     /// The page that is being read, and its version.
     reading: Option<(ObjectId, u64)>,
     done: Vec<Page>,
+    /// Whether there is real text on any of the pages already.
+    had_text: bool,
     failed: Option<anyhow::Error>,
     /// To the thread that reads. It ends when this is gone.
     scans: Sender<Job>,
@@ -173,7 +176,7 @@ impl App {
         self.recognize_text(pages.unwrap_or_default());
     }
 
-    /// Read those of some pages that have no text yet.
+    /// Read everything on some pages that is not real text yet.
     fn recognize_text(&mut self, pages: Vec<ObjectId>) {
         self.finish_edits();
         let waiting = VecDeque::from(pages);
@@ -194,8 +197,8 @@ impl App {
             }
         });
         let total = waiting.len();
-        let (reading, done, failed) = (None, vec![], None);
-        self.recognition = Some(Recognition { waiting, total, reading, done, failed, scans, results });
+        let (reading, done, had_text, failed) = (None, vec![], false, None);
+        self.recognition = Some(Recognition { waiting, total, reading, done, had_text, failed, scans, results });
     }
 
     /// Take what was read, and go on with the next page.
@@ -222,7 +225,7 @@ impl App {
         }
     }
 
-    /// Look for the next page without text, and give it to the thread.
+    /// Look for the next page that may show text in pictures, and give it to the thread.
     fn start_reading(&self, work: &mut Recognition) {
         let Some(open) = &self.open else { return };
         if work.waiting.is_empty() && !self.is_changing() {
@@ -242,11 +245,12 @@ impl App {
                 continue;
             }
             let version = open.pdf.version(id);
-            let job = match self.scenes.get(&id).filter(|(v, _)| *v == version) {
-                Some((_, scene)) => Job::of(&open.pdf, scene),
-                None => Job::of(&open.pdf, &Scene::build(&open.pdf, id, &self.engine.std_widths)),
+            let scene = match self.scenes.get(&id).filter(|(v, _)| *v == version) {
+                Some((_, scene)) => scene.clone(),
+                None => Rc::new(Scene::build(&open.pdf, id, &self.engine.std_widths)),
             };
-            if let Some(job) = job {
+            work.had_text |= !scene.lines.is_empty();
+            if let Some(job) = Job::of(&open.pdf, &scene) {
                 // If the thread has ended, the missing result tells.
                 let _ = work.scans.send(job);
                 work.reading = Some((id, version));
@@ -282,6 +286,7 @@ impl App {
         let read = if pages.len() == 1 { "the text of 1 page".into() } else { format!("the text of {} pages", pages.len()) };
         match work.failed {
             Some(e) => self.error(e),
+            None if pages.is_empty() && was_read && work.had_text => self.notify("No more text was found"),
             None if pages.is_empty() && was_read => self.notify("No text was found"),
             None if pages.is_empty() && work.total == 1 => self.notify("This page already has text"),
             None if pages.is_empty() => self.notify("These pages already have text"),
