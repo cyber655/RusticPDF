@@ -902,11 +902,12 @@ fn toolbar_fits_into_small_windows() {
         for width in (825..1400).step_by(5).map(|w| w as f32) {
             h.set_size(vec2(width, 480.0));
             h.run_steps(4);
-            // The zoom is the leftmost thing on the right, next to the page number.
-            let page = h.query_by_label("Page").map(|n| n.rect().left());
-            let right = page.unwrap_or(h.get_by_label("Zoom out").rect().left());
-            let left = granularity_list(&h).rect().right();
-            assert!(left + 8.0 < right, "{pages} pages, {width}: {left} {right}");
+            // The last button on the left and the first one on the right.
+            let (left, right) = (h.get_by_label("OCR").rect().right(), h.get_by_label("Find").rect().left());
+            assert!(left + 2.0 < right, "{pages} pages, {width}: {left} {right}");
+            // The link never shrinks to its icon, and the page number never disappears.
+            assert!(h.get_by_label("detailed-charts.com").rect().width() > 100.0, "{width}");
+            h.get_by_label("Page number");
         }
         h.set_size(vec2(1240.0, 860.0));
         shot(&mut h, &format!("36_toolbar_{pages}_pages"));

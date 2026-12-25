@@ -95,10 +95,14 @@ fn page_indexes(typed: &str, count: usize) -> Result<BTreeSet<usize>> {
 
 impl App {
     /// The button for scans, and the choice of pages below it.
-    pub(super) fn scan_button(&mut self, ui: &mut Ui, with_icon: bool) {
-        let button = if with_icon { theme::quiet((theme::sketch(theme::Sketch::Scan), "OCR")) } else { theme::quiet("OCR") };
+    pub(super) fn scan_button(&mut self, ui: &mut Ui, with_name: bool) {
         let is_ready = self.recognition.is_none();
-        let button = ui.add_enabled(is_ready, button).on_hover_text("Turn scanned pages into text that can be edited");
+        let button = if with_name {
+            ui.add_enabled(is_ready, theme::quiet((theme::sketch(theme::Sketch::Scan), "OCR")))
+        } else {
+            theme::sketch_button(ui, is_ready, theme::Sketch::Scan, "OCR")
+        };
+        let button = button.on_hover_text("Turn scanned pages into text that can be edited");
         if button.clicked() {
             self.finish_edits();
             // Several pages that are selected in the list are most likely meant. A single

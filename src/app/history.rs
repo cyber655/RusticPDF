@@ -55,8 +55,13 @@ struct Row {
 }
 
 impl App {
-    pub(super) fn history_button(&mut self, ui: &mut Ui) {
-        let button = ui.add(theme::quiet((theme::icon(icons::HISTORY), "History"))).on_hover_text("All changes since the file was opened");
+    pub(super) fn history_button(&mut self, ui: &mut Ui, with_name: bool) {
+        let button = if with_name {
+            ui.add(theme::quiet((theme::icon(icons::HISTORY), "History")))
+        } else {
+            theme::icon_button(ui, true, icons::HISTORY, "History")
+        };
+        let button = button.on_hover_text("All changes since the file was opened");
         if button.clicked() {
             // Text that is still being typed belongs in the list.
             self.finish_edits();

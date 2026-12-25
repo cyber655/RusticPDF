@@ -319,11 +319,7 @@ pub fn sketch<'a>(sketch: Sketch) -> Atom<'a> {
 
 /// A quiet button with only a sketch. Screen readers get the name.
 pub fn sketch_button(ui: &mut Ui, enabled: bool, symbol: Sketch, name: &str) -> Response {
-    let r = ui.add_enabled_ui(enabled, |ui| {
-        ui.spacing_mut().button_padding.x = (HEIGHT - ICON) / 2.0;
-        ui.add(quiet(sketch(symbol)))
-    });
-    named(r.inner, name)
+    icon_only(ui, enabled, quiet(sketch(symbol)), name)
 }
 
 /// A check mark in a filled circle: something is as it should be.
@@ -341,9 +337,14 @@ pub fn quiet<'a>(atoms: impl IntoAtoms<'a>) -> Button<'a> {
 
 /// A quiet button with only an icon. Screen readers get the name.
 pub fn icon_button(ui: &mut Ui, enabled: bool, symbol: char, name: &str) -> Response {
+    icon_only(ui, enabled, quiet(icon(symbol)), name)
+}
+
+/// Adds a button without text as a square. Screen readers get the name.
+pub fn icon_only(ui: &mut Ui, enabled: bool, button: Button<'_>, name: &str) -> Response {
     let r = ui.add_enabled_ui(enabled, |ui| {
         ui.spacing_mut().button_padding.x = (HEIGHT - ICON) / 2.0;
-        ui.add(quiet(icon(symbol)))
+        ui.add(button)
     });
     named(r.inner, name)
 }

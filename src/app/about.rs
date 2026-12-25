@@ -70,7 +70,7 @@ fn advertisement(ui: &mut Ui) {
 
 fn advertisement_text(ui: &mut Ui) {
     ui.weak("By the makers of");
-    website::link(ui, website::LinkStyle::IconAndName, 24.0);
+    website::link(ui, 24.0);
     ui.label("Interactive quarterly charts of the largest listed companies.");
     ui.add_space(4.0);
     if theme::primary(ui, "Explore the charts").on_hover_text(website::URL).clicked() {

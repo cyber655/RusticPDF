@@ -54,17 +54,23 @@ pub(super) fn mark_all(ui: &Ui, field: egui::Id, text: &str) {
 }
 
 impl App {
-    /// "Page 3 of 9", from right to left. `typed` is from the frame before.
-    pub(super) fn page_number(&mut self, ui: &mut Ui, typed: Option<&Typed>) {
+    /// "Page 3 of 9", "3 of 9" or just "3", from right to left. `typed` is from the frame before.
+    pub(super) fn page_number(&mut self, ui: &mut Ui, with_count: bool, with_name: bool, typed: Option<&Typed>) {
         let Some(count) = self.open.as_ref().map(|o| o.pdf.pages().len()) else { return };
         let number = (self.canvas.current + 1).to_string();
-        ui.weak(format!("of {count}"));
-        ui.add_space(4.0);
+        if with_count {
+            ui.add_space(6.0);
+            ui.weak(format!("of {count}"));
+            ui.add_space(4.0);
+        }
         // As wide as the longest number, so that nothing moves while scrolling.
         let width = digits(count) as f32 * DIGIT + 2.0 * PADDING;
-        let entered = self.toolbar_number(ui, Field::Page, width, &number, typed);
-        ui.add_space(4.0);
-        ui.weak("Page");
+        let tip = format!("Page {number} of {count}. Type another number and press Enter to go there");
+        let entered = self.toolbar_number(ui, Field::Page, width, &number, &tip, typed);
+        if with_name {
+            ui.add_space(4.0);
+            ui.weak("Page");
+        }
         let page = entered.and_then(|text| page_index(&text, count));
         if let (Some(i), Some(open)) = (page, &self.open) {
             self.canvas.go_to = open.pdf.pages().get(i).copied();
@@ -73,7 +79,8 @@ impl App {
 
     pub(super) fn zoom_number(&mut self, ui: &mut Ui, typed: Option<&Typed>) {
         let number = format!("{:.0}", self.canvas.zoom * 100.0);
-        let entered = self.toolbar_number(ui, Field::Zoom, ZOOM_WIDTH, &number, typed);
+        let tip = "Type a zoom in percent and press Enter";
+        let entered = self.toolbar_number(ui, Field::Zoom, ZOOM_WIDTH, &number, tip, typed);
         // The number is rounded: Enter alone must not change the zoom a little.
         if let Some(zoom) = entered.filter(|text| *text != number).and_then(|text| zoom_factor(&text)) {
             self.canvas.zoom_by(zoom / self.canvas.zoom);
@@ -82,10 +89,10 @@ impl App {
 
     /// A field that shows `number` until something else is typed. Returns that
     /// after Enter. Esc or a click elsewhere changes nothing.
-    fn toolbar_number(&mut self, ui: &mut Ui, field: Field, width: f32, number: &str, typed: Option<&Typed>) -> Option<String> {
-        let (name, tip) = match field {
-            Field::Page => ("Page number", "Type a page number and press Enter to go there"),
-            Field::Zoom => ("Zoom", "Type a zoom in percent and press Enter"),
+    fn toolbar_number(&mut self, ui: &mut Ui, field: Field, width: f32, number: &str, tip: &str, typed: Option<&Typed>) -> Option<String> {
+        let name = match field {
+            Field::Page => "Page number",
+            Field::Zoom => "Zoom",
         };
         let shown = if field == Field::Zoom { format!("{number} %") } else { number.into() };
         let typed = typed.filter(|t| t.field == field);

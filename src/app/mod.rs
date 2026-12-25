@@ -723,10 +723,13 @@ impl App {
         let dirty = dirty || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
         // Set again by the field itself if it still has the focus.
         let typed = self.toolbar_typed.take();
-        // In a small window only the icons remain.
+        // The smaller the window, the more names give way to icons, the least important ones first.
         let pages = self.open.as_ref().map_or(0, |o| o.pdf.pages().len());
         let width = ui.available_width() - toolbar_number::extra_width(pages);
-        let (show_label, show_names, show_page) = (width > 1095.0, width > 1001.0, width > 859.0);
+        let (show_label, show_all_names) = (width > 1145.0, width > 1045.0);
+        let (show_names, show_count) = (width > 925.0, width > 745.0);
+        // The zoom can still be typed, and changed with the mouse and the keyboard.
+        let show_zoom_buttons = width > 700.0;
         let button = |ui: &mut Ui, enabled: bool, icon: char, name: &str, tip: &str| {
             if show_names {
                 return ui.add_enabled(enabled, theme::quiet((theme::icon(icon), name))).on_hover_text(tip);
@@ -762,7 +765,7 @@ impl App {
                 if step(ui, icons::REDO, "Redo", &redo) {
                     self.redo();
                 }
-                self.history_button(ui);
+                self.history_button(ui, show_all_names);
                 divider(ui);
                 if show_label {
                     ui.add_space(6.0);
@@ -776,8 +779,11 @@ impl App {
                     // Stays on until the user zooms or clicks it again.
                     let fitting = has_file && self.canvas.fit;
                     let tip = if fitting { "Stop fitting the page width" } else { "Fit the page width and center the page" };
-                    let fit = theme::quiet((theme::icon(icons::FIT), "Fit")).selected(fitting).frame_when_inactive(fitting);
-                    if ui.add(fit).on_hover_text(tip).clicked() {
+                    let icon = theme::icon(icons::FIT);
+                    let fit = if show_all_names { theme::quiet((icon, "Fit")) } else { theme::quiet(icon) };
+                    let fit = fit.selected(fitting).frame_when_inactive(fitting);
+                    let fit = if show_all_names { ui.add(fit) } else { theme::icon_only(ui, true, fit, "Fit") };
+                    if fit.on_hover_text(tip).clicked() {
                         if fitting {
                             self.canvas.fit = false;
                         } else {
@@ -785,19 +791,19 @@ impl App {
                         }
                     }
                     ui.add_space(4.0);
-                    if theme::icon_button(ui, true, icons::PLUS, "Zoom in").on_hover_text("Zoom in").clicked() {
+                    let zoom_button = |ui: &mut Ui, icon, name| {
+                        show_zoom_buttons && theme::icon_button(ui, true, icon, name).on_hover_text(name).clicked()
+                    };
+                    if zoom_button(ui, icons::PLUS, "Zoom in") {
                         self.canvas.zoom_by(1.25);
                     }
                     self.zoom_number(ui, typed.as_ref());
-                    if theme::icon_button(ui, true, icons::MINUS, "Zoom out").on_hover_text("Zoom out").clicked() {
+                    if zoom_button(ui, icons::MINUS, "Zoom out") {
                         self.canvas.zoom_by(0.8);
                     }
-                    if has_file && show_page {
-                        divider(ui);
-                        ui.add_space(6.0);
-                        self.page_number(ui, typed.as_ref());
-                    }
                     if has_file {
+                        divider(ui);
+                        self.page_number(ui, show_count, show_all_names, typed.as_ref());
                         divider(ui);
                         let find = theme::sketch_button(ui, true, theme::Sketch::Search, "Find");
                         if find.on_hover_text(format!("Find text  {find_tip}")).clicked() {
