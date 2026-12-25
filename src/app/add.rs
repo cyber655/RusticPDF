@@ -20,8 +20,13 @@ const MAX_PART: f64 = 0.6;
 const MIDDLE: f64 = 0.35;
 
 impl App {
-    pub(super) fn add_button(&mut self, ui: &mut Ui) {
-        let button = ui.add(theme::quiet((theme::icon(icons::PLUS), "Add"))).on_hover_text("Add text, a picture, handwriting or a shape to the page");
+    pub(super) fn add_button(&mut self, ui: &mut Ui, with_name: bool) {
+        let button = if with_name {
+            ui.add(theme::quiet((theme::icon(icons::PLUS), "Add")))
+        } else {
+            theme::icon_button(ui, true, icons::PLUS, "Add")
+        };
+        let button = button.on_hover_text("Add text, a picture, handwriting or a shape to the page");
         theme::menu(&button).show(|ui| {
             if ui.button((theme::icon(icons::TEXT), "Text")).clicked() {
                 self.finish_edits();

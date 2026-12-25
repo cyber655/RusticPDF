@@ -827,6 +827,8 @@ impl App {
         let (show_names, show_count) = (width > 925.0, width > 745.0);
         // The zoom can still be typed, and changed with the mouse and the keyboard.
         let show_zoom_buttons = width > 700.0;
+        // Only files with many pages need this room, in the smallest windows.
+        let show_add_name = width > 645.0;
         let button = |ui: &mut Ui, enabled: bool, icon: char, name: &str, tip: &str| {
             if show_names {
                 return ui.add_enabled(enabled, theme::quiet((theme::icon(icon), name))).on_hover_text(tip);
@@ -848,7 +850,7 @@ impl App {
                     self.print();
                 }
                 divider(ui);
-                self.add_button(ui);
+                self.add_button(ui, show_add_name);
                 let history = self.open.as_ref().map(|o| &o.pdf);
                 let undo = history.and_then(|p| p.undo_label()).map(|l| format!("Undo: {l}  {undo_tip}"));
                 let redo = history.and_then(|p| p.redo_label()).map(|l| format!("Redo: {l}  {redo_tip}"));
