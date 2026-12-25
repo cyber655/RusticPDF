@@ -4063,11 +4063,44 @@ fn a_list_is_one_text() {
     ];
     let mut h = open_paragraph("items", 0, &texts);
     let of = |r: std::ops::Range<usize>| texts[r].iter().map(|t| t.3).collect::<Vec<_>>();
-    for text in ["Financial", "exceed", "provisions", "Tax", "corporate"] {
-        assert_eq!(clicked(&mut h, text), of(1..6), "{text}");
+    // Together with the text that leads to it.
+    for text in ["includes", "Financial", "exceed", "provisions", "Tax", "corporate"] {
+        assert_eq!(clicked(&mut h, text), of(0..6), "{text}");
     }
-    assert_eq!(clicked(&mut h, "includes"), of(0..1));
     assert_eq!(clicked(&mut h, "reconciliation"), of(6..7));
+    // A new line behind an item is an item, too.
+    let p = word(&mut h, "corporate");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "Something new");
+    keys(&mut h, Key::Enter, 1);
+    let now = clicked(&mut h, "includes");
+    assert_eq!(now[..6], of(0..6));
+    assert_eq!(now[6..], ["- Something new"]);
+}
+
+/// Lines can begin with something like a bullet only because of where they were
+/// wrapped.
+#[test]
+fn a_number_in_a_sentence_is_no_bullet() {
+    let texts = [
+        (72.0, 700.0, 12.0, "It took 87 days on average to answer an application \\(year before:"),
+        (72.0, 686.0, 12.0, "64\\). This is what the regulation says that has been in force since the"),
+        (72.0, 672.0, 12.0, "3. of May, and all of the other rules stay the same."),
+    ];
+    let mut h = open_paragraph("no_bullet", 0, &texts);
+    let all = texts.map(|t| t.3.replace('\\', ""));
+    for text in ["average", "regulation", "rules"] {
+        assert_eq!(clicked(&mut h, text), all, "{text}");
+    }
+    // So a new line does not get one.
+    let p = word(&mut h, "rules");
+    click_twice(&mut h, p);
+    keys(&mut h, Key::End, 1);
+    new_line(&mut h);
+    type_slowly(&mut h, "New");
+    assert_eq!(trimmed(&mut h)[3..], ["New"]);
 }
 
 /// Where the lines are: left edge and baseline.

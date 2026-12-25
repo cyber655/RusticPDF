@@ -314,7 +314,7 @@ pub fn facts_of(scene: &Scene) -> Vec<LineFacts> {
             size: text_size(scene, l),
             breaks: scene.breaks(i),
             text_box: scene.text_box(i).map(|b| b.id),
-            starts_item: starts_item(scene, i),
+            starts_item: looks_like_item(scene, i) && !goes_on_from_above(scene, i),
             // Fonts with symbols can have any letter for it.
             is_like_bullet: is_bullet(text.trim()) || text.trim().chars().count() == 1,
         }
@@ -505,6 +505,15 @@ impl Number<'_> {
         Number::of(a).zip(Number::of(b)).is_some_and(is_same)
     }
 
+    /// Whether two bullets could be of items next to each other: "2." and "3.", or
+    /// the same if they are no numbers.
+    fn are_neighbors(a: &str, b: &str) -> bool {
+        match (Number::of(a), Number::of(b)) {
+            (Some(x), Some(y)) => x.next().as_deref() == Some(b) || y.next().as_deref() == Some(a),
+            _ => a == b,
+        }
+    }
+
     /// "(4)" or "c.". There is nothing behind "z".
     fn next(&self) -> Option<String> {
         let body = match self.body.parse::<u32>() {
@@ -550,7 +559,7 @@ impl Part {
     }
 
     /// The next item, and how far below it is. That does not matter for typed
-    /// ones.
+    /// ones, and for the text that leads to a list.
     fn below(&self, scene: &Scene) -> Option<(Part, Option<f64>)> {
         let seen = seen_from(scene, *self.lines.last()?);
         let next = self.closest(scene, &seen, -1.0).filter(|l| l.alike)?;
@@ -563,11 +572,40 @@ impl Part {
         if breaks > 0 && gap / (breaks as f64) < TYPED * size {
             return Some((part, None));
         }
-        let own = seen.iter().find(|l| l.line == self.lines[0])?.bullet?;
+        let Some(own) = seen.iter().find(|l| l.line == self.lines[0])?.bullet else {
+            return self.leads_to(scene, &seen, &part, (start, gap)).then_some((part, None));
+        };
         // "A." right below "1." is the text below a heading.
         let is_nested = (start - own).abs() > 0.5 * size;
         let fits = self.bullet.is_some() && (self.bullet == part.bullet || is_nested && part.bullet.is_some());
         (fits && gap < LOOSE * size && (start - own).abs() < 6.0 * size).then_some((part, Some(gap)))
+    }
+
+    /// Whether this is the text in front of a list, such as "This includes:". It
+    /// looks the same, and the gap is not larger than the others. `start` is the
+    /// left edge of the bullet.
+    fn leads_to(&self, scene: &Scene, seen: &[Seen], list: &Part, (start, gap): (f64, f64)) -> bool {
+        let last = self.lines[self.lines.len() - 1];
+        let Some(own) = seen.iter().find(|l| l.line == last) else { return false };
+        let below = list.below(scene);
+        // A single number is more likely that of a heading.
+        let is_list = list.bullet == Some(Bullet::Symbol) || list.bullet.is_some() && below.is_some();
+        let has_letters = scene.text(last, 0..scene.lines[last].units.len()).contains(char::is_alphabetic);
+        let is_in_column = (-0.6..6.0).contains(&((start - own.left) / own.size));
+        if !is_list || !has_letters || !is_in_column || !is_alone(scene, seen, own) {
+            return false;
+        }
+        let id = |line: usize| scene.text_box(line).map(|b| b.id);
+        let (a, b) = (look_of(scene, last), look_of(scene, list.lines[0]));
+        let is_alike = a.color == b.color && scene.fonts[a.font].name == scene.fonts[b.font].name;
+        let between = |lines: &[usize]| baselines(scene, lines).windows(2).map(|w| w[0] - w[1]).reduce(f64::min);
+        let gaps = [between(&self.lines), between(&list.lines), below.and_then(|(_, gap)| gap)];
+        let is_close = gap < 1.35 * own.size;
+        let fits = match gaps.into_iter().flatten().reduce(f64::min) {
+            Some(usual) => gap < 1.04 * usual && (is_close || gap > 0.96 * usual),
+            None => is_close,
+        };
+        is_alike && fits && gap < CLOSE * own.size && id(last) == id(list.lines[0])
     }
 
     /// The item above.
@@ -1547,10 +1585,67 @@ fn text_size(scene: &Scene, line: &Line) -> f64 {
     runs.iter().map(|r| r.1).max_by(|a, b| width_of(*a).total_cmp(&width_of(*b))).unwrap_or(line.size)
 }
 
+/// Whether an item of a list begins with a line.
 fn starts_item(scene: &Scene, line: usize) -> bool {
-    let l = &scene.lines[line];
-    let words = word_ranges(l);
+    scene.facts()[line].starts_item
+}
+
+/// Whether a line begins like an item. What is around it does not matter.
+fn looks_like_item(scene: &Scene, line: usize) -> bool {
+    let words = word_ranges(&scene.lines[line]);
     words.len() > 1 && is_bullet(&scene.text(line, words[0].clone()))
+}
+
+/// Whether a line that begins like an item only goes on with the sentence above,
+/// as in "until the | 3. of May" or "(last year: | 64). This".
+fn goes_on_from_above(scene: &Scene, line: usize) -> bool {
+    let Some(above) = line_above(scene, line).filter(|_| scene.breaks(line) == 0) else { return false };
+    // In a box, a line without a typed break was only wrapped.
+    let id = |line: usize| scene.text_box(line).map(|b| b.id);
+    if id(line).is_some() && id(line) == id(above) {
+        return true;
+    }
+
+    let (own, upper) = (&scene.lines[line], &scene.lines[above]);
+    let Some(inverse) = own.frame.invert() else { return false };
+    let place = |l: &Line| inverse.apply((l.frame.e, l.frame.f));
+    let (size, words) = (own.size, word_ranges(own));
+    let ((left, end), right) = (own.extent(&words[0]), own.extent(&visible_units(own)).1);
+    let (x, y) = place(upper);
+    let (from, to) = upper.extent(&visible_units(upper));
+    let (from, to) = (x + from, x + to);
+    let is_near = y < CLOSE * size && (-3.0..4.0).contains(&((from - left) / size));
+    // The text of an item often has a place of its own.
+    let has_tab = own.extent(&words[1]).0 - end > size;
+    if !is_near || has_tab || (upper.size / size - 1.0).abs() > 0.08 || !looks_alike(scene, above, line) {
+        return false;
+    }
+
+    let bullet = scene.text(line, words[0].clone());
+    let text = scene.text(above, visible_units(upper));
+    let is_open = text.rfind('(').is_some_and(|at| !text[at..].contains(')'));
+    let closes = is_open && bullet.trim_end_matches('.').ends_with(')') && !bullet.contains('(');
+    // "z." and "B."
+    let is_initial = |w: &str| w.len() == 2 && w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.ends_with('.');
+    let is_divided = is_initial(&bullet) && text.split_whitespace().next_back().is_some_and(is_initial);
+    let ends_sentence = text.trim_end_matches(['"', '“', '”', '»', '«', ')']).ends_with(['.', ':', ';', '!', '?']);
+    let is_long = to - from > 12.0 * size && to - from.min(left) > 0.7 * (to.max(right) - from.min(left));
+    let is_dash = || {
+        let goes_on = scene.text(line, words[1].clone()).starts_with(char::is_lowercase) && !text.ends_with(',');
+        ["-", "–", "—"].contains(&bullet.as_str()) && goes_on
+    };
+    let is_wrapped = is_long && (!ends_sentence || is_divided) && (Number::of(&bullet).is_some() || is_dash());
+    if !closes && !is_wrapped {
+        return false;
+    }
+    // A list has more items. In "8. a.", there are two at once.
+    let is_next = |l: &Line, i: usize, word: Range<usize>| {
+        let is_below = (place(l).0 + l.extent(&word).0 - left).abs() < size;
+        let word = scene.text(i, word);
+        is_below && is_bullet(&word) && Number::are_neighbors(&word, &bullet)
+    };
+    let mut others = scene.lines.iter().enumerate().filter(|(i, _)| *i != line);
+    !others.any(|(i, l)| word_ranges(l).into_iter().take(2).any(|w| is_next(l, i, w)))
 }
 
 /// Lines with the same left edge and spacing around `me`, from top to bottom,

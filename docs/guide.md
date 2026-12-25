@@ -49,7 +49,8 @@ after the pages selected there, or else after the one in view. A right-click in 
 larger or smaller. The panel takes an exact font size. The width stays after saving. A click on the empty space beside a
 line selects its text, too.
 
-**Lists** are one text, too: every item wraps on its own, and the items below move along with their bullets.
+**Lists** are one text, too, together with a line such as “This includes:” right above: every item wraps on its own, and
+the items below move along with their bullets.
 <kbd>Shift</kbd> <kbd>Enter</kbd> starts a new item with the same bullet or the next number.
 
 **New lines** typed with <kbd>Shift</kbd> <kbd>Enter</kbd> stay part of the paragraph, also after saving.
