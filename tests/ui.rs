@@ -9,9 +9,12 @@ use rusticpdf::app::install::Installer;
 use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Screen, Settings, WindowPlace};
 use rusticpdf::document::Pdf;
+use rusticpdf::edit::{TracedPage, add_traced};
+use rusticpdf::geom::quad_center;
+use rusticpdf::ocr::{Reader, Scan};
 use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::picture::NewPicture;
-use rusticpdf::scene::{Granularity, Scene, Selection};
+use rusticpdf::scene::{Granularity, Line, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -5799,6 +5802,46 @@ fn a_scan_is_read_next_to_text_on_the_same_page() {
     let found = lines(&mut h, 0);
     assert!(found.iter().any(|l| l.contains("Quarterly report")));
     assert_eq!(found.iter().filter(|l| *l == "Text").count(), 1, "it is not read once more");
+}
+
+#[test]
+fn a_click_on_unclear_text_of_a_scan_edits_it_and_not_the_picture() {
+    let mut h = open_scan("unclear");
+    let before = scene(&mut h, 0);
+    let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+    let unsure = Scan::of(pdf, &before).unwrap().read(&ENGINE, &Reader::load().unwrap()).unwrap();
+    let page = TracedPage { unsure, ..TracedPage::default() };
+    add_traced(pdf, &ENGINE.std_widths, &[(before.page, page)]).unwrap();
+    pdf.commit("Unclear");
+    settle(&mut h);
+    let read = scene(&mut h, 0);
+    assert!(read.lines.is_empty());
+    let says = |l: &&Line| l.units.iter().map(|u| &u.text[..]).collect::<String>().contains("Quarterly report");
+    let title = read.scanned_lines.iter().find(says).unwrap();
+    let at = app(&mut h).screen_pos(read.page, quad_center(&title.quad())).unwrap();
+
+    // The picture stays where it is.
+    drag(&mut h, at, &[at + vec2(20.0, 5.0), at + vec2(40.0, 10.0)]);
+    assert!(app(&mut h).selected.is_none() && scene(&mut h, 0).pictures[0].matrix == read.pictures[0].matrix);
+    h.run_steps(20);
+    click(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(lines(&mut h, 0), ["Quarterly report"]);
+    // Nothing changes unless something is typed.
+    keys(&mut h, Key::Enter, 1);
+    assert!(lines(&mut h, 0).is_empty());
+    h.run_steps(20);
+    double_click(&mut h, at);
+    h.event(Event::Text("New".into()));
+    h.run_steps(2);
+    shot(&mut h, "unclear");
+    keys(&mut h, Key::Enter, 1);
+    let typed = lines(&mut h, 0);
+    assert!(typed == ["New report"] || typed == ["Quarterly New"], "{typed:?}");
+    // Beside the text, it is still the picture.
+    let empty = app(&mut h).screen_pos(read.page, (306.0, 396.0)).unwrap();
+    click(&mut h, empty);
+    assert_eq!(app(&mut h).selected.as_ref().map(|s| s.sel.clone()), Some(Selection::Picture(0)));
 }
 
 #[test]

@@ -1343,7 +1343,10 @@ impl App {
         self.canvas.drag = grabbed;
         if grabbed.is_none() {
             self.finish_edits();
-            self.selected = self.pick_or_box(press, page_under(visible, press));
+            let page = page_under(visible, press);
+            // Nobody who points at text means the picture that shows it.
+            let is_scan = self.scan_under(press, page).is_some();
+            self.selected = if is_scan { None } else { self.pick_or_box(press, page) };
             self.canvas.drag = self.selected.is_some().then_some(Drag::Move { total: (0.0, 0.0) });
         }
         let angle = self.placement().map(|p| p.angle);
@@ -1398,14 +1401,15 @@ impl App {
             {
                 e.set_cursor = Some(e.word_under(e.page, p));
             }
-        } else if is_double
-            && !is_text
-            && let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
-            && self.scanned_at(pos, page).is_some()
-        {
-            self.type_in_scan(pos, page);
         } else {
             self.finish_edits();
+            // Like other text, that of a scan comes before the picture behind it.
+            if let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
+                && let Some(line) = self.scan_under(pos, Some(page))
+                && self.type_in_scan(line, pos, page)
+            {
+                return;
+            }
             // The click may have ended an edit that moved things around.
             self.selected = pointer.and_then(|p| self.pick_or_box(p, on_page(p)));
         }
@@ -1432,12 +1436,11 @@ impl App {
             _ => {
                 let page = page_under(visible, pos);
                 let hit = self.pick_or_box(pos, page);
-                if hit.as_ref().is_none_or(|h| !h.sel.is_text())
+                if let Some(line) = self.scan_under(pos, page)
                     && let Some(page) = page
-                    && let Some(line) = self.scanned_at(pos, page)
                     && let Some(scene) = self.scene(page.id)
                 {
-                    // A double click starts typing in it.
+                    // A click starts typing in it.
                     ui.ctx().set_cursor_icon(CursorIcon::Text);
                     let to_view = scene.page_box.to_view();
                     let corner = |p: Point| to_view.apply(p);
@@ -1653,39 +1656,40 @@ impl App {
         self.editor = Some(editor);
     }
 
-    /// The recognized line of a scan at a screen position on a page.
-    fn scanned_at(&mut self, pos: Pos2, page: PlacedPage) -> Option<usize> {
+    /// The recognized line of a scan at a screen position, unless there is real text.
+    fn scan_under(&mut self, pos: Pos2, page: Option<PlacedPage>) -> Option<usize> {
+        if self.pick_or_box(pos, page).is_some_and(|h| h.sel.is_text()) {
+            return None;
+        }
+        let page = page?;
         let scene = self.scene(page.id)?;
         scene.scanned_at(to_page(&scene, page.rect, self.canvas.zoom, pos)?)
     }
 
-    /// Make text of the recognized line at a screen position, and mark the word
-    /// there. The scan only changes if something is typed.
-    fn type_in_scan(&mut self, pos: Pos2, page: PlacedPage) {
-        self.finish_edits();
-        let Some(line) = self.scanned_at(pos, page) else { return };
-        let Some(before) = self.scene(page.id) else { return };
-        let Some(open) = &mut self.open else { return };
+    /// Make text of a recognized line, with the cursor at a screen position. The scan
+    /// only changes if something is typed. Returns false if that is not possible.
+    fn type_in_scan(&mut self, line: usize, pos: Pos2, page: PlacedPage) -> bool {
+        let Some(before) = self.scene(page.id) else { return false };
+        let Some(open) = &mut self.open else { return false };
         let traced = edit::trace_line(&mut open.pdf, &before, line, &self.engine);
         let traced = match traced.and_then(|t| edit::put_traced(&mut open.pdf, &before, line, &t).map(|_| t)) {
             Ok(traced) => traced,
             Err(e) => {
                 open.pdf.rollback();
                 self.error(e);
-                return;
+                return false;
             }
         };
         let added = Added::Traced(line, traced);
-        let Some(scene) = self.scene(page.id) else { return };
-        let Some(line) = scene.lines.iter().position(|l| l.runs.contains(&(scene.runs.len() - 1))) else { return };
+        let Some(scene) = self.scene(page.id) else { return false };
+        let Some(line) = scene.lines.iter().position(|l| l.runs.contains(&(scene.runs.len() - 1))) else { return false };
         let units = 0..scene.lines[line].units.len();
         self.selected = Some(Selected { page: page.id, sel: Selection::Text { line, units } });
         self.start_typing(None, Some((before, added)));
-        if let Some(e) = &mut self.editor
-            && let Some(p) = to_page(&e.scene, page.rect, self.canvas.zoom, pos)
-        {
-            e.set_cursor = Some(e.word_under(e.page, p));
+        if let Some(e) = &mut self.editor {
+            e.put_cursor(page.rect, self.canvas.zoom, pos);
         }
+        true
     }
 
     /// The text being typed and the cursor in it, for `type_again`.

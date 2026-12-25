@@ -150,7 +150,7 @@ list, they are already filled in. “Recognize Text in Scans” in the menu “E
 - The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. It looks
   sharper than before. The paper, lines, stamps and pictures stay.
 - Check numbers and names: a letter that was misread is now in the text.
-- Lines that are too unclear stay a picture. The search finds them, and a double click makes text of them, too.
+- Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
 - The old letters are only covered, so they are still in the file. To remove something for good, black it out.
 - Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
 - It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting.
