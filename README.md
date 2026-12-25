@@ -34,6 +34,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 
 - **Fast**: a native app written in Rust, without a browser inside.
 - **Edit text**: double-click and type. What is below moves down when the text gets longer.
+- **Lists**: a new line gets its bullet or the next number by itself.
 - **Style text**: change its font, size and color, or move it.
 - **Scans (OCR)**: turn them into real text that can be edited and searched. Nothing leaves your computer.
 - **Mark text**: highlight it in four colors, or strike it through.
@@ -47,7 +48,9 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Private**: your files never leave your computer. Scripts in PDFs do not run, and deleted pages do not stay hidden in the file.
 - **Search**: find text in the whole file.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
-- **Tabs**: open several PDFs at once, and copy pages and text from one to another, with their original look.
+- **Tabs**: open several PDFs in one window.
+- **Copy and paste**: text keeps its original look, or matches the page if you prefer. Pages, pictures and shapes can be
+  copied, too, also from one PDF to another.
 - **New documents**: start with an empty page.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.
