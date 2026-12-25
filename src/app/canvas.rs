@@ -5,7 +5,7 @@ use super::adjust::{Placement, around, normalize_angle};
 use super::align::{self, Aligned, Edges};
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
-use crate::edit::{self, Cut, Format, NewText, Notes};
+use crate::edit::{self, Cut, Format, NewText, Notes, TracedLine};
 use crate::flow::{self, BREAK, Flow, SINGLE, Segment};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::room::Room;
@@ -243,6 +243,14 @@ struct Field {
     wanted: Option<Cursor>,
 }
 
+/// What is on the page only because it is being typed in.
+pub(super) enum Added {
+    /// Text that did not exist before.
+    New(NewText),
+    /// A line of a scan that became text, and its place in the list of those lines.
+    Traced(usize, TracedLine),
+}
+
 /// Typing directly on the page. An invisible text field does the actual text
 /// editing (keyboard, clipboard, accents); the page shows the result.
 pub struct TextEditor {
@@ -257,7 +265,7 @@ pub struct TextEditor {
     /// The edited lines, and where the text continues when they are full.
     flow: Flow,
     /// Text that is being added, and the page without it.
-    new: Option<(Rc<Scene>, NewText)>,
+    added: Option<(Rc<Scene>, Added)>,
     /// Something was typed.
     touched: bool,
     /// Opened again after the text was marked, see `type_again`.
@@ -318,6 +326,11 @@ impl TextEditor {
             flow::change(&mut self.segments, &self.text);
         }
         self.touched = true;
+    }
+
+    /// Whether the text did not exist before.
+    fn is_new(&self) -> bool {
+        matches!(self.added, Some((_, Added::New(_))))
     }
 
     /// The coordinates of the carets on the page.
@@ -1335,6 +1348,12 @@ impl App {
             {
                 e.set_cursor = Some(e.word_under(e.page, p));
             }
+        } else if is_double
+            && !is_text
+            && let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
+            && self.scanned_at(pos, page).is_some()
+        {
+            self.type_in_scan(pos, page);
         } else {
             self.finish_edits();
             // The click may have ended an edit that moved things around.
@@ -1361,7 +1380,19 @@ impl App {
             }
             _ => {
                 let page = page_under(visible, pos);
-                if let (Some(hit), Some(PlacedPage { rect, .. })) = (self.pick_or_box(pos, page), page)
+                let hit = self.pick_or_box(pos, page);
+                if hit.as_ref().is_none_or(|h| !h.sel.is_text())
+                    && let Some(page) = page
+                    && let Some(line) = self.scanned_at(pos, page)
+                    && let Some(scene) = self.scene(page.id)
+                {
+                    // A double click starts typing in it.
+                    ui.ctx().set_cursor_icon(CursorIcon::Text);
+                    let to_view = scene.page_box.to_view();
+                    let corner = |p: Point| to_view.apply(p);
+                    let points = scene.scanned_lines[line].quad().map(corner).map(|(x, y)| page.rect.min + vec2(x as f32, y as f32) * self.canvas.zoom);
+                    ui.painter().add(Shape::closed_line(points.to_vec(), Stroke::new(1.0, ACCENT.gamma_multiply(0.6))));
+                } else if let (Some(hit), Some(PlacedPage { rect, .. })) = (hit, page)
                     && let Some(scene) = self.scene(hit.page)
                 {
                     let zoom = self.canvas.zoom as f64;
@@ -1482,7 +1513,7 @@ impl App {
         self.start_typing(at, None);
     }
 
-    pub(super) fn start_typing(&mut self, at: Option<(Pos2, Rect)>, new: Option<(Rc<Scene>, NewText)>) {
+    pub(super) fn start_typing(&mut self, at: Option<(Pos2, Rect)>, added: Option<(Rc<Scene>, Added)>) {
         let Some(Selected { page, sel }) = self.selected.clone() else { return };
         let Some(scene) = self.scene(page) else { return };
         // Always whole lines, so the cursor can go anywhere in them.
@@ -1516,7 +1547,8 @@ impl App {
         let chosen = Cursor { anchor: count(0..units.start), head: count(0..units.end) }.up_to(visible);
         let now = self.ctx.input(|i| i.time);
         // A selected word or letter is replaced by typing.
-        let is_part = !matches!(self.granularity, Granularity::Paragraph | Granularity::Line) || new.is_some();
+        let is_new = matches!(added, Some((_, Added::New(_))));
+        let is_part = !matches!(self.granularity, Granularity::Paragraph | Granularity::Line) || is_new;
         let end = carets.len() - 1;
         let mut editor = TextEditor {
             page,
@@ -1546,7 +1578,7 @@ impl App {
             follow: false,
             add_line: false,
             menu: TextMenu::default(),
-            new,
+            added,
             scene,
         };
         editor.text = editor.old_text();
@@ -1558,6 +1590,41 @@ impl App {
             self.selected = Some(Selected { page, sel: Selection::Text { line, units } });
         }
         self.editor = Some(editor);
+    }
+
+    /// The recognized line of a scan at a screen position on a page.
+    fn scanned_at(&mut self, pos: Pos2, page: PlacedPage) -> Option<usize> {
+        let scene = self.scene(page.id)?;
+        scene.scanned_at(to_page(&scene, page.rect, self.canvas.zoom, pos)?)
+    }
+
+    /// Make text of the recognized line at a screen position, and mark the word
+    /// there. The scan only changes if something is typed.
+    fn type_in_scan(&mut self, pos: Pos2, page: PlacedPage) {
+        self.finish_edits();
+        let Some(line) = self.scanned_at(pos, page) else { return };
+        let Some(before) = self.scene(page.id) else { return };
+        let Some(open) = &mut self.open else { return };
+        let traced = edit::trace_line(&mut open.pdf, &before, line, &self.engine);
+        let traced = match traced.and_then(|t| edit::put_traced(&mut open.pdf, &before, line, &t).map(|_| t)) {
+            Ok(traced) => traced,
+            Err(e) => {
+                open.pdf.rollback();
+                self.error(e);
+                return;
+            }
+        };
+        let added = Added::Traced(line, traced);
+        let Some(scene) = self.scene(page.id) else { return };
+        let Some(line) = scene.lines.iter().position(|l| l.runs.contains(&(scene.runs.len() - 1))) else { return };
+        let units = 0..scene.lines[line].units.len();
+        self.selected = Some(Selected { page: page.id, sel: Selection::Text { line, units } });
+        self.start_typing(None, Some((before, added)));
+        if let Some(e) = &mut self.editor
+            && let Some(p) = to_page(&e.scene, page.rect, self.canvas.zoom, pos)
+        {
+            e.set_cursor = Some(e.word_under(e.page, p));
+        }
     }
 
     /// The text being typed and the cursor in it, for `type_again`.
@@ -1692,7 +1759,11 @@ impl App {
         open.pdf.rollback();
         e.shown_format = e.format.clone();
         let units = 0..e.scene.lines[e.line].units.len();
-        let added = e.new.as_ref().map_or(Ok(()), |(page, new)| edit::add_text(&mut open.pdf, page, new));
+        let added = match &e.added {
+            Some((page, Added::New(text))) => edit::add_text(&mut open.pdf, page, text),
+            Some((page, Added::Traced(replaced, line))) => edit::put_traced(&mut open.pdf, page, *replaced, line),
+            None => Ok(()),
+        };
         if e.flow.whole {
             flow::change(&mut e.segments, &e.text);
         } else {
@@ -1785,7 +1856,7 @@ impl App {
     }
 
     pub(super) fn is_new_text(&self) -> bool {
-        self.editor.as_ref().is_some_and(|e| e.new.is_some())
+        self.editor.as_ref().is_some_and(TextEditor::is_new)
     }
 
     /// Close the text editor, keeping or discarding what was typed.
@@ -1797,23 +1868,29 @@ impl App {
         let Some(e) = self.editor.take() else { return };
         let Some(open) = &mut self.open else { return };
         let is_blank = e.text.trim().is_empty();
-        if ending == Ending::Discard || e.new.is_some() && (is_blank || !e.touched) {
+        // A line of a scan stays a picture until it is changed.
+        let is_unused = match &e.added {
+            Some((_, Added::New(_))) => is_blank || !e.touched,
+            Some((_, Added::Traced(..))) => e.text == e.old_text() && e.format == Format::default(),
+            None => false,
+        };
+        if ending == Ending::Discard || is_unused {
             open.pdf.rollback();
-            if e.new.is_some() {
+            if e.added.is_some() {
                 self.selected = None;
             }
             return;
         }
         let old = e.old_text();
         let is_font = e.format == Format { font: e.format.font.clone(), ..Format::default() };
-        let (label, about) = match &e.new {
-            None if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace(BREAK, " "))),
-            None if old == e.text && e.format.sides.is_some() => {
+        let (label, about) = match e.is_new() {
+            false if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            false if old == e.text && e.format.sides.is_some() => {
                 ("Text width", format!("“{}”", e.text.trim().replace(BREAK, " ")))
             }
-            Some(_) => ("Add text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
-            None if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
-            None => ("Edit text", super::history::changed_words(&old, &e.text)),
+            true => ("Add text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            false if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace(BREAK, " "))),
+            false => ("Edit text", super::history::changed_words(&old, &e.text)),
         };
         if !open.pdf.commit_about(label, about) {
             return;

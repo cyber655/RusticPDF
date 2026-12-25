@@ -1,0 +1,1324 @@
+//! Makes text of what a scan shows. A patch hides the old letters, and the same
+//! text is written on top of it, in the most similar font of this computer.
+//!
+//! The patches only cover the ink, and are made of the paper around it. That way
+//! shadows and grain go on, and lines, stamps and pictures stay. Everything is
+//! measured in pixels of the scan, with y down.
+
+use super::redact::without;
+use super::{
+    Category, Content, NewResource, Replacement, StreamEdits, assemble, free_name, from_view, put, put_matrix, put_name,
+    put_scanned_line, with_resources, write_page,
+};
+use crate::document::{Pdf, Resolve, num_of};
+use crate::font::Style;
+use crate::geom::{Affine, Point, quad_contains, quad_of};
+use crate::ocr;
+use crate::pdfium::{Engine, Image, StdWidths, View};
+use crate::picture::NewPicture;
+use crate::scene::{Bounds, PATCH, Rgb, Run, Scene, Selection};
+use crate::sysfont::{Outlined, SystemFonts};
+use anyhow::{Context, Result, ensure};
+use image::{DynamicImage, LumaA, Rgba};
+use lopdf::{Object, ObjectId};
+use std::collections::{BTreeSet, HashMap};
+
+/// Pixels per point if there is no picture that says it, and the limits.
+const SHARPNESS: f64 = 200.0 / 72.0;
+const SHARPNESS_RANGE: (f64, f64) = (100.0 / 72.0, 600.0 / 72.0);
+const MAX_PIXELS: f64 = 24e6;
+/// Paper does not need more, in percent.
+const PATCH_QUALITY: u8 = 80;
+/// Darker than this is ink: 0 is the paper, and 1 the letters.
+const INK: f32 = 0.4;
+/// Where the middle of a letter, dot or accent can be, in parts of the size above
+/// the baseline. What is higher belongs to the line above.
+const HEIGHT: (f64, f64) = (-0.25, 0.94);
+
+/// If letters are that much wider than high, compared to a font, they are spaced out.
+const SPACED: f64 = 1.3;
+/// Lines longer than that show how they are tilted, in parts of the size.
+const LONG: f64 = 4.0;
+/// Unusual letters have to look that much better than normal ones, because noise
+/// and blur can make a scan look like that, too.
+const UNUSUAL: f64 = 1.5;
+/// Lines that look more different from what was read stay a picture. Even the right
+/// letters are quite different if this computer does not have the font.
+const MAX_ERROR: f64 = 0.35;
+/// The same for some letters. They fit better, unless they are wrong.
+const MAX_ERROR_SHORT: f64 = 0.18;
+const SHORT: usize = 5;
+/// Lines that were read with less confidence stay a picture, too.
+const SURE: f32 = 0.8;
+/// Another font than most of the page has is only right if it fits that much better.
+const CLEARLY: f64 = 0.6;
+/// Above this, a font is not the right one, just a similar one.
+const SIMILAR: f64 = 0.1;
+/// Some letters alone that are that small, compared to the rest of the page, are
+/// rather other signs that were read as letters.
+const TINY: f64 = 0.6;
+
+const NORMAL: Style = Style { serif: false, mono: false, bold: false, italic: false };
+const SERIF: Style = Style { serif: true, ..NORMAL };
+const MONO: Style = Style { mono: true, ..NORMAL };
+/// What most documents are written in: normal, bold and italic.
+const FONTS: [(Style, [&str; 3]); 10] = [
+    (NORMAL, ["ArialMT", "Arial-BoldMT", "Arial-ItalicMT"]),
+    (SERIF, ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT"]),
+    (MONO, ["CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT"]),
+    (NORMAL, ["Calibri", "Calibri-Bold", "Calibri-Italic"]),
+    (SERIF, ["Cambria", "Cambria-Bold", "Cambria-Italic"]),
+    (NORMAL, ["Verdana", "Verdana-Bold", "Verdana-Italic"]),
+    (SERIF, ["Georgia", "Georgia-Bold", "Georgia-Italic"]),
+    (NORMAL, ["Tahoma", "Tahoma-Bold", "Tahoma"]),
+    (NORMAL, ["TrebuchetMS", "TrebuchetMS-Bold", "TrebuchetMS-Italic"]),
+    (NORMAL, ["SegoeUI", "SegoeUI-Bold", "SegoeUI-Italic"]),
+];
+
+/// A font that a scan may show, and that this computer has.
+struct Face {
+    id: fontdb::ID,
+    name: String,
+    style: Style,
+    /// Its place in [`FONTS`].
+    family: usize,
+}
+
+impl Face {
+    fn load(fonts: &mut SystemFonts) -> Vec<Face> {
+        let mut out: Vec<Face> = vec![];
+        for (family, (style, names)) in FONTS.into_iter().enumerate() {
+            let styles = [style, Style { bold: true, ..style }, Style { italic: true, ..style }];
+            for (name, style) in names.into_iter().zip(styles) {
+                // Another one takes the place of a font that is missing.
+                let Some(id) = fonts.find(name, style, "").filter(|id| out.iter().all(|f| f.id != *id)) else { continue };
+                let name = fonts.face(id).map_or(name.into(), |f| f.name.clone());
+                out.push(Face { id, name, style, family });
+            }
+        }
+        out
+    }
+}
+
+/// A line of a scan as text that can be edited.
+pub struct TracedLine {
+    patch: NewPicture,
+    /// Both to points of the page as displayed.
+    patch_place: Affine,
+    place: Affine,
+    size: f64,
+    /// Between the letters, on top of their own width.
+    spacing: f64,
+    color: Rgb,
+    words: Vec<TracedWord>,
+}
+
+struct TracedWord {
+    text: String,
+    /// Where it starts, in points from the start of the line.
+    start: f64,
+    /// Its own, and that of a space behind it.
+    width: f64,
+    space: f64,
+    font: String,
+    style: Style,
+}
+
+impl TracedLine {
+    fn max_error(&self) -> f64 {
+        let letters: usize = self.words.iter().map(|w| w.text.chars().count()).sum();
+        if letters > SHORT { MAX_ERROR } else { MAX_ERROR_SHORT }
+    }
+}
+
+/// The text of a page that was a picture.
+#[derive(Default)]
+pub struct TracedPage {
+    pub lines: Vec<TracedLine>,
+    /// What looks different from what was read. It can only be found.
+    pub unsure: Vec<ocr::Line>,
+}
+
+/// The page as a picture, or the part of it that starts at `left` and `top`.
+pub struct Shown {
+    image: Image,
+    left: usize,
+    top: usize,
+    /// Pixels per point.
+    scale: f64,
+}
+
+/// Make text of all lines that were read on a page. They get the same font and
+/// size if they are about the same, as they would be in any document.
+pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, fonts: &mut SystemFonts) -> TracedPage {
+    let faces = Face::load(fonts);
+    let lines: Vec<Option<Rough>> = read.iter().map(Rough::of_read).collect();
+    let tilt = tilt_of(lines.iter().flatten());
+    let measured: Vec<Option<Measured>> =
+        lines.iter().map(|l| Measured::new(shown, l.as_ref()?, tilt, fonts, &faces).ok()).collect();
+    let looks = agree(&measured, &faces, shown.scale);
+    let mut out = TracedPage::default();
+    for ((read, line), look) in read.into_iter().zip(measured).zip(looks) {
+        let traced = line.zip(look).and_then(|(line, look)| line.traced(shown, look, fonts, &faces));
+        match traced {
+            Some((line, error)) if read.confidence > SURE && error < line.max_error() => out.lines.push(line),
+            _ => out.unsure.push(read),
+        }
+    }
+    use_normal_spaces(&mut out.lines);
+    out
+}
+
+/// Unless a page has justified text, the spaces between words are those of the font.
+/// They were only measured roughly.
+fn use_normal_spaces(lines: &mut [TracedLine]) {
+    let gaps = |l: &TracedLine| -> Vec<f64> {
+        l.words.windows(2).map(|w| (w[1].start - w[0].start - w[0].width) / w[0].space).collect()
+    };
+    let is_plain = |l: &&TracedLine| l.spacing == 0.0 && l.words.len() > 3;
+    let of_line = |gaps: Vec<f64>| (middle_of(gaps.iter().map(|g| (*g, 1.0)).collect()), gaps.len() as f64);
+    let of_lines: Vec<(f64, f64)> = lines.iter().filter(is_plain).map(gaps).map(of_line).collect();
+    // Justified lines all have others.
+    let usual = middle_of(of_lines.clone());
+    let spread = middle_of(of_lines.into_iter().map(|(gap, count)| ((gap - usual).abs(), count)).collect());
+    let is_ragged = (0.7..1.4).contains(&usual) && spread < 0.08;
+    for line in lines.iter_mut().filter(|l| is_ragged && l.spacing == 0.0) {
+        let gaps = gaps(line);
+        for (i, gap) in gaps.into_iter().enumerate() {
+            // Columns of a table stay where they are.
+            if (0.5..1.5).contains(&gap) {
+                line.words[i + 1].start = line.words[i].start + line.words[i].width + line.words[i].space;
+            }
+        }
+    }
+}
+
+/// Make text of a single recognized line, see [`Scene::scanned_lines`], however
+/// different it looks. Nothing is on the page yet.
+pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) -> Result<TracedLine> {
+    let own = Rough::of_scanned(scene, line);
+    ensure!(!own.words.is_empty(), "There is no text here");
+    let middle = scene.scanned_lines[line].quad();
+    let scale = sharpness(pdf, scene, Some(crate::geom::quad_center(&middle)));
+    let tilt = tilt_of(&(0..scene.scanned_lines.len()).map(|l| Rough::of_scanned(scene, l)).collect::<Vec<_>>());
+    let area = own.around(scale);
+    let (page_w, page_h) = scene.page_box.size();
+    let (left, top) = (area.x0.floor().max(0.0), area.y0.floor().max(0.0));
+    let (right, bottom) = (area.x1.min(page_w * scale).ceil(), area.y1.min(page_h * scale).ceil());
+    ensure!(right - left >= 4.0 && bottom - top >= 4.0, "This text is not on the page");
+    ensure!((right - left) * (bottom - top) <= MAX_PIXELS, "This text is too large to be edited");
+    let view = View {
+        page_px: [(page_w * scale) as f32, (page_h * scale) as f32],
+        origin: [left as f32, top as f32],
+        size: [(right - left) as u32, (bottom - top) as u32],
+    };
+    let bytes = pdf.page_without_marks(scene.page);
+    let image = engine.run(move |p| p.render(&bytes, 0, view))?;
+    let shown = Shown { image, left: left as usize, top: top as usize, scale };
+    let faces = Face::load(&mut pdf.fonts);
+    let measured = [Some(Measured::new(&shown, &own, tilt, &pdf.fonts, &faces)?)];
+    let look = agree(&measured, &faces, scale).pop().flatten();
+    let [measured] = measured;
+    let traced = measured.zip(look).and_then(|(line, look)| line.traced(&shown, look, &pdf.fonts, &faces));
+    Ok(traced.context("No suitable font was found on this computer")?.0)
+}
+
+impl Shown {
+    /// Draw a page for [`trace_page`]. `page` is a file with nothing but it, and
+    /// `sharpness` that of the scan in pixels per point.
+    pub fn page(page: Vec<u8>, (width, height): (f64, f64), sharpness: f64, engine: &Engine) -> Result<Shown> {
+        let scale = sharpness.min((MAX_PIXELS / (width * height)).sqrt());
+        let size = [width, height].map(|v| ((v * scale).round() as u32).max(1));
+        let view = View { page_px: [(width * scale) as f32, (height * scale) as f32], origin: [0.0; 2], size };
+        let image = engine.run(move |p| p.render(&page, 0, view))?;
+        Ok(Shown { image, left: 0, top: 0, scale })
+    }
+}
+
+/// Pixels per point of the scan at some place of the page, or of the sharpest one.
+pub fn sharpness(pdf: &Pdf, scene: &Scene, at: Option<Point>) -> f64 {
+    let (page_w, page_h) = scene.page_box.size();
+    let of_picture = |(i, p): (usize, &crate::scene::Picture)| {
+        let ctx = &scene.streams[p.stream];
+        let all = pdf.doc.look(&ctx.resources, b"XObject").and_then(|o| pdf.doc.dict(o))?;
+        let picture = pdf.doc.look(all, ctx.ops[p.op].name_arg()?).and_then(|o| pdf.doc.dict(o))?;
+        let width = num_of(pdf.doc.look(picture, b"Width"))?;
+        let is_meant = match at {
+            Some(at) => quad_contains(&scene.quad(&Selection::Picture(i)), at, 0.0),
+            // Not a small logo on it.
+            None => p.matrix.det().abs() > 0.1 * page_w * page_h,
+        };
+        (is_meant && !p.is_patch).then(|| width / p.matrix.a.hypot(p.matrix.b))
+    };
+    let sharpest = scene.pictures.iter().enumerate().filter_map(of_picture).filter(|s| s.is_finite()).reduce(f64::max);
+    sharpest.unwrap_or(SHARPNESS).clamp(SHARPNESS_RANGE.0, SHARPNESS_RANGE.1)
+}
+
+// ---- writing it ----------------------------------------------------------
+
+/// Put a line on the page, as the last text of it, in place of the invisible one.
+pub fn put_traced(pdf: &mut Pdf, scene: &Scene, replaced: usize, line: &TracedLine) -> Result<()> {
+    let fonts = embed_fonts(pdf, [line])?;
+    let gone = scene.scanned_lines[replaced].runs.iter().map(|r| &scene.scanned[*r]);
+    write_lines(pdf, scene, gone, std::slice::from_ref(line), &fonts, None)
+}
+
+/// Put what was recognized on some pages in place of the invisible text there.
+pub fn add_traced(pdf: &mut Pdf, std: &StdWidths, pages: &[(ObjectId, TracedPage)]) -> Result<()> {
+    let fonts = embed_fonts(pdf, pages.iter().flat_map(|(_, p)| &p.lines))?;
+    let unsure = super::font_for_scans(pdf, pages.iter().flat_map(|(_, p)| &p.unsure))?;
+    for (page, traced) in pages {
+        let scene = Scene::build(pdf, *page, std);
+        let hidden = unsure.map(|font| (font, &traced.unsure[..]));
+        write_lines(pdf, &scene, &scene.scanned, &traced.lines, &fonts, hidden)?;
+    }
+    Ok(())
+}
+
+type Fonts = HashMap<(String, Style), (fontdb::ID, ObjectId)>;
+
+/// The fonts of all lines. Each is embedded only once, so it has to know all
+/// letters by then.
+fn embed_fonts<'a>(pdf: &mut Pdf, lines: impl IntoIterator<Item = &'a TracedLine>) -> Result<Fonts> {
+    let mut letters: HashMap<(&str, Style), BTreeSet<char>> = HashMap::new();
+    for word in lines.into_iter().flat_map(|l| &l.words) {
+        letters.entry((&word.font, word.style)).or_insert_with(|| BTreeSet::from([' '])).extend(word.text.chars());
+    }
+    let mut out = Fonts::new();
+    for ((name, style), letters) in letters {
+        let text: String = letters.into_iter().collect();
+        let face = pdf.fonts.find(name, style, &text).context("No suitable font was found on this computer")?;
+        text.chars().for_each(|c| {
+            pdf.fonts.use_char(face, c);
+        });
+        let font = pdf.embed_font(face).context("The font could not be embedded")?;
+        out.insert((name.to_string(), style), (face, font));
+    }
+    Ok(out)
+}
+
+/// `gone` is the invisible text that is replaced, and `hidden` what is only added
+/// as such, with its font.
+fn write_lines<'a>(
+    pdf: &mut Pdf,
+    scene: &Scene,
+    gone: impl IntoIterator<Item = &'a Run>,
+    lines: &[TracedLine],
+    fonts: &Fonts,
+    hidden: Option<((fontdb::ID, ObjectId), &[ocr::Line])>,
+) -> Result<()> {
+    let mut edits = StreamEdits::from([(0, super::StreamEdit::default())]);
+    for run in gone {
+        let bytes = without(scene, run, &vec![true; run.items.len()]);
+        edits.entry(run.stream).or_default().ops.push(Replacement { op: run.op, bytes });
+    }
+    let (mut data, resources) = assemble(pdf, scene, edits, Content::Whole)?;
+    let to_page = from_view(scene)?;
+    let mut added: Vec<NewResource> = vec![];
+
+    // All of the patches come first. One must not hide a new letter of the line above.
+    for (i, line) in lines.iter().enumerate() {
+        let object = line.patch.clone().store(pdf);
+        if let Some(Object::Stream(patch)) = pdf.doc.objects.get(&object) {
+            let mut patch = patch.clone();
+            patch.dict.set(PATCH, true);
+            pdf.set(object, patch);
+        }
+        let name = free_name(pdf, &resources, Category::XObject, "EdI", object, i);
+        data.extend_from_slice(b"q\n");
+        put_matrix(&mut data, &line.patch_place.then(&to_page), "cm");
+        put_name(&mut data, &name);
+        data.extend_from_slice(b"Do\nQ\n");
+        added.push(NewResource { category: Category::XObject, name, object });
+    }
+    let mut names: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+    let mut name_of = |pdf: &Pdf, object: ObjectId, added: &mut Vec<NewResource>| {
+        let count = names.len();
+        let new = || {
+            let name = free_name(pdf, &resources, Category::Font, "EdF", object, count);
+            added.push(NewResource { category: Category::Font, name: name.clone(), object });
+            name
+        };
+        names.entry(object).or_insert_with(new).clone()
+    };
+    for line in lines {
+        let of_word = |w: &TracedWord| {
+            let (face, font) = fonts[&(w.font.clone(), w.style)];
+            (face, name_of(pdf, font, &mut added))
+        };
+        let of_words: Vec<(fontdb::ID, Vec<u8>)> = line.words.iter().map(of_word).collect();
+        put_line(&mut data, pdf, line, &of_words, &to_page);
+    }
+    if let Some(((face, font), lines)) = hidden.filter(|(_, lines)| !lines.is_empty()) {
+        let name = name_of(pdf, font, &mut added);
+        data.extend_from_slice(b"q\nBT\n");
+        put_name(&mut data, &name);
+        put(&mut data, &[1.0], "Tf");
+        put(&mut data, &[3.0], "Tr");
+        for line in lines {
+            put_scanned_line(&mut data, pdf, face, line, &to_page);
+        }
+        data.extend_from_slice(b"ET\nQ\n");
+    }
+    let resources = with_resources(pdf, &resources, &added);
+    write_page(pdf, scene, data, resources)
+}
+
+/// `fonts` are those of the words, with their names on the page.
+fn put_line(out: &mut Vec<u8>, pdf: &mut Pdf, line: &TracedLine, fonts: &[(fontdb::ID, Vec<u8>)], to_page: &Affine) {
+    out.extend_from_slice(b"q\nBT\n");
+    if line.spacing != 0.0 {
+        put(out, &[line.spacing], "Tc");
+    }
+    put(out, &line.color.map(f64::from), "rg");
+    put_matrix(out, &line.place.then(to_page), "Tm");
+    let mut x = 0.0;
+    let mut words = line.words.iter().zip(fonts).peekable();
+    let mut last = None;
+    while let Some((word, font)) = words.next() {
+        if last != Some(font) {
+            put_name(out, &font.1);
+            put(out, &[line.size], "Tf");
+            out.push(b'[');
+        }
+        last = Some(font);
+        // Each word starts where it does in the scan.
+        let mut shown = format!("{:.1} <", (x - word.start) / line.size * 1000.0);
+        x = word.start;
+        let space = if words.peek().is_some() { " " } else { "" };
+        for (glyph, width) in word.text.chars().chain(space.chars()).filter_map(|c| pdf.fonts.use_char(font.0, c)) {
+            shown.push_str(&format!("{glyph:04X}"));
+            x += width / 1000.0 * line.size + line.spacing;
+        }
+        out.extend_from_slice(shown.as_bytes());
+        out.extend_from_slice(if words.peek().is_some_and(|(_, f)| *f == font) { b"> " } else { b">] TJ\n" });
+    }
+    out.extend_from_slice(b"ET\nQ\n");
+}
+
+// ---- measuring -----------------------------------------------------------
+
+/// What a line says, and about where it is.
+struct Rough {
+    words: Vec<String>,
+    /// From the start of the baseline, with y up, to points of the page as displayed.
+    frame: Affine,
+    length: f64,
+    size: f64,
+}
+
+impl Rough {
+    fn of_read(line: &ocr::Line) -> Option<Rough> {
+        let (frame, length, size) = super::place_of(line)?;
+        Some(Rough { words: line.words.iter().map(|w| w.text.clone()).collect(), frame, length, size })
+    }
+
+    fn of_scanned(scene: &Scene, line: usize) -> Rough {
+        let l = &scene.scanned_lines[line];
+        let (x0, x1) = l.extent(&(0..l.units.len()));
+        let text: String = l.units.iter().map(|u| &u.text[..]).collect();
+        let frame = Affine::translate(x0, 0.0).then(&l.frame).then(&scene.page_box.to_view());
+        Rough { words: text.split_whitespace().map(str::to_string).collect(), frame, length: x1 - x0, size: l.size }
+    }
+
+    fn is_long(&self) -> bool {
+        self.length > LONG * self.size
+    }
+
+    /// What has to be looked at, in pixels of the page.
+    fn around(&self, scale: f64) -> Bounds {
+        let to_pixels = self.frame.then(&Affine::scale(scale, scale));
+        bounds_of(&quad_of(&to_pixels, -self.size, -self.size, self.length + self.size, 1.8 * self.size))
+    }
+
+    /// Turned to a direction, if it is almost that.
+    fn turned_to(&self, degrees: f64) -> Affine {
+        let turn = between(self.frame.angle_deg(), degrees);
+        if turn.abs() > 10.0 {
+            return self.frame;
+        }
+        self.frame.then(&Affine::rotate_deg(turn).around(self.frame.apply((self.length / 2.0, 0.3 * self.size))))
+    }
+}
+
+/// How far to turn from one angle to another.
+fn between(from: f64, to: f64) -> f64 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// The direction of the longest line. A few letters do not show it well enough.
+fn tilt_of<'a>(lines: impl IntoIterator<Item = &'a Rough>) -> Option<f64> {
+    lines.into_iter().max_by(|a, b| a.length.total_cmp(&b.length)).map(|l| l.frame.angle_deg())
+}
+
+/// Everything that has to be known about a line to write it.
+struct Measured {
+    words: Vec<String>,
+    letters: Raster,
+    /// From there to pixels of the page.
+    frame: Affine,
+    is_long: bool,
+    /// How it would look in each of the fonts.
+    fits: Vec<Option<Look>>,
+    patch: NewPicture,
+    patch_place: Affine,
+    color: Rgb,
+    paper: f32,
+}
+
+/// How to write a line.
+#[derive(Clone, Copy)]
+struct Look {
+    face: usize,
+    /// In pixels.
+    size: f64,
+    /// Whether its letters have more space between them than usual.
+    is_spaced: bool,
+    /// How different it is, with the doubt about unusual fonts.
+    error: f64,
+    /// See [`Fit::ink`].
+    ink: f32,
+    /// Size, direction and color of the lines around it, if it is almost like them.
+    usual_size: Option<f64>,
+    angle: Option<f64>,
+    color: Option<Rgb>,
+}
+
+impl Measured {
+    fn new(shown: &Shown, line: &Rough, tilt: Option<f64>, fonts: &SystemFonts, faces: &[Face]) -> Result<Measured> {
+        let scale = shown.scale;
+        let (strip, left, top) = Strip::cut(shown, &line.around(scale), line.size * scale).context("This text is not on the page")?;
+        let direction = tilt.filter(|_| !line.is_long()).map_or(line.frame, |tilt| line.turned_to(tilt));
+        let frame = Affine::scale(1.0 / scale, 1.0 / scale).then(&direction).then(&Affine::scale(scale, scale));
+        let frame = frame.then(&Affine::translate(-(left as f64), -(top as f64)));
+        let (length, size) = (line.length * scale, line.size * scale);
+        // The size and place are only known well enough after a first look. Without
+        // them, letters of the line above would be taken for a part of this one.
+        let rough = Letters::find(&strip, &frame, (0.0, length), size)?;
+        let shape = rough.straight(&strip);
+        let fits = (0..faces.len()).filter_map(|f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
+        let fit = fits.min_by(|a, b| a.error.total_cmp(&b.error)).context("No suitable font was found on this computer")?;
+        let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
+        let letters = Letters::find(&strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
+        let shape = letters.straight(&strip);
+        let reserve = letters.reserve(&strip);
+        let look = |(i, f): (usize, &Face)| {
+            let fit = Fit::of_line(fonts, faces, i, &shape, &line.words, fit.size)?;
+            let error = fit.error * doubt(f.style, f64::from(strength(fit.ink)), reserve);
+            let (size, is_spaced) = (fit.size, fit.spacing != 0.0);
+            Some(Look { face: i, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
+        };
+        let fits = faces.iter().enumerate().map(look).collect();
+        let to_page = Affine::translate(left as f64, top as f64);
+        let (patch, patch_place) = letters.patch(&strip);
+        let (color, paper) = letters.color(&strip);
+        Ok(Measured {
+            words: line.words.clone(),
+            letters: shape,
+            frame: letters.frame.then(&to_page),
+            is_long: line.is_long(),
+            fits,
+            patch,
+            patch_place: patch_place.then(&to_page),
+            color,
+            paper,
+        })
+    }
+
+    fn weight(&self) -> f64 {
+        self.words.iter().map(|w| w.chars().count()).sum::<usize>() as f64
+    }
+
+    fn angle(&self) -> f64 {
+        self.frame.angle_deg()
+    }
+
+    /// The words with their fonts: some may be bold or italic, unlike the others.
+    fn styles(&self, look: Look, fonts: &SystemFonts, faces: &[Face]) -> Vec<(usize, String)> {
+        let all = |face: usize| self.words.iter().map(move |w| (face, w.clone())).collect::<Vec<_>>();
+        let usual = all(look.face);
+        let size = look.usual_size.unwrap_or(look.size);
+        let Some(line) = Fit::of(fonts, &self.letters, &self.letters.pieces(), &usual, faces, size, None) else { return usual };
+        if look.is_spaced || line.places.len() < 2 {
+            return usual;
+        }
+        let error = |i: usize, face: usize| {
+            let (from, to) = line.places[i];
+            let own = self.letters.part(from, to);
+            let fit = Fit::of(fonts, &own, &[(from, to)], &[(face, self.words[i].clone())], faces, size, Some(size));
+            fit.map_or(1.0, |f| f.error)
+        };
+        let is_long = |i: &usize| self.words[*i].chars().count() > 2;
+        let errors: Vec<(usize, f64)> = (0..self.words.len()).filter(is_long).map(|i| (i, error(i, look.face))).collect();
+        // Nothing can be said if this is not the right font anyway.
+        if errors.is_empty() || middle_of(errors.iter().map(|(_, e)| (*e, 1.0)).collect()) > SIMILAR {
+            return usual;
+        }
+        let siblings: Vec<usize> = (0..faces.len()).filter(|f| *f != look.face && faces[*f].family == faces[look.face].family).collect();
+        let mut out = usual;
+        for (i, usual) in errors {
+            let of_siblings = siblings.iter().map(|f| (*f, error(i, *f)));
+            let Some((face, best)) = of_siblings.min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+            if best.max(0.03) < CLEARLY * usual {
+                out[i].0 = face;
+            }
+        }
+        // Short words between two that look the same.
+        for i in 1..out.len() - 1 {
+            if !is_long(&i) && out[i - 1].0 == out[i + 1].0 {
+                out[i].0 = out[i - 1].0;
+            }
+        }
+        out
+    }
+
+    /// The line in its final look, and how different that is.
+    fn traced(self, shown: &Shown, look: Look, fonts: &SystemFonts, faces: &[Face]) -> Option<(TracedLine, f64)> {
+        let words = self.styles(look, fonts, faces);
+        let fit = |size| Fit::best(fonts, &self.letters, &words, faces, look.size, size);
+        let fit = look.usual_size.and_then(|size| fit(Some(size))).or_else(|| fit(None))?;
+        let scale = shown.scale;
+        let to_points = Affine::scale(1.0 / scale, 1.0 / scale);
+        let start = fit.starts[0];
+        let middle = (self.letters.x0 + self.letters.width as f64 / 2.0, fit.baseline);
+        let turn = look.angle.map_or(0.0, |to| between(self.angle(), to));
+        let frame = self.frame.then(&Affine::rotate_deg(turn).around(self.frame.apply(middle)));
+        let traced = |(((face, text), x), width): (((usize, String), f64), f64)| {
+            let Face { id, name, style, .. } = &faces[face];
+            let space = fonts.outline(*id, " ").map_or(0.25, |o| o.width) * fit.size;
+            TracedWord { text, start: (x - start) / scale, width: width / scale, space: space / scale, font: name.clone(), style: *style }
+        };
+        let line = TracedLine {
+            patch: self.patch,
+            patch_place: self.patch_place.then(&to_points),
+            place: Affine::new(scale, 0.0, 0.0, scale, start, fit.baseline).then(&frame).then(&to_points),
+            size: fit.size / scale,
+            spacing: fit.spacing / scale,
+            color: look.color.unwrap_or_else(|| with_strength(self.color, self.paper, strength(look.ink))),
+            words: fit.words.into_iter().zip(fit.starts).zip(fit.widths).map(traced).collect(),
+        };
+        Some((line, fit.error))
+    }
+}
+
+/// Find out how to write the lines of a page, so that they look like one document.
+fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64) -> Vec<Option<Look>> {
+    let known: Vec<&Measured> = lines.iter().flatten().collect();
+    let error = |line: &Measured, face: usize| line.fits[face].map_or(0.5, |l| l.error.min(0.5));
+    // A line that no font fits to says nothing about which one is right.
+    let says = |line: &Measured| (1.0 - 4.0 * (0..faces.len()).map(|f| error(line, f)).fold(0.5, f64::min)).max(0.01);
+    let votes: Vec<f64> = known.iter().map(|l| l.weight() * says(l)).collect();
+    let total = |face: usize| known.iter().zip(&votes).map(|(l, votes)| votes * error(l, face)).sum::<f64>();
+    let main = (0..faces.len()).min_by(|a, b| total(*a).total_cmp(&total(*b)));
+    // Bold lines have more ink than others. So does small print, as ink always spreads
+    // a little on paper.
+    let of_main = |of: fn(&Look) -> f64| {
+        main.map(|m| middle_of(known.iter().filter_map(|l| Some((of(&l.fits[m]?), l.weight()))).collect()))
+    };
+    let usual = of_main(|l| f64::from(l.ink)).zip(of_main(|l| l.size));
+    let choose = |line: &Measured| {
+        let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
+        let Some((usual, (ink, size))) = main.and_then(|m| line.fits[m]).zip(usual) else { return Some(best) };
+        let is_right = best.error < if line.weight() > SHORT as f64 { SIMILAR } else { SIMILAR / 2.0 };
+        if is_right && best.error.max(0.03) < CLEARLY * usual.error {
+            return Some(best);
+        }
+        let is_bold = |l: &&Look| faces[l.face].family == faces[usual.face].family && faces[l.face].style.bold && l.face != usual.face;
+        let bold = line.fits.iter().flatten().find(is_bold).filter(|bold| {
+            let (more, wanted) = (f64::from(usual.ink) / ink, f64::from(usual.ink / bold.ink));
+            usual.error > SIMILAR / 2.0 && usual.size > 0.85 * size && line.weight() > SHORT as f64 && more > 1.0 + 0.6 * (wanted - 1.0).max(0.2)
+        });
+        Some(bold.copied().unwrap_or(usual))
+    };
+    let mut looks: Vec<Option<Look>> = lines.iter().map(|l| l.as_ref().and_then(choose)).collect();
+
+    // Long lines tell exactly how large and how tilted they are.
+    let pairs = || lines.iter().zip(&looks).filter_map(|(line, look)| Some((line.as_ref()?, look.as_ref()?)));
+    let mut sizes: Vec<(usize, f64, f64)> =
+        pairs().filter(|(line, look)| line.is_long && !look.is_spaced).map(|(line, look)| (look.face, look.size, line.weight())).collect();
+    sizes.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let groups: Vec<(usize, f64)> = sizes
+        .chunk_by(|a, b| a.0 == b.0 && b.1 < 1.02 * a.1)
+        .map(|group| (group[0].0, middle_of(group.iter().map(|(_, size, weight)| (*size, *weight)).collect())))
+        .map(|(face, size)| (face, usual_near(size / scale) * scale))
+        .collect();
+    let usual_size = middle_of(pairs().map(|(line, look)| (look.size, line.weight())).collect());
+    let angle = middle_of(pairs().filter(|(line, _)| line.is_long).map(|(line, _)| (line.angle(), line.weight())).collect());
+    let color_of = |line: &Measured, look: &Look| with_strength(line.color, line.paper, strength(look.ink));
+    let colors: Vec<(Rgb, f64)> = pairs().map(|(line, look)| (color_of(line, look), line.weight())).collect();
+    let color: Rgb = std::array::from_fn(|c| middle_of(colors.iter().map(|(rgb, w)| (f64::from(rgb[c]), *w)).collect()) as f32);
+    for (line, look) in lines.iter().zip(&mut looks) {
+        let (Some(line), Some(look)) = (line, look) else { continue };
+        let (near, turn) = if line.is_long { (0.03, 0.25) } else { (0.1, 3.0) };
+        let near = if look.error > SIMILAR { 0.1 } else { near };
+        let off = |size: f64| (look.size / size - 1.0).abs();
+        let sizes = groups.iter().filter(|(face, size)| *face == look.face && off(*size) < near && !look.is_spaced);
+        look.usual_size = sizes.map(|g| g.1).min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        let is_like = |own: Rgb| own.iter().zip(&color).all(|(a, b)| (a - b).abs() < 0.2);
+        look.color = Some(color).filter(|_| is_like(color_of(line, look)));
+        look.angle = Some(angle).filter(|a| between(line.angle(), *a).abs() < turn);
+    }
+    for (line, look) in lines.iter().zip(&mut looks) {
+        let is_sign = |line: &Measured, look: &Look| line.weight() <= SHORT as f64 && look.size < TINY * usual_size;
+        if line.as_ref().zip(look.as_ref()).is_some_and(|(line, look)| is_sign(line, look)) {
+            *look = None;
+        }
+    }
+    looks
+}
+
+/// The size somebody may have chosen, if one is close to what was measured.
+fn usual_near(size: f64) -> f64 {
+    let half = (2.0 * size).round() / 2.0;
+    if (half / size - 1.0).abs() < 0.012 { half } else { (10.0 * size).round() / 10.0 }
+}
+
+/// The middle one of some values with weights.
+fn middle_of(mut values: Vec<(f64, f64)>) -> f64 {
+    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = values.iter().map(|v| v.1).sum::<f64>() / 2.0;
+    let mut sum = 0.0;
+    let middle = values.iter().find(|v| {
+        sum += v.1;
+        sum >= half
+    });
+    middle.map_or(f64::NAN, |v| v.0)
+}
+
+/// The part of the scan around a line.
+struct Strip {
+    width: usize,
+    height: usize,
+    rgb: Vec<[f32; 3]>,
+    light: Vec<f32>,
+    /// How bright the paper is there.
+    paper: Vec<f32>,
+}
+
+impl Strip {
+    /// Cut it out of the page. Also returns where it starts there.
+    fn cut(shown: &Shown, area: &Bounds, size: f64) -> Option<(Strip, usize, usize)> {
+        let [columns, rows] = shown.image.size.map(|v| v as usize);
+        let part = |from: f64, to: f64, start: usize, count: usize| {
+            let place = |v: f64| (v.max(0.0) as usize).saturating_sub(start).min(count);
+            place(from.floor())..place(to.ceil())
+        };
+        let (across, down) = (part(area.x0, area.x1, shown.left, columns), part(area.y0, area.y1, shown.top, rows));
+        if across.len() < 4 || down.len() < 4 {
+            return None;
+        }
+        let pixels = shown.image.rgba.as_chunks::<4>().0;
+        let row = |y: usize| &pixels[y * columns..][across.clone()];
+        let rgb: Vec<[f32; 3]> = down.clone().flat_map(row).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect();
+        let light: Vec<f32> = rgb.iter().map(|[r, g, b]| 0.3 * r + 0.59 * g + 0.11 * b).collect();
+        let (width, height) = (across.len(), down.len());
+        let paper = usual_around(&light, width, height, (2.0 * size) as usize);
+        Some((Strip { width, height, rgb, light, paper }, shown.left + across.start, shown.top + down.start))
+    }
+
+    fn middle(&self, i: usize) -> Point {
+        ((i % self.width) as f64 + 0.5, (i / self.width) as f64 + 0.5)
+    }
+
+    /// The pixels next to one, also diagonally.
+    fn neighbors(&self, i: usize) -> impl Iterator<Item = usize> + use<> {
+        let (x, y, width, height) = (i % self.width, i / self.width, self.width, self.height);
+        let rows = y.saturating_sub(1)..(y + 2).min(height);
+        rows.flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(width)).map(move |x| y * width + x)).filter(move |n| *n != i)
+    }
+
+    /// Everything up to some pixels away as well.
+    fn grown(&self, area: &[bool], by: usize) -> Vec<bool> {
+        let mut out = area.to_vec();
+        for _ in 0..by {
+            let edge: Vec<usize> = (0..out.len()).filter(|i| out[*i]).flat_map(|i| self.neighbors(i)).filter(|n| !out[*n]).collect();
+            edge.into_iter().for_each(|n| out[n] = true);
+        }
+        out
+    }
+}
+
+/// The value most pixels around each pixel have: that of the paper.
+fn usual_around(values: &[f32], width: usize, height: usize, tile: usize) -> Vec<f32> {
+    let tile = tile.max(8);
+    let (columns, rows) = ((width / tile).max(1), (height / tile).max(1));
+    let part = |i: usize, count: usize, end: usize| i * tile..if i + 1 == count { end } else { (i + 1) * tile };
+    let mut medians = vec![];
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut all: Vec<f32> =
+                part(row, rows, height).flat_map(|y| &values[y * width..][part(column, columns, width)]).copied().collect();
+            let middle = all.len() / 2;
+            medians.push(*all.select_nth_unstable_by(middle, f32::total_cmp).1);
+        }
+    }
+    // The two tiles a place is between, and how far it is from the first one.
+    let between = |at: usize, count: usize| {
+        let at = ((at as f32 + 0.5) / tile as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+        (at as usize, (at as usize + 1).min(count - 1), at.fract())
+    };
+    let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+    let mut out = Vec::with_capacity(values.len());
+    for y in 0..height {
+        let (r0, r1, down) = between(y, rows);
+        for x in 0..width {
+            let (c0, c1, right) = between(x, columns);
+            let row = |r: usize| mix(medians[r * columns + c0], medians[r * columns + c1], right);
+            out.push(mix(row(r0), row(r1), down));
+        }
+    }
+    out
+}
+
+/// The ink of the line.
+struct Letters {
+    /// For each pixel, 0 for paper and 1 for ink.
+    ink: Vec<f32>,
+    /// What belongs to the letters, and what to something else.
+    own: Vec<bool>,
+    other: Vec<bool>,
+    /// What has to be hidden.
+    hidden: Vec<bool>,
+    /// Along the baseline and up from it → pixels of the strip.
+    frame: Affine,
+    /// Where the letters are in that.
+    extent: Bounds,
+    size: f64,
+}
+
+impl Letters {
+    fn find(strip: &Strip, frame: &Affine, (x0, x1): (f64, f64), size: f64) -> Result<Letters> {
+        let inverse = frame.invert().context("This text is too flat")?;
+        let count = strip.light.len();
+        let place = |i: usize| inverse.apply(strip.middle(i));
+        let is_inside = |(x, y): Point| {
+            (x0 - 0.35 * size..x1 + 0.35 * size).contains(&x) && (HEIGHT.0 * size..HEIGHT.1 * size).contains(&y)
+        };
+        let inside: Vec<bool> = (0..count).map(|i| is_inside(place(i))).collect();
+
+        // Letters can also be brighter than what is behind them.
+        let differences: Vec<f32> = strip.paper.iter().zip(&strip.light).map(|(p, l)| p - l).collect();
+        let mut sorted: Vec<f32> = differences.iter().zip(&inside).filter(|(_, is)| **is).map(|(d, _)| *d).collect();
+        sorted.sort_by(f32::total_cmp);
+        ensure!(sorted.len() > 20, "This text is not on the page");
+        let few = sorted.len() * 3 / 100;
+        let (bright, dark) = (-sorted[few], sorted[sorted.len() - 1 - few]);
+        let (sign, level) = if bright > dark { (-1.0, bright) } else { (1.0, dark) };
+        let mut noise: Vec<f32> = differences.iter().map(|d| d.abs()).collect();
+        let noise = 1.5 * *noise.select_nth_unstable_by(count / 2, f32::total_cmp).1;
+        ensure!(level > 20.0 && level > 4.0 * noise, "The letters are too pale to be edited");
+        let ink: Vec<f32> = differences.iter().map(|d| sign * d / level).collect();
+
+        // Pieces of ink, which are letters or parts of them.
+        let (mut own, mut other, mut seen) = (vec![false; count], vec![false; count], vec![false; count]);
+        let mut points: Vec<Point> = vec![];
+        for first in 0..count {
+            if seen[first] || ink[first] <= INK {
+                continue;
+            }
+            seen[first] = true;
+            let mut piece = vec![first];
+            let mut next = 0;
+            while let Some(i) = piece.get(next).copied() {
+                next += 1;
+                for n in strip.neighbors(i) {
+                    if !seen[n] && ink[n] > INK {
+                        seen[n] = true;
+                        piece.push(n);
+                    }
+                }
+            }
+            let places: Vec<Point> = piece.iter().map(|i| place(*i)).collect();
+            let area = bounds_of(&places);
+            let (wide, high) = ((area.x1 - area.x0) / size, (area.y1 - area.y0) / size);
+            // Lines under the text or beside it, and boxes around it, which are mostly empty.
+            let filled = piece.len() as f64 / (wide * high * size * size).max(1.0);
+            let is_rule = wide > 3.0 && high < 0.2 || wide < 0.15 && high > 1.3 || wide > 2.0 && filled < 0.18 || high > 1.4;
+            let sum = places.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
+            let is_own = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
+            // A letter that touches one of another line.
+            if high > 1.4 && (0.2..1.5).contains(&wide) && filled > 0.18 {
+                piece.iter().for_each(|i| if inside[*i] { own[*i] = true } else { other[*i] = true });
+                continue;
+            }
+            let list = if is_own { &mut own } else { &mut other };
+            piece.iter().for_each(|i| list[*i] = true);
+            // Dust says nothing about the letters.
+            if is_own && piece.len() as f64 > 0.004 * size * size {
+                points.extend(places);
+            }
+        }
+        ensure!(points.len() > 10, "There are no letters in the picture here");
+
+        let near_other = strip.grown(&other, 2);
+        let faint = (3.5 * noise / level).max(0.12);
+        let is_faint = |i: usize| inside[i] && ink[i] > faint && !near_other[i];
+        let hidden: Vec<bool> = (0..count).map(|i| own[i] || is_faint(i)).collect();
+        let mut hidden = strip.grown(&hidden, (0.06 * size).round().clamp(1.0, 5.0) as usize);
+        hidden.iter_mut().zip(&other).for_each(|(hidden, other)| *hidden &= !other);
+
+        let turn = tilt(&points, size);
+        let back = turn.invert().context("This text is too flat")?;
+        let straight: Vec<Point> = points.iter().map(|p| back.apply(*p)).collect();
+        Ok(Letters { ink, own, other, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size })
+    }
+
+    /// The letters as if they were written straight.
+    fn straight(&self, strip: &Strip) -> Raster {
+        let margin = 0.5 * self.size;
+        let e = &self.extent;
+        let mut out = Raster::new((e.x0 - 4.0).floor(), (e.y0 - margin).floor(), e.x1 + 4.0, e.y1 + margin);
+        let own = strip.grown(&self.own, 2);
+        let ink = |x: isize, y: isize| {
+            let is_there = (0..strip.width as isize).contains(&x) && (0..strip.height as isize).contains(&y);
+            let i = if is_there { y as usize * strip.width + x as usize } else { return 0.0 };
+            if own[i] && !self.other[i] { self.ink[i].clamp(0.0, 1.0) } else { 0.0 }
+        };
+        for row in 0..out.height {
+            for column in 0..out.width {
+                let (x, y) = self.frame.apply((out.x0 + column as f64 + 0.5, out.y0 + row as f64 + 0.5));
+                let (x, y) = (x - 0.5, y - 0.5);
+                let (kx, ky) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+                let (x, y) = (x.floor() as isize, y.floor() as isize);
+                let above = ink(x, y) * (1.0 - kx) + ink(x + 1, y) * kx;
+                let below = ink(x, y + 1) * (1.0 - kx) + ink(x + 1, y + 1) * kx;
+                out.values[row * out.width + column] = above * (1.0 - ky) + below * ky;
+            }
+        }
+        out
+    }
+
+    /// How much stronger the ink could be, until it is black.
+    fn reserve(&self, strip: &Strip) -> f64 {
+        let full = (0..strip.light.len()).filter(|i| self.own[*i] && self.ink[*i] > 0.85);
+        let (paper, light, count) = full.fold((0.0, 0.0, 0.0), |s, i| (s.0 + strip.paper[i], s.1 + strip.light[i], s.2 + 1.0f32));
+        // White letters are as white as they can be.
+        if light >= paper || count == 0.0 { 1.0 } else { f64::from(paper / (paper - light)) }
+    }
+
+    /// The color of the ink, and how bright the paper behind it is.
+    fn color(&self, strip: &Strip) -> (Rgb, f32) {
+        let full: Vec<usize> = (0..strip.rgb.len()).filter(|i| self.own[*i] && self.ink[*i] > 0.85).collect();
+        let mean = |of: &dyn Fn(usize) -> f32| full.iter().map(|i| of(*i)).sum::<f32>() / full.len().max(1) as f32 / 255.0;
+        (std::array::from_fn(|c| mean(&|i| strip.rgb[i][c])), mean(&|i| strip.paper[i]))
+    }
+
+    /// Paper for all places where the ink was, and where it goes in the strip.
+    fn patch(&self, strip: &Strip) -> (NewPicture, Affine) {
+        let near_ink: Vec<bool> = self.ink.iter().zip(&self.hidden).map(|(k, hidden)| *hidden || k.abs() > 0.25).collect();
+        let near_ink = strip.grown(&near_ink, 1);
+        let paper = Paper::new(strip, &near_ink, (0.7 * self.size) as usize);
+        // Where to look for a piece of paper to copy. Always in the same order, so that
+        // pixels next to each other come from the same place, and the grain with them.
+        let ways: Vec<(isize, isize)> = [0.4, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0]
+            .into_iter()
+            .flat_map(|far| {
+                let around = [(0.0, -1.0), (0.0, 1.0), (0.7, -0.7), (-0.7, 0.7), (-0.7, -0.7), (0.7, 0.7), (1.0, 0.0), (-1.0, 0.0)];
+                around.map(|(x, y)| (x * far, y * far))
+            })
+            .map(|(x, y)| ((x * self.size) as isize, (y * self.size) as isize))
+            .collect();
+
+        let used = (0..self.hidden.len()).filter(|i| self.hidden[*i]);
+        let used: Vec<Point> = used.map(|i| ((i % strip.width) as f64, (i / strip.width) as f64)).collect();
+        let area = bounds_of(&used);
+        let (left, top) = (area.x0 as usize, area.y0 as usize);
+        let (width, height) = (area.x1 as usize + 1 - left, area.y1 as usize + 1 - top);
+        let mut pixels = Vec::with_capacity(4 * width * height);
+        for i in (0..height).flat_map(|y| (0..width).map(move |x| (top + y) * strip.width + left + x)) {
+            let (x, y) = ((i % strip.width) as isize, (i / strip.width) as isize);
+            let mut color = paper.at(i);
+            if self.hidden[i] {
+                let from = ways.iter().find_map(|(dx, dy)| {
+                    let (x, y) = (x + dx, y + dy);
+                    let is_there = (0..strip.width as isize).contains(&x) && (0..strip.height as isize).contains(&y);
+                    is_there.then(|| y as usize * strip.width + x as usize).filter(|i| !near_ink[*i])
+                });
+                if let Some(from) = from {
+                    let there = paper.at(from);
+                    color = std::array::from_fn(|c| color[c] + strip.rgb[from][c] - there[c]);
+                }
+            }
+            pixels.extend(color.map(|v| v.round().clamp(0.0, 255.0) as u8));
+            pixels.push(if self.hidden[i] { 255 } else { 0 });
+        }
+        let all = pixels.as_chunks::<4>().0;
+        let is_gray = all.iter().all(|[r, g, b, _]| r.abs_diff(*g) <= 1 && g.abs_diff(*b) <= 1);
+        let (w, h) = (width as u32, height as u32);
+        let at = |x: u32, y: u32| all[y as usize * width + x as usize];
+        let image: DynamicImage = if is_gray {
+            image::GrayAlphaImage::from_fn(w, h, |x, y| LumaA([at(x, y)[1], at(x, y)[3]])).into()
+        } else {
+            image::RgbaImage::from_fn(w, h, |x, y| Rgba(at(x, y))).into()
+        };
+        let place = Affine::new(width as f64, 0.0, 0.0, -(height as f64), left as f64, (top + height) as f64);
+        (NewPicture::from_pixels(&image, None).packed(PATCH_QUALITY), place)
+    }
+}
+
+/// A blurred letter is wider, but paler. The new ones are neither. `strength` is how
+/// much more ink there was than thin and sharp letters would have.
+fn with_strength(color: Rgb, paper: f32, strength: f32) -> Rgb {
+    let color = color.map(|c| (paper + (c - paper) * strength).clamp(0.0, 1.0));
+    let gray = color.iter().sum::<f32>() / 3.0;
+    // No cast of the scanner on black letters.
+    if color.iter().all(|c| (c - gray).abs() < 0.04) { [gray; 3] } else { color }
+}
+
+fn bounds_of(points: &[Point]) -> Bounds {
+    let mut out = Bounds::EMPTY;
+    out.add(points);
+    out
+}
+
+/// How a line has to be turned to be written straight, from how well its letters
+/// stand on one line. What recognized it only knows that roughly.
+fn tilt(points: &[Point], size: f64) -> Affine {
+    let area = bounds_of(points);
+    let turn = |degrees: f64| Affine::rotate_deg(degrees).around(((area.x0 + area.x1) / 2.0, 0.0));
+    // Short words may just as well have long letters at one end.
+    if area.x1 - area.x0 < LONG * size {
+        return Affine::IDENTITY;
+    }
+    let sharpness = |degrees: f64| {
+        let back = turn(-degrees);
+        let lowest = area.y0 - 3.0 * size - 0.03 * (area.x1 - area.x0);
+        let mut rows = vec![0.0f64; (area.y1 + 3.0 * size + 0.03 * (area.x1 - area.x0) - lowest) as usize + 2];
+        for p in points {
+            let at = (back.apply(*p).1 - lowest).max(0.0);
+            // Shared by two rows, or the result would depend on where they begin.
+            for (row, part) in [(at as usize, 1.0 - at.fract()), (at as usize + 1, at.fract())] {
+                if let Some(row) = rows.get_mut(row) {
+                    *row += part;
+                }
+            }
+        }
+        rows.iter().map(|r| r * r).sum::<f64>()
+    };
+    let best = |middle: f64, step: f64, steps: i32| {
+        let all = (-steps..=steps).map(|i| middle + f64::from(i) * step);
+        all.map(|d| (sharpness(d), d)).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(middle, |b| b.1)
+    };
+    turn(best(best(0.0, 0.1, 15), 0.02, 5))
+}
+
+/// Color of the paper, without its grain.
+struct Paper {
+    /// Sums of the colors and number of the pixels above and left of each corner.
+    sums: Vec<[f64; 4]>,
+    width: usize,
+    height: usize,
+    reach: usize,
+}
+
+impl Paper {
+    fn new(strip: &Strip, is_ink: &[bool], reach: usize) -> Paper {
+        let (width, height) = (strip.width, strip.height);
+        let mut sums = vec![[0.0; 4]; (width + 1) * (height + 1)];
+        for y in 0..height {
+            let mut row = [0.0; 4];
+            for x in 0..width {
+                let i = y * width + x;
+                if !is_ink[i] {
+                    let [r, g, b] = strip.rgb[i].map(f64::from);
+                    [r, g, b, 1.0].iter().zip(&mut row).for_each(|(v, sum)| *sum += v);
+                }
+                let above = sums[y * (width + 1) + x + 1];
+                sums[(y + 1) * (width + 1) + x + 1] = std::array::from_fn(|c| above[c] + row[c]);
+            }
+        }
+        Paper { sums, width, height, reach: reach.max(3) }
+    }
+
+    fn at(&self, i: usize) -> [f32; 3] {
+        let (x, y) = (i % self.width, i / self.width);
+        let mut reach = self.reach;
+        loop {
+            let (x0, y0) = (x.saturating_sub(reach), y.saturating_sub(reach));
+            let (x1, y1) = ((x + reach + 1).min(self.width), (y + reach + 1).min(self.height));
+            let corner = |x: usize, y: usize| &self.sums[y * (self.width + 1) + x];
+            let sum = |c: usize| corner(x1, y1)[c] - corner(x0, y1)[c] - corner(x1, y0)[c] + corner(x0, y0)[c];
+            let count = sum(3);
+            if count >= 10.0 {
+                return std::array::from_fn(|c| (sum(c) / count) as f32);
+            }
+            if reach > self.width.max(self.height) {
+                return [255.0; 3];
+            }
+            reach *= 2;
+        }
+    }
+}
+
+// ---- finding the font ----------------------------------------------------
+
+/// Letters in gray, along their baseline. Rows go up from it.
+struct Raster {
+    x0: f64,
+    y0: f64,
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
+}
+
+impl Raster {
+    fn new(x0: f64, y0: f64, x1: f64, y1: f64) -> Raster {
+        let (width, height) = ((x1 - x0).ceil().max(1.0) as usize, (y1 - y0).ceil().max(1.0) as usize);
+        Raster { x0, y0, width, height, values: vec![0.0; width * height] }
+    }
+
+    /// Fill what is inside of some edges.
+    fn fill(&mut self, edges: &[[Point; 2]]) {
+        const PARTS: usize = 4;
+        for part in 0..self.height * PARTS {
+            let y = self.y0 + (part as f64 + 0.5) / PARTS as f64;
+            let mut crossings: Vec<(f64, i32)> = vec![];
+            for [a, b] in edges {
+                if (a.1 <= y) != (b.1 <= y) {
+                    let x = a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                    crossings.push((x - self.x0, if a.1 < b.1 { 1 } else { -1 }));
+                }
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let row = &mut self.values[part / PARTS * self.width..][..self.width];
+            let mut winding = 0;
+            for pair in crossings.windows(2) {
+                winding += pair[0].1;
+                let (from, to) = (pair[0].0.max(0.0), pair[1].0.min(self.width as f64));
+                if winding == 0 || from >= to {
+                    continue;
+                }
+                for (x, value) in row.iter_mut().enumerate().take(to.ceil() as usize).skip(from as usize) {
+                    let covered = to.min(x as f64 + 1.0) - from.max(x as f64);
+                    *value += covered as f32 / PARTS as f32;
+                }
+            }
+        }
+    }
+
+    /// Make it a little less sharp.
+    fn blur(&mut self) {
+        let mut out = vec![0.0; self.values.len()];
+        for y in 1..self.height.saturating_sub(1) {
+            for x in 1..self.width.saturating_sub(1) {
+                let i = y * self.width + x;
+                let row = |i: usize| self.values[i - 1] + 2.0 * self.values[i] + self.values[i + 1];
+                out[i] = (row(i - self.width) + 2.0 * row(i) + row(i + self.width)) / 16.0;
+            }
+        }
+        self.values = out;
+    }
+
+    /// From the lowest to the highest ink.
+    fn ink_height(&self) -> f64 {
+        let has_ink = |row: &[f32]| row.iter().any(|v| *v > INK);
+        let rows: Vec<usize> = self.values.chunks_exact(self.width).enumerate().filter(|(_, row)| has_ink(row)).map(|(i, _)| i).collect();
+        rows.first().zip(rows.last()).map_or(0.0, |(a, b)| (b - a + 1) as f64)
+    }
+
+    /// The columns between two places.
+    fn part(&self, from: f64, to: f64) -> Raster {
+        let place = |x: f64| ((x - self.x0).max(0.0) as usize).min(self.width);
+        let columns = place(from - 3.0)..place(to + 3.0).max(place(from - 3.0) + 1).min(self.width);
+        let values = self.values.chunks_exact(self.width).flat_map(|row| &row[columns.clone()]).copied().collect();
+        Raster { x0: self.x0 + columns.start as f64, width: columns.len(), values, ..*self }
+    }
+
+    /// Where there is ink, from left to right: single letters, or some that touch.
+    fn pieces(&self) -> Vec<(f64, f64)> {
+        let has_ink = |x: usize| (0..self.height).any(|y| self.values[y * self.width + x] > INK);
+        let columns: Vec<usize> = (0..self.width).filter(|x| has_ink(*x)).collect();
+        let place = |x: usize| self.x0 + x as f64;
+        columns.chunk_by(|a, b| a + 1 == *b).map(|c| (place(c[0]), place(c[c.len() - 1] + 1))).collect()
+    }
+}
+
+/// Where the words are, if there are gaps for all of them. `widths` are those they
+/// have in a font, in parts of its size.
+fn find_words(pieces: &[(f64, f64)], widths: &[f64]) -> Option<Vec<(f64, f64)>> {
+    let mut gaps: Vec<usize> = (1..pieces.len()).collect();
+    gaps.sort_by(|a, b| (pieces[*a].0 - pieces[a - 1].1).total_cmp(&(pieces[*b].0 - pieces[b - 1].1)));
+    // The largest ones. Each is the number of the first piece of a word.
+    let mut cuts = gaps.split_off(gaps.len().checked_sub(widths.len() - 1)?);
+    cuts.sort_unstable();
+    cuts.insert(0, 0);
+    cuts.push(pieces.len());
+    let place = |from: usize, to: usize| (pieces[from].0, pieces[to - 1].1);
+    let wide: f64 = cuts.windows(2).map(|w| place(w[0], w[1])).map(|(a, b)| b - a).sum();
+    let size = wide / widths.iter().sum::<f64>();
+    // Between two digits there can be just as much space, so the words also have to
+    // be as long as they should.
+    let off = |from: usize, to: usize, word: usize| {
+        let (a, b) = place(from, to);
+        (b - a - widths[word] * size).powi(2)
+    };
+    for _ in 0..3 {
+        for word in 1..widths.len() {
+            let (before, after) = (cuts[word - 1], cuts[word + 1]);
+            let cost = |cut: usize| off(before, cut, word - 1) + off(cut, after, word);
+            let best = (before + 1..after).min_by(|a, b| cost(*a).total_cmp(&cost(*b)))?;
+            // Only if there is a clear reason.
+            if cost(best) + (0.3 * size).powi(2) < cost(cuts[word]) {
+                cuts[word] = best;
+            }
+        }
+    }
+    Some(cuts.windows(2).map(|w| place(w[0], w[1])).collect())
+}
+
+/// Words with the same gap between all that are next to each other, because each one
+/// is only measured roughly. Columns of a table keep their distance. `starts` are
+/// where each word starts if its left or its right end is where it should be.
+/// Returns nothing if the words are somewhere else, so they are not what was measured.
+fn evenly_spaced(starts: &[(f64, f64)], widths: &[f64], size: f64) -> Option<Vec<f64>> {
+    let middle = |i: usize| (starts[i].0 + starts[i].1) / 2.0;
+    let gaps: Vec<f64> = (1..starts.len()).map(|i| middle(i) - middle(i - 1) - widths[i - 1]).collect();
+    let mut sorted = gaps.clone();
+    sorted.sort_by(f64::total_cmp);
+    let usual = sorted.get(sorted.len().saturating_sub(1) / 2).copied().unwrap_or(0.0);
+    let mut out: Vec<f64> = vec![];
+    while out.len() < starts.len() {
+        let first = out.len();
+        let count = 1 + gaps[first..].iter().take_while(|g| **g < usual + 0.3 * size).count();
+        if count == 1 {
+            out.push(middle(first));
+            continue;
+        }
+        // Both ends stay where they are, so that the edges of a paragraph are straight.
+        let last = first + count - 1;
+        let words: f64 = widths[first..last].iter().sum();
+        let gap = ((starts[last].1 - starts[first].0 - words) / (count - 1) as f64).max(0.12 * size);
+        let mut x = starts[first].0;
+        for width in &widths[first..=last] {
+            out.push(x);
+            x += width + gap;
+        }
+    }
+    out.iter().enumerate().all(|(i, x)| (x - middle(i)).abs() < 0.6 * size).then_some(out)
+}
+
+/// How much more ink there is than thin and sharp letters would have.
+fn strength(ink: f32) -> f32 {
+    ink.clamp(1.0, 5.0)
+}
+
+/// How much better than others a font has to fit.
+fn doubt(style: Style, strength: f64, reserve: f64) -> f64 {
+    // Thin letters cannot have more ink than black ones.
+    let too_thin = (strength / reserve).max(1.0);
+    // And bold ones that are pale are rather thin ones that are blurred.
+    let too_pale = if style.bold { (reserve / strength).clamp(1.0, 1.5) } else { 1.0 };
+    too_thin * too_pale * if style.bold || style.italic { UNUSUAL } else { 1.0 }
+}
+
+/// How the text of a line fits to it in some font.
+struct Fit {
+    size: f64,
+    spacing: f64,
+    baseline: f64,
+    /// The words with the numbers of their fonts, and where they start.
+    words: Vec<(usize, String)>,
+    starts: Vec<f64>,
+    widths: Vec<f64>,
+    /// From where to where they were found.
+    places: Vec<(f64, f64)>,
+    /// How different it looks. 0 is the same.
+    error: f64,
+    /// How much ink the scan has, compared to the letters of the font.
+    ink: f32,
+}
+
+impl Fit {
+    /// All words in the same font. `usual` is about the size.
+    fn of_line(fonts: &SystemFonts, faces: &[Face], face: usize, shown: &Raster, words: &[String], usual: f64) -> Option<Fit> {
+        let words: Vec<(usize, String)> = words.iter().map(|w| (face, w.clone())).collect();
+        Fit::best(fonts, shown, &words, faces, usual, None)
+    }
+
+    /// `known` is the size, if other lines tell.
+    fn best(fonts: &SystemFonts, shown: &Raster, words: &[(usize, String)], faces: &[Face], usual: f64, known: Option<f64>) -> Option<Fit> {
+        let pieces = shown.pieces();
+        let of = |words: &[(usize, String)]| Fit::of(fonts, shown, &pieces, words, faces, usual, known);
+        let apart = of(words);
+        // The gaps that were found may not be the ones between the words.
+        let whole = (words.len() > 1 && apart.as_ref().is_none_or(|f| f.error > 0.5)).then(|| {
+            let all: Vec<&str> = words.iter().map(|w| &w.1[..]).collect();
+            of(&[(words[0].0, all.join(" "))])
+        });
+        [apart, whole.flatten()].into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error))
+    }
+
+    fn of(
+        fonts: &SystemFonts,
+        shown: &Raster,
+        pieces: &[(f64, f64)],
+        words: &[(usize, String)],
+        faces: &[Face],
+        usual: f64,
+        known: Option<f64>,
+    ) -> Option<Fit> {
+        let outlines: Vec<Outlined> = words.iter().map(|(face, w)| fonts.outline(faces[*face].id, w)).collect::<Option<_>>()?;
+        let extents: Vec<Bounds> = outlines.iter().map(|o| bounds_of(o.edges().as_flattened())).collect();
+        let places = find_words(pieces, &extents.iter().map(|e| e.x1 - e.x0).collect::<Vec<_>>())?;
+        // The width can be measured best.
+        let wide: f64 = places.iter().map(|(a, b)| b - a).sum();
+        let natural: f64 = extents.iter().map(|e| e.x1 - e.x0).sum();
+        let mut size = wide / natural;
+        let mut spacing = 0.0;
+        // Letters that are much too low for that have space in between.
+        let high = extents.iter().fold((f64::MAX, f64::MIN), |all, e| (all.0.min(e.y0), all.1.max(e.y1)));
+        let by_height = shown.ink_height() / (high.1 - high.0);
+        let gaps: usize = outlines.iter().map(|o| o.letters.len() - 1).sum();
+        if let Some(known) = known {
+            size = known;
+        } else if size > SPACED * by_height && gaps > 0 {
+            size = by_height;
+            spacing = (wide - natural * size) / gaps as f64;
+        }
+        if !size.is_finite() || !(0.4 * usual..2.5 * usual).contains(&size) {
+            return None;
+        }
+        let in_word = |o: &Outlined| (o.letters.len() - 1) as f64 * spacing;
+        let measured = places.iter().zip(&extents).zip(&outlines);
+        let starts: Vec<(f64, f64)> = measured.map(|(((a, b), e), o)| (a - e.x0 * size, b - e.x1 * size - in_word(o))).collect();
+        let widths: Vec<f64> = outlines.iter().map(|o| o.width * size + in_word(o) + spacing).collect();
+        let starts = evenly_spaced(&starts, &widths, size)?;
+        let mut edges: Vec<[Point; 2]> = vec![];
+        for (outline, start) in outlines.iter().zip(&starts) {
+            for (i, letter) in outline.letters.iter().enumerate() {
+                let x = start + i as f64 * spacing;
+                edges.extend(letter.iter().map(|e| e.map(|p| (x + p.0 * size, p.1 * size))));
+            }
+        }
+        let area = bounds_of(edges.as_flattened());
+        let mut own = Raster::new(shown.x0, area.y0.floor() - 2.0, shown.x0 + shown.width as f64, area.y1 + 2.0);
+        own.fill(&edges);
+        let ink = shown.values.iter().sum::<f32>() / own.values.iter().sum::<f32>().max(1e-6);
+        own.blur();
+        // How much both share if the own letters are moved up by some rows.
+        let shared = |own: &Raster, up: isize| -> f32 {
+            let rows = shown.values.chunks_exact(shown.width).enumerate();
+            let own_row = |i: usize| {
+                let row = usize::try_from(i as isize - up).ok().filter(|r| *r < own.height)?;
+                Some(&own.values[row * own.width..][..own.width])
+            };
+            rows.filter_map(|(i, row)| Some((row, own_row(i)?))).flat_map(|(a, b)| a.iter().zip(b)).map(|(a, b)| a * b).sum()
+        };
+        let ups = 1 - own.height as isize..shown.height as isize;
+        let (up, most) = ups.map(|up| (up, shared(&own, up))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        // The top of the curve through the best one and those beside it.
+        let (below, above) = (shared(&own, up - 1), shared(&own, up + 1));
+        let bend = 2.0 * most - below - above;
+        let beside = if bend > 0.0 { f64::from((above - below) / (2.0 * bend)).clamp(-0.5, 0.5) } else { 0.0 };
+        let baseline = shown.y0 - own.y0 + up as f64 + beside;
+        // It is not known how blurred the scan is, so the best one counts.
+        let length = |r: &Raster| r.values.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let whole = length(shown);
+        let mut alike = 0.0f32;
+        for _ in 0..6 {
+            alike = alike.max(shared(&own, up) / (whole * length(&own)).max(1e-6));
+            own.blur();
+        }
+        Some(Fit { size, spacing, baseline, words: words.to_vec(), starts, widths, places, error: f64::from(1.0 - alike), ink })
+    }
+}

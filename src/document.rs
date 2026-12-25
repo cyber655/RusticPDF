@@ -764,12 +764,26 @@ impl Pdf {
 
     /// A one-page PDF for the renderer: small, whatever the document's size.
     pub fn single_page(&self, id: ObjectId) -> Vec<u8> {
+        self.only_page(id, true)
+    }
+
+    /// The same without marks and notes. They are not a part of a scan.
+    pub fn page_without_marks(&self, id: ObjectId) -> Vec<u8> {
+        self.only_page(id, false)
+    }
+
+    fn only_page(&self, id: ObjectId, with_marks: bool) -> Vec<u8> {
         let mut copy = Copier::new(&self.doc, &self.page_nodes);
         copy.for_display = true;
         copy.allow_page(id);
         let layers =
             self.doc.catalog().ok().and_then(|c| c.get(b"OCProperties").ok()).map(|o| copy.map_object(o));
         copy.run();
+        for (_, page) in copy.out.iter_mut().filter(|(i, _)| *i == id && !with_marks) {
+            if let Object::Dictionary(page) = page {
+                page.remove(b"Annots");
+            }
+        }
         let max_id = copy.out.iter().map(|(i, _)| i.0).max().unwrap_or(0).max(id.0);
         let mut catalog = dictionary! { "Type" => "Catalog" };
         if let Some(l) = layers {

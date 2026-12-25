@@ -3,6 +3,7 @@
 
 mod draw;
 mod redact;
+mod scan;
 
 use crate::document::{PageBox, Pdf, Resolve, num_of};
 use crate::flow::{
@@ -12,7 +13,6 @@ use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::ocr;
-use crate::pdfium::StdWidths;
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
@@ -20,6 +20,7 @@ use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
 pub use redact::{Redacted, redact};
+pub use scan::{Shown, TracedLine, TracedPage, add_traced, put_traced, sharpness, trace_line, trace_page};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -2132,54 +2133,43 @@ pub fn add_text(pdf: &mut Pdf, scene: &Scene, text: &NewText) -> Result<()> {
     append(pdf, scene, out, vec![NewResource { category: Category::Font, name, object: font }])
 }
 
-/// Put invisible text on top of pictures that show it. It can then be found, and
-/// copied in other programs. Its places are in points of the page as displayed.
-pub fn add_scanned_text(pdf: &mut Pdf, std: &StdWidths, pages: &[(ObjectId, Vec<ocr::Line>)]) -> Result<()> {
-    let words = pages.iter().flat_map(|(_, lines)| lines).flat_map(|l| &l.words);
-    let letters: BTreeSet<char> = words.flat_map(|w| w.text.chars()).collect();
+/// The font of invisible text, which only has to know all of the letters.
+fn font_for_scans<'a>(pdf: &mut Pdf, lines: impl Iterator<Item = &'a ocr::Line>) -> Result<Option<(fontdb::ID, ObjectId)>> {
+    let letters: BTreeSet<char> = lines.flat_map(|l| &l.words).flat_map(|w| w.text.chars()).collect();
     if letters.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let face = pdf
         .fonts
         .find("Helvetica", Style::default(), PLACEHOLDER)
         .context("No suitable font was found on this computer")?;
-    // It is embedded only once for all pages, so it has to know all letters now.
     for letter in letters.into_iter().chain([' ']) {
         pdf.fonts.use_char(face, letter);
     }
     let font = pdf.embed_font(face).context("The font could not be embedded")?;
-    for (page, lines) in pages {
-        let scene = Scene::build(pdf, *page, std);
-        let to_page = from_view(&scene)?;
-        let name = free_name(pdf, &scene.streams[0].resources, Category::Font, "EdF", font, 0);
-        let mut out = b"BT\n".to_vec();
-        put_name(&mut out, &name);
-        put(&mut out, &[1.0], "Tf");
-        put(&mut out, &[3.0], "Tr");
-        for line in lines {
-            put_scanned_line(&mut out, pdf, face, line, &to_page);
-        }
-        out.extend_from_slice(b"ET\n");
-        append(pdf, &scene, out, vec![NewResource { category: Category::Font, name, object: font }])?;
-    }
-    Ok(())
+    Ok(Some((face, font)))
 }
 
-fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &ocr::Line, to_page: &Affine) {
-    let (Some(first), Some(last)) = (line.words.first(), line.words.last()) else { return };
+/// Where a line that was read starts, with y up, how long it is, and its size.
+fn place_of(line: &ocr::Line) -> Option<(Affine, f64, f64)> {
+    let (first, last) = (line.words.first()?, line.words.last()?);
     let (dx, dy) = (last.end.0 - first.start.0, last.end.1 - first.start.1);
     let length = dx.hypot(dy);
     if length < 0.01 {
-        return;
+        return None;
     }
     let (ux, uy) = (dx / length, dy / length);
     // The height contains what is below the baseline.
     let below = 0.2 * line.height;
-    let start = (first.start.0 + uy * below, first.start.1 - ux * below);
-    let size = 0.9 * line.height;
-    let upright = Affine::new(ux * size, uy * size, uy * size, -ux * size, start.0, start.1);
-    put_matrix(out, &upright.then(to_page), "Tm");
+    let frame = Affine::new(ux, uy, uy, -ux, first.start.0 + uy * below, first.start.1 - ux * below);
+    Some((frame, length, 0.9 * line.height))
+}
+
+/// Text that nobody sees, on top of a picture that shows it. It can be found, and
+/// copied in other programs. Its places are in points of the page as displayed.
+fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &ocr::Line, to_page: &Affine) {
+    let Some((frame, _, size)) = place_of(line) else { return };
+    put_matrix(out, &Affine::scale(size, size).then(&frame).then(to_page), "Tm");
     for (i, word) in line.words.iter().enumerate() {
         let space = if i + 1 < line.words.len() { " " } else { "" };
         let glyphs: Vec<(u16, f64)> =

@@ -212,7 +212,7 @@ fn is_clean(pdf: &Pdf, page: ObjectId, area: &Bounds, engine: &Engine) -> bool {
 }
 
 /// The operator that shows a run, without the covered letters.
-fn without(scene: &Scene, run: &Run, covered: &[bool]) -> Vec<u8> {
+pub(super) fn without(scene: &Scene, run: &Run, covered: &[bool]) -> Vec<u8> {
     let ctx = &scene.streams[run.stream];
     let mut out = vec![];
     // These operators do more than showing text.

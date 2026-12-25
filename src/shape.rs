@@ -476,7 +476,8 @@ pub fn hit(scene: &Scene, p: Point, slack: f64) -> Option<Selection> {
         }
         path
     };
-    let picture = (0..scene.pictures.len()).rev().find(|i| quad_contains(&scene.quad(&Selection::Picture(*i)), p, slack));
+    let is_hit = |i: &usize| !scene.pictures[*i].is_patch && quad_contains(&scene.quad(&Selection::Picture(*i)), p, slack);
+    let picture = (0..scene.pictures.len()).rev().find(is_hit);
     // Lines are hard to hit exactly.
     let drawing = (0..scene.drawings.len()).rev().find(|i| covers(scene, *i, p, 2.0 * slack));
     match (picture, drawing) {

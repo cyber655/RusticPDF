@@ -44,7 +44,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Black out**: removes text and parts of pictures from the file for good, instead of just covering them.
 - **Passwords**: open protected PDFs, and add, change or remove a password.
 - **Search**: find text in the whole file.
-- **Scans**: recognize their text to make them searchable, right on your computer.
+- **Scans**: turn them into text that can be edited and searched, right on your computer.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.

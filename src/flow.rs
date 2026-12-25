@@ -687,6 +687,18 @@ pub fn spread(scene: &Scene, lines: &[usize], factor: f64) -> Vec<f64> {
     baselines(scene, lines).into_iter().map(|y| y * (factor - 1.0)).collect()
 }
 
+/// Whether a line stands on top of one that only a scan shows.
+fn is_above_scan(scene: &Scene, line: usize) -> bool {
+    let own = &scene.lines[line];
+    let Some(inverse) = own.frame.invert() else { return false };
+    let (x0, x1) = own.extent(&(0..own.units.len()));
+    scene.scanned_lines.iter().any(|l| {
+        let (from, to) = l.extent(&(0..l.units.len()));
+        let (a, b) = (inverse.apply(l.frame.apply((from, 0.0))), inverse.apply(l.frame.apply((to, 0.0))));
+        a.0 < x1 && b.0 > x0 && (-2.2 * own.size..-0.5 * own.size).contains(&((a.1 + b.1) / 2.0))
+    })
+}
+
 /// Part of the baseline that is on the page.
 fn page_extent(scene: &Scene, frame: &Affine) -> (f64, f64) {
     let b = &scene.page_box;
@@ -1068,6 +1080,11 @@ impl Flow {
             }
         }
         flow.limit = flow.limit.max(own.right);
+        if flow.lines.last().is_some_and(|l| is_above_scan(scene, *l)) {
+            // What a picture shows below cannot make way for another line.
+            flow.limit = (page_extent(scene, &scene.lines[line].frame).1 - 18.0).max(own.right);
+            flow.justified = false;
+        }
         if let Some(width) = scene.box_width(line) {
             flow.limit = flow.sides().0 + width;
         }

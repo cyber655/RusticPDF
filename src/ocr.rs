@@ -444,7 +444,8 @@ fn shares(old: usize, new: usize) -> Vec<(usize, Vec<f32>)> {
 /// A page that shows text only in pictures, if at all. It has everything that is
 /// needed to read it on another thread.
 pub struct Scan {
-    page: Vec<u8>,
+    /// A file with nothing but this page.
+    pub page: Vec<u8>,
     /// Of the picture to read, in pixels.
     size: [u32; 2],
     /// Pixels per point.
@@ -452,20 +453,22 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Returns nothing if the page has text already, or cannot be changed.
+    /// Returns nothing if the page has text already, or cannot be changed. Invisible
+    /// text from an earlier recognition does not count.
     pub fn of(pdf: &Pdf, scene: &Scene) -> Option<Scan> {
-        if !scene.lines.is_empty() || !scene.scanned.is_empty() || !scene.complete {
+        if !scene.lines.is_empty() || !scene.complete {
             return None;
         }
         let (w, h) = scene.page_box.size();
         let scale = (RESOLUTION / 72.0).min((MAX_PIXELS / (w * h)).sqrt());
         let size = [w, h].map(|v| (v * scale).round().max(1.0) as u32);
-        Some(Scan { page: pdf.single_page(scene.page), size, scale })
+        Some(Scan { page: pdf.page_without_marks(scene.page), size, scale })
     }
 
     /// Everything the page says. This may take a second.
-    pub fn read(self, engine: &Engine, reader: &Reader) -> Result<Vec<Line>> {
+    pub fn read(&self, engine: &Engine, reader: &Reader) -> Result<Vec<Line>> {
         let Scan { page, size, scale } = self;
+        let (page, size) = (page.clone(), *size);
         let view = View { page_px: size.map(|v| v as f32), origin: [0.0; 2], size };
         let image = engine.run(move |p| p.render(&page, 0, view))?;
         let mut lines = reader.read(&Gray::from_rgba(size[0] as usize, size[1] as usize, &image.rgba))?;

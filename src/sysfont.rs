@@ -2,6 +2,7 @@
 //! a PDF font cannot draw.
 
 use crate::font::Style;
+use crate::geom::Point;
 use fontdb::{Database, ID};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -135,6 +136,21 @@ impl SystemFonts {
         self.faces.get(&id)?.as_ref()
     }
 
+    /// The outlines of some text.
+    pub fn outline(&self, id: ID, text: &str) -> Option<Outlined> {
+        let face = self.face(id)?.parsed();
+        let k = 1.0 / f64::from(face.units_per_em());
+        let mut pen = Outline { edges: vec![], start: (0.0, 0.0), last: (0.0, 0.0), x: 0.0, k };
+        let mut letters = vec![];
+        for c in text.chars() {
+            let glyph = face.glyph_index(c)?;
+            face.outline_glyph(glyph, &mut pen);
+            letters.push(std::mem::take(&mut pen.edges));
+            pen.x += f64::from(face.glyph_hor_advance(glyph)?) * k;
+        }
+        Some(Outlined { letters, width: pen.x })
+    }
+
     /// Glyph id and width (1/1000 em); remembers the glyph for embedding.
     pub fn use_char(&mut self, id: ID, c: char) -> Option<(u16, f64)> {
         let face = self.faces.get_mut(&id)?.as_mut()?;
@@ -145,6 +161,81 @@ impl SystemFonts {
         };
         face.used.insert(gid, c);
         Some((gid, width))
+    }
+}
+
+/// The shapes of some letters, in parts of the font size.
+pub struct Outlined {
+    /// Straight edges of each letter, where it is in the text.
+    pub letters: Vec<Vec<[Point; 2]>>,
+    pub width: f64,
+}
+
+impl Outlined {
+    pub fn edges(&self) -> Vec<[Point; 2]> {
+        self.letters.concat()
+    }
+}
+
+/// Draws these shapes.
+struct Outline {
+    edges: Vec<[Point; 2]>,
+    start: Point,
+    last: Point,
+    /// Where the letter starts.
+    x: f64,
+    /// Size of a unit of the font.
+    k: f64,
+}
+
+impl Outline {
+    fn place(&self, x: f32, y: f32) -> Point {
+        (self.x + f64::from(x) * self.k, f64::from(y) * self.k)
+    }
+
+    fn edge_to(&mut self, p: Point) {
+        self.edges.push([self.last, p]);
+        self.last = p;
+    }
+
+    /// A curve in a few straight pieces.
+    fn curve(&mut self, at: impl Fn(f64) -> Point) {
+        const PIECES: i32 = 5;
+        for i in 1..=PIECES {
+            self.edge_to(at(f64::from(i) / f64::from(PIECES)));
+        }
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.last = self.place(x, y);
+        self.start = self.last;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.edge_to(self.place(x, y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (a, b, c) = (self.last, self.place(x1, y1), self.place(x, y));
+        let at = |t: f64, side: fn(&Point) -> f64| {
+            (1.0 - t).powi(2) * side(&a) + 2.0 * t * (1.0 - t) * side(&b) + t * t * side(&c)
+        };
+        self.curve(|t| (at(t, |p| p.0), at(t, |p| p.1)));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (a, b, c, d) = (self.last, self.place(x1, y1), self.place(x2, y2), self.place(x, y));
+        let at = |t: f64, side: fn(&Point) -> f64| {
+            let r = 1.0 - t;
+            r * r * r * side(&a) + 3.0 * r * r * t * side(&b) + 3.0 * r * t * t * side(&c) + t * t * t * side(&d)
+        };
+        self.curve(|t| (at(t, |p| p.0), at(t, |p| p.1)));
+    }
+
+    fn close(&mut self) {
+        self.edge_to(self.start);
     }
 }
 

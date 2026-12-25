@@ -1,6 +1,6 @@
 //! The "Add" menu: new text, pictures, handwriting and shapes.
 
-use super::canvas::PlacedPage;
+use super::canvas::{Added, PlacedPage};
 use super::draw::Tool;
 use super::theme::{self, Sketch, icons};
 use super::{ACCENT, App, Selected};
@@ -166,7 +166,7 @@ impl App {
             let Some(line) = scene.lines.iter().position(|l| l.runs == [run]) else { continue };
             let units = 0..scene.lines[line].units.len();
             self.selected = Some(Selected { page, sel: Selection::Text { line, units } });
-            self.start_typing(None, Some((before, text)));
+            self.start_typing(None, Some((before, Added::New(text))));
             return;
         }
         if let Some(open) = &mut self.open {

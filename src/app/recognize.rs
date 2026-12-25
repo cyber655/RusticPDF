@@ -1,13 +1,16 @@
-//! Recognizing the text in scans, so that it can be found.
+//! Recognizing the text in scans, so that it can be edited and found.
 //!
 //! A thread reads one page after the other while the app can be used. The text of
 //! all pages is added at the end, as one change.
 
 use super::App;
 use super::sidebar::page_numbers;
-use crate::edit;
-use crate::ocr::{Line, Reader, Scan};
+use crate::document::Pdf;
+use crate::edit::{self, Shown, TracedPage};
+use crate::ocr::{Reader, Scan};
+use crate::pdfium::Engine;
 use crate::scene::Scene;
+use crate::sysfont::SystemFonts;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Sense, vec2};
 use lopdf::ObjectId;
@@ -27,16 +30,40 @@ pub(super) struct Recognition {
     done: Vec<Page>,
     failed: Option<anyhow::Error>,
     /// To the thread that reads. It ends when this is gone.
-    scans: Sender<Scan>,
+    scans: Sender<Job>,
     /// What it has read.
-    results: Receiver<Result<Vec<Line>>>,
+    results: Receiver<Result<TracedPage>>,
+}
+
+/// A page to read, and what has to be known to find out how its text looks.
+struct Job {
+    scan: Scan,
+    /// Of the page, in points.
+    size: (f64, f64),
+    sharpness: f64,
+}
+
+impl Job {
+    fn of(pdf: &Pdf, scene: &Scene) -> Option<Job> {
+        let scan = Scan::of(pdf, scene)?;
+        Some(Job { scan, size: scene.page_box.size(), sharpness: edit::sharpness(pdf, scene, None) })
+    }
+
+    fn run(self, engine: &Engine, reader: &Reader, fonts: &mut SystemFonts) -> Result<TracedPage> {
+        let lines = self.scan.read(engine, reader)?;
+        if lines.is_empty() {
+            return Ok(TracedPage::default());
+        }
+        let shown = Shown::page(self.scan.page, self.size, self.sharpness, engine)?;
+        Ok(edit::trace_page(&shown, lines, fonts))
+    }
 }
 
 /// A page that was read.
 struct Page {
     id: ObjectId,
     version: u64,
-    lines: Vec<Line>,
+    text: TracedPage,
 }
 
 impl Recognition {
@@ -60,13 +87,15 @@ impl App {
             Ok(reader) => reader,
             Err(e) => return self.error(e),
         };
-        let (scans, inbox) = channel::<Scan>();
+        let (scans, inbox) = channel::<Job>();
         let (send, results) = channel();
         let (ctx, engine) = (self.ctx.clone(), self.engine.clone());
         std::thread::spawn(move || {
-            for scan in inbox {
+            // Those of the document cannot be used here.
+            let mut fonts = SystemFonts::default();
+            for job in inbox {
                 // Nobody listens any more if it was canceled meanwhile.
-                let _ = send.send(scan.read(&engine, &reader));
+                let _ = send.send(job.run(&engine, &reader, &mut fonts));
                 ctx.request_repaint();
             }
         });
@@ -80,7 +109,7 @@ impl App {
         let Some(mut work) = self.recognition.take() else { return };
         if let Some((id, version)) = work.reading {
             match work.results.try_recv() {
-                Ok(Ok(lines)) => work.done.push(Page { id, version, lines }),
+                Ok(Ok(text)) => work.done.push(Page { id, version, text }),
                 Ok(Err(e)) => work.failed = Some(e.context(format!("Page {} could not be read", work.at()))),
                 Err(TryRecvError::Empty) => {
                     self.recognition = Some(work);
@@ -119,13 +148,13 @@ impl App {
                 continue;
             }
             let version = open.pdf.version(id);
-            let scan = match self.scenes.get(&id).filter(|(v, _)| *v == version) {
-                Some((_, scene)) => Scan::of(&open.pdf, scene),
-                None => Scan::of(&open.pdf, &Scene::build(&open.pdf, id, &self.engine.std_widths)),
+            let job = match self.scenes.get(&id).filter(|(v, _)| *v == version) {
+                Some((_, scene)) => Job::of(&open.pdf, scene),
+                None => Job::of(&open.pdf, &Scene::build(&open.pdf, id, &self.engine.std_widths)),
             };
-            if let Some(scan) = scan {
+            if let Some(job) = job {
                 // If the thread has ended, the missing result tells.
-                let _ = work.scans.send(scan);
+                let _ = work.scans.send(job);
                 work.reading = Some((id, version));
             }
         }
@@ -142,9 +171,9 @@ impl App {
     fn add_recognized(&mut self, work: Recognition) {
         let Some(open) = &mut self.open else { return };
         let was_read = !work.done.is_empty();
-        let pages: Vec<(ObjectId, Vec<Line>)> =
-            work.done.into_iter().filter(|p| !p.lines.is_empty()).map(|p| (p.id, p.lines)).collect();
-        if let Err(e) = edit::add_scanned_text(&mut open.pdf, &self.engine.std_widths, &pages) {
+        let has_text = |p: &Page| !p.text.lines.is_empty() || !p.text.unsure.is_empty();
+        let pages: Vec<(ObjectId, TracedPage)> = work.done.into_iter().filter(has_text).map(|p| (p.id, p.text)).collect();
+        if let Err(e) = edit::add_traced(&mut open.pdf, &self.engine.std_widths, &pages) {
             open.pdf.rollback();
             self.error(e);
             return;
@@ -152,12 +181,25 @@ impl App {
         let ids: HashSet<ObjectId> = pages.iter().map(|(id, _)| *id).collect();
         let numbers = page_numbers(open.pdf.pages(), &ids);
         open.pdf.commit_about("Recognize text", numbers);
-        match (work.failed, pages.len()) {
-            (Some(e), _) => self.error(e),
-            (None, 0) if was_read => self.notify("No text was found"),
-            (None, 0) => self.notify("All pages already have text"),
-            (None, 1) => self.confirm_success("Recognized the text of 1 page. Now it can be searched."),
-            (None, n) => self.confirm_success(format!("Recognized the text of {n} pages. Now it can be searched.")),
+        // What was selected may have been the scan.
+        self.selected = None;
+        let lines = pages.iter().map(|(_, p)| p.lines.len()).sum::<usize>();
+        let unsure = pages.iter().map(|(_, p)| p.unsure.len()).sum::<usize>();
+        let read = if pages.len() == 1 { "the text of 1 page".into() } else { format!("the text of {} pages", pages.len()) };
+        match work.failed {
+            Some(e) => self.error(e),
+            None if pages.is_empty() && was_read => self.notify("No text was found"),
+            None if pages.is_empty() && work.total == 1 => self.notify("This page already has text"),
+            None if pages.is_empty() => self.notify("These pages already have text"),
+            None if lines == 0 => self.notify(format!("Recognized {read}. It is too unclear to be edited, but can be searched.")),
+            None if unsure == 0 => self.confirm_success(format!("Recognized {read}. Now it can be edited.")),
+            None => {
+                let unsure = match unsure {
+                    1 => "1 unclear line stays as it was".into(),
+                    n => format!("{n} unclear lines stay as they were"),
+                };
+                self.confirm_success(format!("Recognized {read}. Now it can be edited, but {unsure}."));
+            }
         }
     }
 

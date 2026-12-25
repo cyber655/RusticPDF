@@ -53,6 +53,10 @@ pub const BREAK_MARK: &[u8] = b"EdBreak";
 /// and short lines do not show how wide theirs is.
 pub const BOX_MARK: &[u8] = b"EdBox";
 
+/// In pictures of paper on top of letters in a scan that have become real text.
+/// They belong to the scan, so they cannot be selected and never move.
+pub const PATCH: &[u8] = b"PdfEditor_Patch";
+
 /// The box some text is in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextBox {
@@ -178,6 +182,8 @@ pub struct Picture {
     pub op: usize,
     /// Unit square → page.
     pub matrix: Affine,
+    /// It only hides what a scan shows, see [`PATCH`].
+    pub is_patch: bool,
 }
 
 /// Lines, boxes and other shapes, or pieces of them, see [`Shape`].
@@ -247,7 +253,7 @@ pub struct Scene {
     pub runs: Vec<Run>,
     pub lines: Vec<Line>,
     /// Invisible text on top of a scanned page, which says what is in the picture.
-    /// It can only be found, not edited.
+    /// It can be found, but has to become real text to be edited.
     pub scanned: Vec<Run>,
     /// The lines of it.
     pub scanned_lines: Vec<Line>,
@@ -542,6 +548,11 @@ impl Scene {
         shape::hit(self, p, slack)
     }
 
+    /// The recognized line of a scan at a point (page space).
+    pub fn scanned_at(&self, p: Point) -> Option<usize> {
+        self.scanned_lines.iter().rposition(|l| quad_contains(&l.quad(), p, 0.0))
+    }
+
     /// Find an element again after it was transformed and the page rebuilt.
     pub fn follow(&self, before: &Scene, old: &Selection, m: &Affine) -> Option<Selection> {
         let find = |s: &Selection| self.find_near(s, &before.quad(s).map(|p| m.apply(p)));
@@ -730,6 +741,12 @@ impl Scene {
 }
 
 impl Line {
+    /// Outline of the whole line, in page space.
+    pub fn quad(&self) -> Quad {
+        let (x0, x1) = self.extent(&(0..self.units.len()));
+        quad_of(&self.frame, x0, self.descent * self.size, x1, self.ascent * self.size)
+    }
+
     pub fn extent(&self, units: &Range<usize>) -> (f64, f64) {
         let u = &self.units[units.clone()];
         let x0 = u.iter().map(|u| u.x0.min(u.x1)).fold(f64::MAX, f64::min);
@@ -926,7 +943,7 @@ impl Builder<'_> {
                 b"sc" | b"scn" => g.fill.color = color_of(op, g.fill.scale),
                 b"SC" | b"SCN" => g.stroke.color = color_of(op, g.stroke.scale),
                 b"sh" => self.drawing(me, oi..oi + 1, None, &g),
-                b"BI" => self.picture(me, oi, &g),
+                b"BI" => self.picture(me, oi, &g, false),
                 b"Do" => self.x_object(me, oi, op, &g, depth),
                 _ => {}
             }
@@ -1000,10 +1017,10 @@ impl Builder<'_> {
         Some(end)
     }
 
-    fn picture(&mut self, stream: usize, op: usize, g: &Gfx) {
+    fn picture(&mut self, stream: usize, op: usize, g: &Gfx, is_patch: bool) {
         let is_visible = g.clip.shows(&quad_of(&g.ctm, 0.0, 0.0, 1.0, 1.0));
         let list = if is_visible { &mut self.scene.pictures } else { &mut self.scene.hidden_pictures };
-        list.push(Picture { stream, op, matrix: g.ctm });
+        list.push(Picture { stream, op, matrix: g.ctm, is_patch });
     }
 
     /// The color after choosing a color space.
@@ -1046,7 +1063,7 @@ impl Builder<'_> {
         let Object::Stream(s) = doc.deref(entry) else { return };
         match name_of(doc.look(&s.dict, b"Subtype")).as_deref() {
             Some("Image") => {
-                self.picture(me, oi, g);
+                self.picture(me, oi, g, s.dict.has(PATCH));
             }
             Some("Form") if depth < MAX_FORM_DEPTH && self.scene.streams.len() < MAX_STREAMS => {
                 let Some(data) = doc.stream_data(entry) else {

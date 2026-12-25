@@ -5211,7 +5211,7 @@ fn the_search_follows_changes_of_the_text() {
 // ---- recognizing text ----------------------------------------------------
 
 #[test]
-fn text_in_scans_can_be_found_once_it_is_recognized() {
+fn scans_become_text_that_can_be_found_and_edited() {
     // A page that shows another one as a picture.
     let original = Pdf::open_path(&fixture("chrome.pdf"), &ENGINE).unwrap();
     let bytes = original.single_page(original.pages()[0]);
@@ -5242,16 +5242,17 @@ fn text_in_scans_can_be_found_once_it_is_recognized() {
     search_for(&mut h, "brown fox jumps");
     assert!(h.query_by_label("Not found").is_some());
     recognize(&mut h);
-    assert_eq!(app(&mut h).message_text(), Some("Recognized the text of 1 page. Now it can be searched."));
+    assert_eq!(app(&mut h).message_text(), Some("Recognized the text of 1 page. Now it can be edited."));
     shot(&mut h, "recognized");
     assert!(h.query_by_label("1 of 1").is_some());
-    assert!(lines(&mut h, 0).is_empty(), "the text is invisible");
+    assert!(lines(&mut h, 0).iter().any(|l| l.contains("Quarterly report")));
     recognize(&mut h);
-    assert_eq!(app(&mut h).message_text(), Some("All pages already have text"));
+    assert_eq!(app(&mut h).message_text(), Some("This page already has text"));
     // It is a single change.
     app(&mut h).undo();
     settle(&mut h);
     assert!(h.query_by_label("1 of 1").is_none());
+    assert!(lines(&mut h, 0).is_empty());
 }
 
 // ---- turning pages -------------------------------------------------------

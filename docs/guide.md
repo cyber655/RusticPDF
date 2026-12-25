@@ -101,11 +101,16 @@ same way.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
 recognized. <kbd>Esc</kbd> closes the search.
 
-**Recognizing text in scans.** “Recognize Text in Scans” in the menu “Edit” reads all pages that have no text yet and puts
-invisible text on top of them. They look the same as before, but the search finds the text, and after saving, other programs can
-find and copy it, too. Nothing leaves your computer. You can go on working meanwhile, and undo removes the text of all pages at
-once. It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting. The text cannot be edited,
-because it is only a picture.
+**Turning scans into text.** “Recognize Text in Scans” in the menu “Edit” reads all scanned pages and makes real text of them,
+which can be edited, searched and copied like any other. Pages that have text are left out.
+
+- The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. It looks
+  sharper than before. The paper, lines, stamps and pictures stay.
+- Check numbers and names: a letter that was misread is now in the text.
+- Lines that are too unclear stay a picture. The search finds them, and a double click makes text of them, too.
+- The old letters are only covered, so they are still in the file. To remove something for good, black it out.
+- Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
+- It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
 

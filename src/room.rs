@@ -7,8 +7,8 @@
 
 use crate::document::{Pdf, Resolve, num_of};
 use crate::flow::piece;
-use crate::geom::{Affine, Quad};
-use crate::scene::{Bounds, Line, OpRef, Scene};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_contains};
+use crate::scene::{Bounds, Line, OpRef, Picture, Scene};
 use lopdf::{Dictionary, Object};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -200,8 +200,14 @@ impl<'a> Page<'a> {
         for (i, l) in scene.lines.iter().enumerate() {
             add(scene.runs[l.runs[0]].stream, Element::Line(i), line_area(l, &self.inverse));
         }
+        // A scan stays where it is, and so does what hides the old letters there.
+        let quad = |p: &Picture| crate::geom::quad_of(&p.matrix, 0.0, 0.0, 1.0, 1.0);
+        let patched: Vec<Point> = scene.pictures.iter().filter(|p| p.is_patch).map(|p| quad_center(&quad(p))).collect();
         for (i, p) in scene.pictures.iter().enumerate() {
-            let quad = crate::geom::quad_of(&p.matrix, 0.0, 0.0, 1.0, 1.0);
+            let quad = quad(p);
+            if p.is_patch || patched.iter().any(|at| quad_contains(&quad, *at, 0.0)) {
+                continue;
+            }
             add(p.stream, Element::Picture(i), seen_from(&self.inverse, &quad));
         }
         for (i, d) in scene.drawings.iter().enumerate().filter(|(_, d)| d.is_visible()) {

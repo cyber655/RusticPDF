@@ -15,6 +15,7 @@ pub const ENDINGS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 /// Turned or converted photos are packed again with this quality (percent).
 const QUALITY: u8 = 93;
 
+#[derive(Clone)]
 pub struct NewPicture {
     pub width: u32,
     pub height: u32,
@@ -68,18 +69,23 @@ impl NewPicture {
         let [width, height] = image.size;
         let rgb: Vec<u8> = image.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         let image = image::RgbImage::from_raw(width, height, rgb).context("The picture is damaged")?;
-        let mut exact = Stream::new(Dictionary::new(), image.as_raw().clone());
-        let _ = exact.compress();
-        let mut data = vec![];
-        JpegEncoder::new_with_quality(&mut data, QUALITY).encode_image(&image)?;
-        // Text and drawings are smaller without that, and stay sharp.
-        if 2 * data.len() < exact.content.len() {
-            return Ok(NewPicture { width, height, gray: false, data, jpeg: true, alpha: None, profile: None });
-        }
-        Ok(NewPicture::from_pixels(&image.into(), None))
+        Ok(NewPicture::from_pixels(&image.into(), None).packed(QUALITY))
     }
 
-    fn from_pixels(image: &DynamicImage, profile: Option<Vec<u8>>) -> NewPicture {
+    /// As a photo, if that is much smaller. Text and drawings are not, and stay sharp.
+    pub(crate) fn packed(self, quality: u8) -> NewPicture {
+        if self.jpeg {
+            return self;
+        }
+        let mut exact = Stream::new(Dictionary::new(), self.data.clone());
+        let _ = exact.compress();
+        let mut data = vec![];
+        let colors = if self.gray { ExtendedColorType::L8 } else { ExtendedColorType::Rgb8 };
+        let packed = JpegEncoder::new_with_quality(&mut data, quality).encode(&self.data, self.width, self.height, colors);
+        if packed.is_ok() && 2 * data.len() < exact.content.len() { NewPicture { data, jpeg: true, ..self } } else { self }
+    }
+
+    pub(crate) fn from_pixels(image: &DynamicImage, profile: Option<Vec<u8>>) -> NewPicture {
         let (width, height) = (image.width(), image.height());
         let alpha = image.color().has_alpha().then(|| image.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<u8>>());
         let alpha = alpha.filter(|a| a.iter().any(|v| *v < 255));
