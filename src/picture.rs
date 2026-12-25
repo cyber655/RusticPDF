@@ -13,7 +13,7 @@ use std::io::Cursor;
 pub const ENDINGS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 /// Turned or converted photos are packed again with this quality (percent).
-const QUALITY: u8 = 93;
+pub(crate) const QUALITY: u8 = 93;
 
 #[derive(Clone)]
 pub struct NewPicture {

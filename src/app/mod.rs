@@ -41,7 +41,7 @@ use canvas::{CanvasState, Ending, TextEditor};
 use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
 use lopdf::ObjectId;
 pub use settings::Settings;
-use sidebar::SidebarState;
+use sidebar::{SidebarState, count_of};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -168,6 +168,8 @@ pub struct App {
     chosen: Option<commands::Command>,
     /// Where a menu wants the next content to go instead of to the pointer.
     paste_target: Option<clipboard::Target>,
+    copied_pages: Option<clipboard::CopiedPages>,
+    copied_picture: Option<clipboard::CopiedPicture>,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
     /// The same for the page number and the zoom in the toolbar.
@@ -264,6 +266,8 @@ impl App {
             menus_in_window: !cfg!(target_os = "macos"),
             chosen: None,
             paste_target: None,
+            copied_pages: None,
+            copied_picture: None,
             typing: None,
             toolbar_typed: None,
             font_search: String::new(),
@@ -564,12 +568,9 @@ impl App {
         if added.is_empty() {
             return;
         }
-        let n = added.len();
-        let pages = if n == 1 { "1 page".into() } else { format!("{n} pages") };
+        let pages = count_of(added.len());
         open.pdf.commit_about("Insert pages", format!("{pages} from {}", names.join(", ")));
-        self.selected = None;
-        self.canvas.go_to = Some(added[0]);
-        self.sidebar.select(added);
+        self.show_added(added);
         // Do not hide the error of a file that failed next to one that worked.
         if self.message.as_ref().is_none_or(|m| m.kind != MessageKind::Error) || names.len() == paths.len() {
             self.notify(format!("Added {pages} from {}", names.join(", ")));
@@ -691,8 +692,8 @@ impl App {
             }
             return;
         }
-        // A picture cannot go into the text that is being typed, so it ends that.
-        if self.editor.is_some() && !in_number && self.paste_picture() {
+        // Pictures and pages cannot go into the text that is being typed, so they end that.
+        if self.editor.is_some() && !in_number && (self.paste_picture() || self.paste_pages()) {
             return;
         }
         if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || in_number {

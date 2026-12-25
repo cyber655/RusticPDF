@@ -1,5 +1,6 @@
 //! Page list: select, reorder, turn, add and delete pages, and drop other PDFs in.
 
+use super::clipboard::CopiedPages;
 use super::page_size::{SizeEntry, size_entries};
 use super::theme::{self, Side, icons};
 use super::{App, platform};
@@ -99,6 +100,8 @@ enum MenuEntry {
     /// Clockwise, in degrees.
     RotatePages(i64),
     AddPageAfter(ObjectId, SizeEntry),
+    CopyPages,
+    PastePages,
 }
 
 /// Height of the page number below a page.
@@ -136,7 +139,19 @@ pub(super) fn page_numbers(pages: &[ObjectId], ids: &HashSet<ObjectId>) -> Strin
     format!("{name} {}", runs.iter().map(run).collect::<Vec<_>>().join(", "))
 }
 
+/// "1 page" or "3 pages".
+pub(super) fn count_of(pages: usize) -> String {
+    if pages == 1 { "1 page".into() } else { format!("{pages} pages") }
+}
+
 impl App {
+    /// Go to pages that were just added, and select them in the list.
+    pub(super) fn show_added(&mut self, pages: Vec<ObjectId>) {
+        self.selected = None;
+        self.canvas.go_to = pages.first().copied();
+        self.sidebar.select(pages);
+    }
+
     pub(super) fn delete_pages(&mut self) {
         self.finish_edits();
         let Some(open) = &mut self.open else { return };
@@ -148,10 +163,9 @@ impl App {
         let numbers = page_numbers(open.pdf.pages(), &ids);
         match open.pdf.delete_pages(&ids) {
             Ok(()) => {
-                let n = ids.len();
                 open.pdf.commit_about("Delete pages", numbers);
                 self.selected = None;
-                self.notify(if n == 1 { "Deleted 1 page".into() } else { format!("Deleted {n} pages") });
+                self.notify(format!("Deleted {}", count_of(ids.len())));
             }
             Err(e) => self.error(e),
         }
@@ -361,7 +375,8 @@ impl App {
                 input.menu_opened = true;
             }
             theme::context_menu(&r).show(|ui| {
-                if let Some(entry) = page_menu(ui, page, self.sidebar.selected.len(), pages.len()) {
+                let copied = self.copied_pages.as_ref().map(CopiedPages::count);
+                if let Some(entry) = page_menu(ui, page, self.sidebar.selected.len(), pages.len(), copied) {
                     input.chosen = Some(entry);
                     ui.close();
                 }
@@ -424,6 +439,8 @@ impl App {
             Some(MenuEntry::DeletePages) => self.delete_pages(),
             Some(MenuEntry::RotatePages(degrees)) => self.rotate_pages(degrees),
             Some(MenuEntry::AddPageAfter(page, size)) => self.add_page_after(page, size),
+            Some(MenuEntry::CopyPages) => self.copy_pages(),
+            Some(MenuEntry::PastePages) => self.insert_copied_pages(),
             None => {}
         }
         if let Some(page) = input.clicked {
@@ -499,16 +516,23 @@ fn top_after_resize(before: &[Vec2], after: &[Vec2], top: f32, view: f32, curren
     (new_y + part * new_height - on_screen).clamp(0.0, (end - view).max(0.0))
 }
 
-fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize) -> Option<MenuEntry> {
+/// `copied`: how many pages can be pasted, if any.
+fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied: Option<usize>) -> Option<MenuEntry> {
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
     let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
     let delete = delete.on_disabled_hover_text("A PDF needs at least one page.").clicked();
     let pages = if selected > 1 { format!("{selected} pages") } else { "page".into() };
+    let copy = ui.button(format!("Copy {pages}")).clicked();
+    let paste = copied.is_some_and(|n| ui.button(format!("Paste {} after this", count_of(n))).clicked());
     let left = ui.button(format!("Rotate {pages} left")).clicked();
     let right = ui.button(format!("Rotate {pages} right")).clicked();
     let size = ui.menu_button("Add empty page", size_entries).inner.flatten();
     if delete {
         Some(MenuEntry::DeletePages)
+    } else if copy {
+        Some(MenuEntry::CopyPages)
+    } else if paste {
+        Some(MenuEntry::PastePages)
     } else if left || right {
         Some(MenuEntry::RotatePages(if left { -90 } else { 90 }))
     } else {

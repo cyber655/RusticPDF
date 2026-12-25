@@ -14,7 +14,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>P</kbd> | Print |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find text; <kbd>Enter</kbd> goes to the next place, <kbd>⇧</kbd> <kbd>Enter</kbd> to the one before |
 | <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo; the last line while writing by hand |
-| <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text / Paste text or a picture |
+| <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text, a picture or the pages selected in the list / Paste text, a picture or pages |
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |
 | <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
 | <kbd>Esc</kbd> | Discard what was typed, written by hand or is being drawn |
@@ -37,6 +37,10 @@ The plus opens a new tab with the start page. The next file you open or create t
 
 **New documents.** “Create blank document” on the start page, or “New” in the menu “File”, starts a PDF with one empty A4 page.
 You choose its name and folder when you save it. Pages of other sizes can be added, see “Pages”.
+
+**Copying from one tab to another.** Text: select it, press <kbd>⌘</kbd> <kbd>C</kbd>, go to the other tab and press <kbd>⌘</kbd>
+<kbd>V</kbd>. Pages: do the same after clicking them in the list on the left, several with <kbd>⌘</kbd> or <kbd>⇧</kbd>. They go
+after the pages selected there, or else after the one in view. A right-click in the list has both, too.
 
 **Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
 (the default), the whole paragraph is one text box, and words also move up again when there is room.
@@ -66,6 +70,8 @@ fits goes to a new page right after this one. A box or table frame *around* the 
 “Move what is below down” in the panel on the right turns this off.
 
 **Copy and paste** also works with a right-click. It copies the marked text, or else the selected paragraph, line or word.
+A selected picture or shape is copied as a picture of its box, with everything you see in there, such as a logo and its background.
+Pasted into the same or another PDF, it is as large as before; it can also go into other programs.
 Pasting puts text where the pointer is: into the text there, or as new text. A picture copied in another program, such as
 Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
 

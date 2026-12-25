@@ -690,6 +690,15 @@ impl Pdf {
         self.set(page, dict);
     }
 
+    /// A document of its own with only these pages, as they are now.
+    pub fn extract(&self, ids: &HashSet<ObjectId>) -> Result<Pdf> {
+        let mut copy = Self::from_document(self.finished()?, false)?;
+        let others: HashSet<ObjectId> = copy.pages.iter().copied().filter(|p| !ids.contains(p)).collect();
+        copy.delete_pages(&others)?;
+        // Once more, without what only the other pages needed.
+        Self::from_document(copy.finished()?, false)
+    }
+
     /// Insert all pages of another document. Returns the new page ids.
     pub fn insert_document(&mut self, other: &Pdf, at: usize) -> Vec<ObjectId> {
         let mut copy = Copier::new(&other.doc, &other.page_nodes);
@@ -728,8 +737,10 @@ impl Pdf {
             Some(Object::Dictionary(d)) => d.clone(),
             _ => Dictionary::new(),
         };
+        // Those of deleted pages are empty.
+        let is_there = |doc: &Document, o: &Object| !matches!(doc.deref(o), Object::Null);
         let fields = |doc: &Document, d: &Dictionary| match doc.look(d, b"Fields") {
-            Some(Object::Array(a)) => a.clone(),
+            Some(Object::Array(a)) => a.iter().filter(|o| is_there(doc, o)).cloned().collect(),
             _ => vec![],
         };
         let all = [fields(&self.doc, &form), fields(&self.doc, &theirs)].concat();

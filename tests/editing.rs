@@ -316,6 +316,25 @@ fn pages_are_inserted_moved_and_deleted() {
 }
 
 #[test]
+fn a_copied_page_brings_only_what_is_on_it() {
+    let source = open(FORMS);
+    let second = source.pages()[1];
+    let copy = source.extract(&HashSet::from([second])).unwrap();
+    assert_eq!(copy.pages(), [second]);
+    assert!(!source.is_dirty() && source.pages().len() == 2);
+    let mut pdf = open(CHROME);
+    pdf.insert_document(&copy, 1);
+    pdf.commit("Paste pages");
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!(saved.pages().len(), 2);
+    assert_eq!(diff(&saved, 1, &shot(&source, 1), &shot(&saved, 1), &[]), 0);
+    for doc in [&copy.doc, &saved.doc] {
+        let has_other = |o| doc.stream_data(o).is_some_and(|d| d.windows(8).any(|w| w == b"standard"));
+        assert!(!doc.objects.values().any(has_other), "the other page came along");
+    }
+}
+
+#[test]
 fn an_empty_page_can_be_written_on_and_saved() {
     let mut pdf = open(FORMS);
     let first = pdf.pages()[0];

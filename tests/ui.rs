@@ -509,6 +509,40 @@ fn a_tab_stays_where_it_was_scrolled() {
 }
 
 #[test]
+fn text_and_pages_are_copied_into_another_tab() {
+    let mut h = start(Some("chrome.pdf"));
+    open_second(&mut h, "forms_and_clips.pdf");
+    go_to_tab(&mut h, Key::Num1);
+    let title = word(&mut h, "Quarterly");
+    click(&mut h, title);
+    let text = copy(&mut h, false).unwrap();
+    go_to_tab(&mut h, Key::Num2);
+    // Into the middle of the page, because the pointer is not on it.
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    h.event(Event::Paste(text));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    let now = lines(&mut h, 0);
+    assert!(now.iter().any(|l| l.contains("Quarterly report")), "{now:#?}");
+
+    // The page is copied the way it is now, although it is not saved.
+    settle(&mut h);
+    let first = thumb(&mut h, 1);
+    click(&mut h, first);
+    let marker = copy(&mut h, false).unwrap();
+    assert_eq!(marker, "Page 1 of “forms_and_clips.pdf”");
+    go_to_tab(&mut h, Key::Num1);
+    h.event(Event::Paste(marker));
+    settle(&mut h);
+    shot(&mut h, "tabs_pasted_page");
+    assert_eq!(page_count(&mut h), 2);
+    assert_eq!(lines(&mut h, 1), now);
+    app(&mut h).undo();
+    assert!(page_count(&mut h) == 1 && !dirty(&mut h), "one undo step");
+}
+
+#[test]
 fn a_new_tab_shows_the_start_page() {
     let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
     let mut h = start(Some("chrome.pdf"));
@@ -3381,11 +3415,36 @@ fn a_placeholder_next_to_a_picture_is_not_pasted_as_text() {
 }
 
 #[test]
-fn copying_something_else_says_why_not() {
-    let mut h = start(Some("chrome.pdf"));
-    select_picture(&mut h);
+fn a_picture_is_copied_with_everything_in_its_box() {
+    let mut h = open_paragraph("copy_box", 0, &PARAGRAPH);
+    let few = word(&mut h, "few");
+    h.event(Event::PointerMoved(few));
+    h.step();
+    paste_picture(&mut h);
+    // One half of it is see-through, with letters behind it.
     assert_eq!(copy(&mut h, false), None);
-    assert_eq!(app(&mut h).message_text(), Some("Only text can be copied"));
+    let image = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyImage(image) => Some(image.clone()),
+        _ => None,
+    });
+    let image = image.expect("nothing was copied");
+    assert_eq!(image.resolution()[0], 625, "150 points, sharp enough to print them");
+    assert!(image.pixels().iter().any(|p| p.r() > 200 && p.g() < 60), "the picture");
+    assert!(image.pixels().iter().any(|p| p.r() < 60 && p.g() < 60 && p.b() < 60), "the letters");
+
+    // In another file, it is as large as it was.
+    open_second(&mut h, "chrome.pdf");
+    h.event(Event::PasteImage(Arc::new(image)));
+    settle(&mut h);
+    shot(&mut h, "copied_box");
+    let (_, width) = last_picture(&mut h, 0);
+    assert!((width - 150.0).abs() < 0.5, "{width}");
+    // The menu of a right-click has it, too.
+    app(&mut h).undo();
+    settle(&mut h);
+    let (at, ..) = select_picture(&mut h);
+    right_click(&mut h, at);
+    assert!(h.query_by_label_contains("Copy").is_some());
 }
 
 // ---- line spacing --------------------------------------------------------

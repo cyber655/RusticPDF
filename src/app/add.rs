@@ -60,20 +60,22 @@ impl App {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(NewPicture::read);
         let read = read.with_context(|| format!("Could not add “{name}”"));
-        self.place_picture(read, name, None);
+        self.place_picture(read, name, None, None);
     }
 
     /// Put a picture on the page, with its middle at a screen position or else
-    /// in the middle of what is visible of the current page.
+    /// in the middle of what is visible of the current page. Without a size in
+    /// points, that depends on its pixels.
     pub(super) fn place_picture(
         &mut self,
         picture: anyhow::Result<NewPicture>,
         name: String,
         at: Option<(Pos2, PlacedPage)>,
+        size: Option<(f64, f64)>,
     ) {
         self.finish_edits();
         self.placing_text = false;
-        if let Err(e) = picture.and_then(|p| self.try_place_picture(p, name, at)) {
+        if let Err(e) = picture.and_then(|p| self.try_place_picture(p, name, at, size)) {
             if let Some(open) = &mut self.open {
                 open.pdf.rollback();
             }
@@ -86,6 +88,7 @@ impl App {
         picture: NewPicture,
         name: String,
         at: Option<(Pos2, PlacedPage)>,
+        size: Option<(f64, f64)>,
     ) -> anyhow::Result<()> {
         let at = at.or_else(|| self.middle_of_view());
         let current = self.open.as_ref().and_then(|o| o.pdf.pages().get(self.current_index()).copied());
@@ -93,17 +96,19 @@ impl App {
         let Some(scene) = self.scene(page) else { return Ok(()) };
 
         let (width, height) = scene.page_box.size();
-        let natural = [picture.width, picture.height].map(|v| v.max(1) as f64 * POINTS_PER_PIXEL);
-        let k = (width * MAX_PART / natural[0]).min(height * MAX_PART / natural[1]).min(1.0);
-        let size = (natural[0] * k, natural[1] * k);
+        let part = if size.is_some() { 1.0 } else { MAX_PART };
+        let points = |pixels: u32| pixels.max(1) as f64 * POINTS_PER_PIXEL;
+        let natural = size.unwrap_or_else(|| (points(picture.width), points(picture.height)));
+        let k = (width * part / natural.0).min(height * part / natural.1).min(1.0);
+        let size = (natural.0 * k, natural.1 * k);
         let middle = at.map(|(pos, page)| {
             let v = (pos - page.rect.min) / self.canvas.zoom;
             (v.x as f64, v.y as f64)
         });
         let middle = middle.unwrap_or((width / 2.0, height / 2.0));
         let at = (
-            (middle.0 - size.0 / 2.0).clamp(0.0, width - size.0),
-            (middle.1 - size.1 / 2.0).clamp(0.0, height - size.1),
+            (middle.0 - size.0 / 2.0).clamp(0.0, (width - size.0).max(0.0)),
+            (middle.1 - size.1 / 2.0).clamp(0.0, (height - size.1).max(0.0)),
         );
         let Some(open) = &mut self.open else { return Ok(()) };
         edit::add_picture(&mut open.pdf, &scene, picture, at, size)?;

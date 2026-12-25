@@ -59,6 +59,8 @@ pub struct CanvasState {
     /// Where the menu of a right-click on an empty place was opened: on the
     /// screen, and the page there.
     pub paste_at: Option<(Pos2, PlacedPage)>,
+    /// That menu is about a picture or shape, which is selected.
+    pub can_copy: bool,
 }
 
 impl Default for CanvasState {
@@ -83,6 +85,7 @@ impl Default for CanvasState {
             places: vec![],
             area: Rect::ZERO,
             paste_at: None,
+            can_copy: false,
         }
     }
 }
@@ -1249,12 +1252,13 @@ impl App {
         if bg.secondary_clicked()
             && let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
         {
-            self.canvas.paste_at = None;
+            (self.canvas.paste_at, self.canvas.can_copy) = (None, false);
             if self.type_at(pos, page) {
                 self.text_menu(bg);
                 return;
             }
             self.canvas.paste_at = (self.can_paste)().then_some((pos, page));
+            self.canvas.can_copy = self.selected.is_some();
         }
         self.page_menu(bg);
 
