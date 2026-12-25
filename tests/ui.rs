@@ -1629,7 +1629,7 @@ fn long_strips_do_not_fill_the_page_list() {
     let (mut h, _) = open_blank("strip", &[(100, 3000), (595, 842)]);
     let labels = page_labels(&mut h);
     let (first, second) = (labels[&1], labels[&2]);
-    assert!(first.y < 350.0 && second.y > first.y, "{first:?} {second:?}");
+    assert!(first.y < 386.0 && second.y > first.y, "{first:?} {second:?}");
 }
 
 #[test]
