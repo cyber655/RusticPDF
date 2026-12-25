@@ -397,8 +397,9 @@ fn parts_that_only_pdfium_can_read_are_kept() {
     let with_length = format!("<</Length {}>>\nstream\n{content}\nendstream", content.len());
     let without_length = format!("<<>>\nstream\n{content}\nendstream");
     let font = "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding>>";
-    // A name must not contain a space.
-    let bad_font = "<</Type /Font /Subtype /Type1 /BaseFont /Times New,Roman /Encoding /WinAnsiEncoding>>";
+    // A name must not contain a space. What is before it has to be a standard font: PDFium
+    // draws the stand-in for an unknown one differently the second time.
+    let bad_font = "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman New /Encoding /WinAnsiEncoding>>";
     for (content, font) in [(&with_length, font), (&without_length, font), (&with_length, bad_font)] {
         let bytes = raw(&[
             "<</Type /Catalog /Pages 2 0 R>>",

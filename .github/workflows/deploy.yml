@@ -83,7 +83,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | perl .github/progress.pl
       - name: Tests
-        run: cargo test --locked 2>&1 | perl .github/progress.pl
+        # Shows everything that fails at once, not only the first file with an error.
+        run: cargo test --locked --no-fail-fast 2>&1 | perl .github/progress.pl
       - name: Package
         run: ${{ runner.os == 'macOS' && './bundle-macos.sh' || './bundle.sh' }} 2>&1 | perl .github/progress.pl
       - uses: actions/upload-artifact@v7
