@@ -231,7 +231,7 @@ impl App {
             Command::Cut => self.ctx.input_mut(|i| i.events.push(Event::Cut)),
             Command::Copy => self.ctx.input_mut(|i| i.events.push(Event::Copy)),
             Command::Find => self.start_search(),
-            Command::RecognizeText => self.recognize_text(),
+            Command::RecognizeText => self.recognize_all(),
             Command::RotateLeft => self.rotate_pages(-90),
             Command::RotateRight => self.rotate_pages(90),
             // The text comes back as an event.

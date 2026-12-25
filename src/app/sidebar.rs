@@ -11,7 +11,7 @@ use std::collections::HashSet;
 pub struct SidebarState {
     /// Folded away by the user. Every opened file starts with the list visible.
     folded: bool,
-    selected: HashSet<ObjectId>,
+    pub(super) selected: HashSet<ObjectId>,
     anchor: Option<ObjectId>,
     dragging: bool,
     /// The page list was used last, so the Delete key is meant for pages.

@@ -3,18 +3,18 @@
 //! A thread reads one page after the other while the app can be used. The text of
 //! all pages is added at the end, as one change.
 
-use super::App;
 use super::sidebar::page_numbers;
+use super::{App, theme};
 use crate::document::Pdf;
 use crate::edit::{self, Shown, TracedPage};
 use crate::ocr::{Reader, Scan};
 use crate::pdfium::Engine;
 use crate::scene::Scene;
 use crate::sysfont::SystemFonts;
-use anyhow::{Result, anyhow};
-use eframe::egui::{self, Align2, Sense, vec2};
+use anyhow::{Context, Result, anyhow, ensure};
+use eframe::egui::{self, Align2, Key, PopupCloseBehavior, Sense, TextEdit, Ui, WidgetInfo, vec2};
 use lopdf::ObjectId;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -77,12 +77,102 @@ impl Recognition {
     }
 }
 
+/// The page indexes for "2-6", or for several of these with commas in between. There
+/// is always a minus, also for a single page.
+fn page_indexes(typed: &str, count: usize) -> Result<BTreeSet<usize>> {
+    let typed = typed.replace('–', "-").split('-').map(str::trim).collect::<Vec<_>>().join("-");
+    let mut out = BTreeSet::new();
+    for part in typed.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+        let numbers = part.split_once('-').and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?)));
+        let (from, to) = numbers.with_context(|| format!("Type the pages with a minus, such as 1-{count}"))?;
+        let pages = from.min(to)..=from.max(to);
+        ensure!(*pages.start() >= 1 && *pages.end() <= count, "This file only has the pages 1-{count}");
+        out.extend(pages.map(|n| n - 1));
+    }
+    ensure!(!out.is_empty(), "Type the pages with a minus, such as 1-{count}");
+    Ok(out)
+}
+
 impl App {
-    /// Read all pages that have no text yet.
-    pub(super) fn recognize_text(&mut self) {
-        self.finish_edits();
+    /// The button for scans, and the choice of pages below it.
+    pub(super) fn scan_button(&mut self, ui: &mut Ui, with_icon: bool) {
+        let button = if with_icon { theme::quiet((theme::sketch(theme::Sketch::Scan), "OCR")) } else { theme::quiet("OCR") };
+        let is_ready = self.recognition.is_none();
+        let button = ui.add_enabled(is_ready, button).on_hover_text("Turn scanned pages into text that can be edited");
+        if button.clicked() {
+            self.finish_edits();
+            // Several pages that are selected in the list are most likely meant. A single
+            // one is just where the user is.
+            let selected = &self.sidebar.selected;
+            let open = self.open.as_ref().filter(|_| selected.len() > 1);
+            let numbers = open.map(|o| page_numbers(o.pdf.pages(), selected)).unwrap_or_default();
+            let numbers = numbers.trim_start_matches(|c: char| !c.is_ascii_digit()).split(", ").filter(|n| !n.is_empty());
+            let with_minus = |n: &str| if n.contains('–') { n.replace('–', "-") } else { format!("{n}-{n}") };
+            self.pages_to_scan = numbers.map(with_minus).collect::<Vec<_>>().join(", ");
+        }
+        let popup = theme::menu(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        popup.show(|ui| self.scan_menu(ui));
+    }
+
+    fn scan_menu(&mut self, ui: &mut Ui) {
         let Some(open) = &self.open else { return };
-        let waiting: VecDeque<ObjectId> = open.pdf.pages().iter().copied().collect();
+        let pages = open.pdf.pages();
+        let current = self.current_index().min(pages.len() - 1);
+        let mut chosen = None;
+        let mut wrong = None;
+        // From here to the end, unless something else is typed.
+        let rest = format!("{}-{}", current + 1, pages.len());
+        ui.set_width(236.0);
+        ui.weak("Turn scans into text");
+        ui.add_space(2.0);
+        if ui.button(format!("This page ({})", current + 1)).clicked() {
+            chosen = Some(vec![pages[current]]);
+        }
+        if ui.button(format!("All pages ({})", pages.len())).clicked() {
+            chosen = Some(pages.to_vec());
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(9.0);
+            ui.label("Pages");
+            let field = TextEdit::singleline(&mut self.pages_to_scan).hint_text(rest.clone());
+            let field = ui.add(field.desired_width(96.0).margin(vec2(8.0, 5.0)));
+            field.widget_info(|| {
+                let mut info = WidgetInfo::text_edit(true, "", &self.pages_to_scan, &rest);
+                info.label = Some("Pages to scan".into());
+                info
+            });
+            let typed = if self.pages_to_scan.trim().is_empty() { &rest } else { &self.pages_to_scan };
+            let is_entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if theme::primary(ui, "Start").clicked() || is_entered {
+                match page_indexes(typed, pages.len()) {
+                    Ok(indexes) => chosen = Some(indexes.into_iter().map(|i| pages[i]).collect()),
+                    Err(e) => {
+                        wrong = Some(e);
+                        field.request_focus();
+                    }
+                }
+            }
+        });
+        if let Some(e) = wrong {
+            self.error(e);
+        }
+        if let Some(pages) = chosen {
+            ui.close();
+            self.recognize_text(pages);
+        }
+    }
+
+    pub(super) fn recognize_all(&mut self) {
+        let pages = self.open.as_ref().map(|o| o.pdf.pages().to_vec());
+        self.recognize_text(pages.unwrap_or_default());
+    }
+
+    /// Read those of some pages that have no text yet.
+    fn recognize_text(&mut self, pages: Vec<ObjectId>) {
+        self.finish_edits();
+        let waiting = VecDeque::from(pages);
         let reader = match Reader::load() {
             Ok(reader) => reader,
             Err(e) => return self.error(e),
@@ -232,6 +322,23 @@ impl App {
         });
         if cancel {
             self.recognition = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_indexes;
+
+    #[test]
+    fn pages_to_scan_can_be_typed() {
+        let pages = |typed: &str| page_indexes(typed, 9).ok().map(|p| p.into_iter().collect::<Vec<_>>());
+        assert_eq!(pages("2-4"), Some(vec![1, 2, 3]));
+        assert_eq!(pages("9-9"), Some(vec![8]));
+        assert_eq!(pages("5-5, 2 – 3"), Some(vec![1, 2, 4]));
+        assert_eq!(pages("9-8"), Some(vec![7, 8]));
+        for wrong in ["", " , ", "5", "1-3, 5", "8-", "-3", "0-2", "3-10", "two", "1-2-3"] {
+            assert_eq!(pages(wrong), None, "{wrong}");
         }
     }
 }

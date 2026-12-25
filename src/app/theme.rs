@@ -277,6 +277,7 @@ pub enum Sketch {
     Arrow,
     Frame,
     BlackOut,
+    Scan,
 }
 
 impl Sketch {
@@ -295,6 +296,12 @@ impl Sketch {
             Sketch::Frame => vec![vec![(-0.7, -0.55), (0.7, -0.55), (0.7, 0.55), (-0.7, 0.55), (-0.7, -0.55)]],
             // Lines so close that they are an area.
             Sketch::BlackOut => (-3..=3).map(|i| vec![(-0.75, i as f32 * 0.13), (0.75, i as f32 * 0.13)]).collect(),
+            // The corners of a page with lines of text.
+            Sketch::Scan => {
+                let corner = |x: f32, y: f32| vec![(0.4 * x, 0.75 * y), (0.75 * x, 0.75 * y), (0.75 * x, 0.4 * y)];
+                let line = |y: f32, to: f32| vec![(-0.4, y), (to, y)];
+                vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), line(-0.2, 0.4), line(0.2, 0.15)]
+            }
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
         }
     }

@@ -115,6 +115,8 @@ pub struct App {
     search: Option<search::Search>,
     /// While the text in scans is being recognized.
     recognition: Option<recognize::Recognition>,
+    /// The numbers typed for that, such as "2-6".
+    pages_to_scan: String,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -203,6 +205,7 @@ impl App {
             drawing: None,
             search: None,
             recognition: None,
+            pages_to_scan: String::new(),
             granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),
@@ -755,6 +758,8 @@ impl App {
                     ui.add_space(6.0);
                 }
                 self.granularity_choice(ui);
+                ui.add_space(4.0);
+                self.scan_button(ui, show_names);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Stays on until the user zooms or clicks it again.
                     let fitting = has_file && self.canvas.fit;

@@ -5227,9 +5227,10 @@ fn scans_become_text_that_can_be_found_and_edited() {
     let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
     rusticpdf::edit::add_picture(pdf, &empty, picture, (0.0, 0.0), (612.0, 792.0)).unwrap();
     pdf.commit("Scan");
-    let (send, _) = app(&mut h).connect_menu();
-    let recognize = |h: &mut Ui| {
-        send.send(Command::RecognizeText).unwrap();
+    let recognize = |h: &mut Ui, choice: &str| {
+        h.get_by_label("OCR").click();
+        settle(h);
+        h.get_by_label(choice).click();
         // Slow computers need longer than for drawing.
         for _ in 0..20 {
             settle(h);
@@ -5241,12 +5242,12 @@ fn scans_become_text_that_can_be_found_and_edited() {
 
     search_for(&mut h, "brown fox jumps");
     assert!(h.query_by_label("Not found").is_some());
-    recognize(&mut h);
+    recognize(&mut h, "This page (1)");
     assert_eq!(app(&mut h).message_text(), Some("Recognized the text of 1 page. Now it can be edited."));
     shot(&mut h, "recognized");
     assert!(h.query_by_label("1 of 1").is_some());
     assert!(lines(&mut h, 0).iter().any(|l| l.contains("Quarterly report")));
-    recognize(&mut h);
+    recognize(&mut h, "All pages (1)");
     assert_eq!(app(&mut h).message_text(), Some("This page already has text"));
     // It is a single change.
     app(&mut h).undo();

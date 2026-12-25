@@ -101,8 +101,10 @@ same way.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
 recognized. <kbd>Esc</kbd> closes the search.
 
-**Turning scans into text.** “Recognize Text in Scans” in the menu “Edit” reads all scanned pages and makes real text of them,
-which can be edited, searched and copied like any other. Pages that have text are left out.
+**Turning scans into text.** “OCR” in the toolbar reads scanned pages and makes real text of them, which can be edited, searched
+and copied like any other. Choose this page, all pages, or type the first and last one with a minus, such as `2-6`, or several of
+these, such as `1-3, 5-5`. An empty field stands for the page in view and all after it. If several pages are selected in the
+list, they are already filled in. Pages that have text are left out. “Recognize Text in Scans” in the menu “Edit” reads all pages.
 
 - The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. It looks
   sharper than before. The paper, lines, stamps and pictures stay.
