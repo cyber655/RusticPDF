@@ -39,6 +39,8 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Scans (OCR)**: turn them into real text that can be edited and searched. Nothing leaves your computer.
 - **Mark text**: highlight it in four colors, or strike it through.
 - **Pictures**: add, move and resize them. Copy one in Word or another program and paste it right onto the page.
+- **Select an area**: hold Shift and drag over the page. Text, pictures and shapes in there can be moved, turned, resized,
+  copied or deleted together.
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
 - **Lines, arrows and boxes**: draw new ones, or move, resize, recolor or delete them.
 - **Forms**: fill in fields, tick boxes and choose from lists.
@@ -48,9 +50,9 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Private**: your files never leave your computer. Scripts in PDFs do not run, and deleted pages do not stay hidden in the file.
 - **Search**: find text in the whole file.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
-- **Tabs**: open several PDFs in one window.
+- **Tabs**: open several PDFs in one window, each with its own changes and zoom.
 - **Copy and paste**: text keeps its original look, or matches the page if you prefer. Pages, pictures and shapes can be
-  copied, too, also from one PDF to another. Hold Shift and drag to take everything in an area at once.
+  copied, too, also from one PDF to another.
 - **New documents**: start with an empty page.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.
