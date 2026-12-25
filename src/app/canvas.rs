@@ -1456,6 +1456,10 @@ impl App {
                     let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
                     ui.painter().add(Shape::closed_line(points.to_vec(), stroke));
                 }
+                // All of it can be dragged, also where there is nothing between its parts.
+                if self.has_group() && matches!(over_handle, Some(Drag::Move { .. })) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
             }
         }
     }
@@ -1463,8 +1467,11 @@ impl App {
     /// Where they are now: a drag in this frame has moved them.
     fn paint_handles(&mut self, ui: &Ui, to_screen: &Affine) {
         let Some(p) = self.placement() else { return };
-        if self.selected.as_ref().is_some_and(|s| matches!(s.sel, Selection::Group(_))) {
+        if self.has_group() {
             self.paint_selected(ui, to_screen);
+            if matches!(self.canvas.drag, Some(Drag::Move { .. })) {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
         }
         let frame = self.selected_frame(&p.quad);
         let h = Handles::new(&p.quad, frame.as_ref(), to_screen, self.shape().map(|s| s.kind));

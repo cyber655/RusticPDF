@@ -95,7 +95,12 @@ impl App {
         }
     }
 
-    /// Whether several things are selected together at a screen position on a page.
+    /// Whether several things are selected together.
+    pub(super) fn has_group(&self) -> bool {
+        self.selected.as_ref().is_some_and(|s| matches!(s.sel, Selection::Group(_)))
+    }
+
+    /// The same, but only at a screen position on a page.
     pub(super) fn is_on_group(&mut self, pos: Pos2, page: PlacedPage) -> bool {
         self.finish_adjust();
         let Some(Selected { page: own, sel }) = self.selected.clone() else { return false };

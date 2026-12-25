@@ -81,7 +81,8 @@ Word, goes there too. If the pointer is not on a page, it goes to the middle of 
 
 **Selecting everything in an area.** Hold <kbd>⇧</kbd> and drag over the page. All text, pictures, lines, boxes and other shapes
 that the area touches are selected together, and of text as much as a click would select. At the edge of the window, the page scrolls along.
-All of it can be moved, turned, resized, deleted or copied at once. <kbd>⌘</kbd> <kbd>V</kbd> puts it on another page, or into another
+All of it can be moved, turned, resized, deleted or copied at once. To move it, drag anywhere inside of the frame, where the pointer
+is a hand. <kbd>⌘</kbd> <kbd>V</kbd> puts it on another page, or into another
 tab, the way it looked. With <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> only its text is pasted, to match the page. Other programs get
 the text or, if there is none, a picture. An area ends at the edge of its page. The background behind it, links, notes and
 form fields are not selected.

@@ -6224,6 +6224,13 @@ fn everything_in_an_area_is_deleted_and_moved_together() {
     assert!(!dirty(&mut h), "one undo step");
 
     mark_area(&mut h, (60.0, 120.0), (400.0, 300.0));
+    // A hand shows that it can be dragged, also where there is nothing between its parts.
+    for (x, y, icon) in [(230.0, 170.0, egui::CursorIcon::Grab), (400.0, 450.0, egui::CursorIcon::Default)] {
+        let at = on_page(&mut h, 0, x, y);
+        h.event(Event::PointerMoved(at));
+        h.step();
+        assert_eq!(h.output().platform_output.cursor_icon, icon, "{x} {y}");
+    }
     keys(&mut h, Key::ArrowRight, 3);
     settle(&mut h);
     let s = scene(&mut h, 0);
