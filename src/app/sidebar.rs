@@ -122,7 +122,7 @@ const SCROLL_SPEED: f32 = 700.0;
 const NEAR: f32 = 600.0;
 
 /// "Page 3" or "Pages 2, 5–7".
-fn page_numbers(pages: &[ObjectId], ids: &HashSet<ObjectId>) -> String {
+pub(super) fn page_numbers(pages: &[ObjectId], ids: &HashSet<ObjectId>) -> String {
     let mut runs: Vec<(usize, usize)> = vec![];
     for (i, _) in pages.iter().enumerate().filter(|(_, p)| ids.contains(p)) {
         match runs.last_mut() {

@@ -118,11 +118,12 @@ def main():
     (out / "Adobe Glyph List.txt").write_text(glyph_list(), encoding="utf-8")
     for font in sorted((ROOT / "assets/fonts").glob("*.txt")):
         shutil.copy(font, out / f"{font.stem} font.txt")
+    shutil.copy(ROOT / "assets/ocr/LICENSE.txt", out / "Pleias-OCR.txt")
     std = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copy(std, out / "Rust standard library.html")
     shutil.copytree(pdfium / "licenses", out / "PDFium", dirs_exist_ok=True)
     shutil.copy(pdfium / "LICENSE", out / "PDFium/LICENSE.txt")
-    print(f"Licenses of {count} Rust libraries, PDFium, the fonts and the Adobe Glyph List collected")
+    print(f"Licenses of {count} Rust libraries, PDFium, Pleias-OCR, the fonts and the Adobe Glyph List collected")
 
 
 main()

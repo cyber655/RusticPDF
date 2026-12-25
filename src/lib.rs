@@ -13,6 +13,7 @@
 //! * `picture`   – reads picture files to put them on a page
 //! * `font`      – decodes and encodes text for the fonts found in a PDF
 //! * `sysfont`   – embeds a matching system font when a PDF font lacks a letter
+//! * `ocr`       – reads the text in pictures of pages, such as scans
 //! * `pdfium`    – rendering only; it never edits the user's file
 //! * `print`     – the print dialog of the operating system
 //! * `menu`      – the menus at the top of the screen (macOS)
@@ -29,6 +30,7 @@ pub mod geom;
 pub mod lexer;
 #[cfg(target_os = "macos")]
 pub mod menu;
+pub mod ocr;
 pub mod pdfium;
 pub mod picture;
 pub mod print;

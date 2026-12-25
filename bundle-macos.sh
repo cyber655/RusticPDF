@@ -5,6 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.cargo/bin:$PATH"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+./fetch-ocr.sh
 cargo build --release
 # Built next to the old one and swapped in, because overwriting an app that is
 # still open would crash it.

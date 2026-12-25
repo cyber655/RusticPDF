@@ -29,6 +29,7 @@ pub enum Command {
     Paste,
     Delete,
     Find,
+    RecognizeText,
     RotateLeft,
     RotateRight,
     ZoomIn,
@@ -68,6 +69,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Delete", None, Command::Delete),
         Line,
         Entry("Find…", Some(FIND), Command::Find),
+        Entry("Recognize Text in Scans", None, Command::RecognizeText),
         Line,
         Entry("Rotate Page Left", Some(ROTATE_LEFT), Command::RotateLeft),
         Entry("Rotate Page Right", Some(ROTATE_RIGHT), Command::RotateRight),
@@ -112,6 +114,8 @@ pub struct State {
     busy: bool,
     /// It asks for a password, which many people paste.
     asks_for_password: bool,
+    /// One recognition at a time.
+    is_recognizing: bool,
     granularity: Granularity,
     make_room: bool,
     daily_updates: bool,
@@ -124,6 +128,7 @@ impl State {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
             Quit | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
+            RecognizeText if self.is_recognizing => false,
             _ => self.has_file && !self.busy,
         }
     }
@@ -158,6 +163,7 @@ impl App {
             has_file: self.open.is_some(),
             busy: self.has_window(),
             asks_for_password: self.password_window.is_some(),
+            is_recognizing: self.recognition.is_some(),
             granularity: self.granularity,
             make_room: self.settings.make_room,
             daily_updates: self.settings.look_for_updates,
@@ -225,6 +231,7 @@ impl App {
             Command::Cut => self.ctx.input_mut(|i| i.events.push(Event::Cut)),
             Command::Copy => self.ctx.input_mut(|i| i.events.push(Event::Copy)),
             Command::Find => self.start_search(),
+            Command::RecognizeText => self.recognize_text(),
             Command::RotateLeft => self.rotate_pages(-90),
             Command::RotateRight => self.rotate_pages(90),
             // The text comes back as an event.

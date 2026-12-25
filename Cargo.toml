@@ -19,6 +19,8 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "gif
 libloading = "0.9.1"
 lopdf = { version = "0.48", default-features = false }
 rfd = "0.18"
+rten = "0.28"
+rten-tensor = "0.28"
 subsetter = "0.2.6"
 ttf-parser = "0.25.1"
 

@@ -5,6 +5,9 @@
 # Downloaded by fetch-pdfium.sh
 /vendor/pdfium-*
 
+# Downloaded by fetch-ocr.sh
+/assets/ocr/*.onnx*
+
 # Rust tooling
 *.rs.bk
 *.profraw

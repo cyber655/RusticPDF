@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+./fetch-ocr.sh
 pdfium=$(./fetch-pdfium.sh)
 case "$pdfium" in
   *-x86_64) processor=x64 ;;

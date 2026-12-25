@@ -17,6 +17,7 @@ mod marks;
 mod panel;
 mod password;
 mod platform;
+mod recognize;
 mod search;
 mod settings;
 mod sidebar;
@@ -111,6 +112,8 @@ pub struct App {
     drawing: Option<draw::Drawing>,
     /// While the field to find text is open.
     search: Option<search::Search>,
+    /// While the text in scans is being recognized.
+    recognition: Option<recognize::Recognition>,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -196,6 +199,7 @@ impl App {
             form_editor: None,
             drawing: None,
             search: None,
+            recognition: None,
             granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),
@@ -280,6 +284,7 @@ impl App {
                 self.placing_text = false;
                 (self.handwriting, self.password_window) = (None, None);
                 (self.search, self.drawing, self.form_editor) = (None, None, None);
+                self.recognition = None;
                 self.canvas = CanvasState::default();
                 self.sidebar = SidebarState::default();
                 self.message = None;
@@ -880,7 +885,7 @@ impl App {
 
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
-        self.textures.is_idle() && self.updates.is_idle() && !self.is_reading()
+        self.textures.is_idle() && self.updates.is_idle() && !self.is_reading() && self.recognition.is_none()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -903,6 +908,7 @@ impl App {
         let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin::symmetric(8, 8));
         egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
+        self.update_recognition();
         self.update_search();
         if self.open.is_some() {
             self.show_sidebar(ui);
@@ -922,6 +928,7 @@ impl App {
         self.settle_adjust(&ctx);
         self.handwriting_bar();
         self.search_bar();
+        self.recognition_bar();
         self.confirm_dialog();
         self.about_window();
         self.show_password_window();

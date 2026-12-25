@@ -9,6 +9,7 @@ use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Screen, Settings, WindowPlace};
 use rusticpdf::document::Pdf;
 use rusticpdf::pdfium::{Engine, View};
+use rusticpdf::picture::NewPicture;
 use rusticpdf::scene::{Granularity, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
 use std::path::PathBuf;
@@ -5183,6 +5184,52 @@ fn the_search_follows_changes_of_the_text() {
     assert!(h.query_by_label("1 of 2").is_some());
     keys(&mut h, Key::Escape, 1);
     assert!(h.query_by_label("1 of 2").is_none());
+}
+
+// ---- recognizing text ----------------------------------------------------
+
+#[test]
+fn text_in_scans_can_be_found_once_it_is_recognized() {
+    // A page that shows another one as a picture.
+    let original = Pdf::open_path(&fixture("chrome.pdf"), &ENGINE).unwrap();
+    let bytes = original.single_page(original.pages()[0]);
+    let size = [1224u32, 1584];
+    let view = View { page_px: size.map(|v| v as f32), origin: [0.0; 2], size };
+    let drawn = ENGINE.run(move |p| p.render(&bytes, 0, view)).unwrap();
+    let pixels = image::RgbaImage::from_raw(size[0], size[1], drawn.rgba).unwrap();
+    let file = picture_file("scan.png", &image::DynamicImage::ImageRgba8(pixels));
+    let picture = NewPicture::read(std::fs::read(&file).unwrap()).unwrap();
+    std::fs::remove_file(file).unwrap();
+    let (mut h, _) = open_blank("scan", &[(612, 792)]);
+    let empty = scene(&mut h, 0);
+    let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+    rusticpdf::edit::add_picture(pdf, &empty, picture, (0.0, 0.0), (612.0, 792.0)).unwrap();
+    pdf.commit("Scan");
+    let (send, _) = app(&mut h).connect_menu();
+    let recognize = |h: &mut Ui| {
+        send.send(Command::RecognizeText).unwrap();
+        // Slow computers need longer than for drawing.
+        for _ in 0..20 {
+            settle(h);
+            if app(h).is_idle() {
+                break;
+            }
+        }
+    };
+
+    search_for(&mut h, "brown fox jumps");
+    assert!(h.query_by_label("Not found").is_some());
+    recognize(&mut h);
+    assert_eq!(app(&mut h).message_text(), Some("Recognized the text of 1 page. Now it can be searched."));
+    shot(&mut h, "recognized");
+    assert!(h.query_by_label("1 of 1").is_some());
+    assert!(lines(&mut h, 0).is_empty(), "the text is invisible");
+    recognize(&mut h);
+    assert_eq!(app(&mut h).message_text(), Some("All pages already have text"));
+    // It is a single change.
+    app(&mut h).undo();
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 1").is_none());
 }
 
 // ---- turning pages -------------------------------------------------------

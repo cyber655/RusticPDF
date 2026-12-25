@@ -11,6 +11,8 @@ use crate::flow::{
 use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
 use crate::lexer::{Op, Token, fmt_num, parse};
+use crate::ocr;
+use crate::pdfium::StdWidths;
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
@@ -19,7 +21,7 @@ use anyhow::{Context, Result, bail};
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
 pub use redact::{Redacted, redact};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// Side effects of a text edit that the user should know about.
@@ -2128,6 +2130,70 @@ pub fn add_text(pdf: &mut Pdf, scene: &Scene, text: &NewText) -> Result<()> {
     put_matrix(&mut out, &upright.then(&from_view(scene)?), "Tm");
     out.extend_from_slice(format!("<{glyphs}> Tj\nET\n").as_bytes());
     append(pdf, scene, out, vec![NewResource { category: Category::Font, name, object: font }])
+}
+
+/// Put invisible text on top of pictures that show it. It can then be found, and
+/// copied in other programs. Its places are in points of the page as displayed.
+pub fn add_scanned_text(pdf: &mut Pdf, std: &StdWidths, pages: &[(ObjectId, Vec<ocr::Line>)]) -> Result<()> {
+    let words = pages.iter().flat_map(|(_, lines)| lines).flat_map(|l| &l.words);
+    let letters: BTreeSet<char> = words.flat_map(|w| w.text.chars()).collect();
+    if letters.is_empty() {
+        return Ok(());
+    }
+    let face = pdf
+        .fonts
+        .find("Helvetica", Style::default(), PLACEHOLDER)
+        .context("No suitable font was found on this computer")?;
+    // It is embedded only once for all pages, so it has to know all letters now.
+    for letter in letters.into_iter().chain([' ']) {
+        pdf.fonts.use_char(face, letter);
+    }
+    let font = pdf.embed_font(face).context("The font could not be embedded")?;
+    for (page, lines) in pages {
+        let scene = Scene::build(pdf, *page, std);
+        let to_page = from_view(&scene)?;
+        let name = free_name(pdf, &scene.streams[0].resources, Category::Font, "EdF", font, 0);
+        let mut out = b"BT\n".to_vec();
+        put_name(&mut out, &name);
+        put(&mut out, &[1.0], "Tf");
+        put(&mut out, &[3.0], "Tr");
+        for line in lines {
+            put_scanned_line(&mut out, pdf, face, line, &to_page);
+        }
+        out.extend_from_slice(b"ET\n");
+        append(pdf, &scene, out, vec![NewResource { category: Category::Font, name, object: font }])?;
+    }
+    Ok(())
+}
+
+fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &ocr::Line, to_page: &Affine) {
+    let (Some(first), Some(last)) = (line.words.first(), line.words.last()) else { return };
+    let (dx, dy) = (last.end.0 - first.start.0, last.end.1 - first.start.1);
+    let length = dx.hypot(dy);
+    if length < 0.01 {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    // The height contains what is below the baseline.
+    let below = 0.2 * line.height;
+    let start = (first.start.0 + uy * below, first.start.1 - ux * below);
+    let size = 0.9 * line.height;
+    let upright = Affine::new(ux * size, uy * size, uy * size, -ux * size, start.0, start.1);
+    put_matrix(out, &upright.then(to_page), "Tm");
+    for (i, word) in line.words.iter().enumerate() {
+        let space = if i + 1 < line.words.len() { " " } else { "" };
+        let glyphs: Vec<(u16, f64)> =
+            word.text.chars().chain(space.chars()).filter_map(|c| pdf.fonts.use_char(face, c)).collect();
+        let natural = glyphs.iter().map(|g| g.1).sum::<f64>() / 1000.0 * size;
+        let wanted = (word.end.0 - word.start.0).hypot(word.end.1 - word.start.1);
+        if natural <= 0.0 || wanted <= 0.0 {
+            continue;
+        }
+        // As wide as in the picture, whatever font that shows.
+        put(out, &[100.0 * wanted / natural], "Tz");
+        let codes: String = glyphs.iter().map(|g| format!("{:04X}", g.0)).collect();
+        out.extend_from_slice(format!("<{codes}> Tj\n").as_bytes());
+    }
 }
 
 /// Put a picture on the page. `at` is its top left corner as displayed.

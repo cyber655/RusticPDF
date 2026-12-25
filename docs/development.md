@@ -4,16 +4,23 @@ How the editor is built and released. [Back to the overview](../README.md)
 
 ## Build
 
-You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, use Git Bash, and
-[Inno Setup](https://jrsoftware.org/isdl.php) if you want the installer.
+You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, `bundle.sh` also needs Git Bash, and
+[Inno Setup](https://jrsoftware.org/isdl.php) if you want the installer. Everything else works in PowerShell.
 
 ```sh
-./fetch-pdfium.sh           # only on Windows and Linux: downloads PDFium
+./fetch-ocr.sh              # downloads the models that recognize text in scans
+./fetch-pdfium.sh           # only on Linux: downloads PDFium
 cargo run --release         # run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
 ./bundle-macos.sh           # builds the .app and .dmg into "dist"
 ./bundle.sh                 # the same for Windows (.zip, installer) and Linux (.tar.gz, .deb)
+```
+
+On Windows, run this instead of the first two lines. It works with Intel, AMD and ARM processors:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File fetch-windows.ps1
 ```
 
 `vendor/pdfium` contains PDFium (build 8230, Apple Silicon) from
@@ -32,6 +39,10 @@ classic GitHub token with the scope `public_repo`.
 PDFium draws the pages but never edits them: its own editing functions lose gradients, clips and shadows when saving.
 Instead, [`src/edit.rs`](../src/edit.rs) replaces just the drawing commands of the element you change and leaves every other
 byte of the page alone. [`src/lib.rs`](../src/lib.rs) has an overview of the modules.
+
+Two small models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) recognize the text in scans, see
+[`src/ocr.rs`](../src/ocr.rs). They are downloaded once for the build and become a part of the program, so the finished app
+downloads and sends nothing.
 
 ## Supported systems
 
@@ -57,7 +68,8 @@ Browsers set that mark. WinGet trusts the versions that Microsoft has checked, s
 
 ## Licenses of others
 
-PDFium, the Adobe Glyph List, the font [Figtree](https://github.com/erikdkennedy/figtree) and the
-[Phosphor](https://phosphoricons.com) icons keep their own licenses, see `vendor/pdfium/LICENSE`, `vendor/pdfium/licenses`,
-the top of `assets/glyphlist.txt` and `assets/fonts`. The finished app contains these and the licenses of all Rust libraries
-in the folder `Licenses` (on a Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).
+PDFium, the Adobe Glyph List, the font [Figtree](https://github.com/erikdkennedy/figtree), the
+[Phosphor](https://phosphoricons.com) icons and the models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) keep their
+own licenses, see `vendor/pdfium/LICENSE`, `vendor/pdfium/licenses`, the top of `assets/glyphlist.txt`, `assets/fonts` and
+`assets/ocr/LICENSE.txt`. The finished app contains these and the licenses of all Rust libraries in the folder `Licenses` (on a
+Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).

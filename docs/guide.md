@@ -99,7 +99,13 @@ same way.
 
 **Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
-recognized by another program. <kbd>Esc</kbd> closes the search.
+recognized. <kbd>Esc</kbd> closes the search.
+
+**Recognizing text in scans.** “Recognize Text in Scans” in the menu “Edit” reads all pages that have no text yet and puts
+invisible text on top of them. They look the same as before, but the search finds the text, and after saving, other programs can
+find and copy it, too. Nothing leaves your computer. You can go on working meanwhile, and undo removes the text of all pages at
+once. It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting. The text cannot be edited,
+because it is only a picture.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
 

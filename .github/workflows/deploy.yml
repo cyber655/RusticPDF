@@ -73,7 +73,13 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers fontconfig fonts-liberation fonts-dejavu-core
           # The Vulkan loader crashes when several tests start it at the same time.
           echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
-      - run: ./fetch-pdfium.sh
+      - name: PDFium and the models for scans
+        if: runner.os != 'Windows'
+        run: ./fetch-pdfium.sh && ./fetch-ocr.sh
+      - name: PDFium and the models for scans (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell # The version that every Windows has.
+        run: ./fetch-windows.ps1
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | perl .github/progress.pl
       - name: Tests
