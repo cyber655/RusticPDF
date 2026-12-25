@@ -188,6 +188,9 @@ pub struct App {
     pub clipboard_picture: fn() -> Option<egui::ColorImage>,
 }
 
+/// The space below a message.
+const MESSAGE_BOTTOM: f32 = 18.0;
+
 /// The page of a new file: A4, in points.
 const NEW_PAGE: (f64, f64) = (595.28, 841.89);
 
@@ -942,6 +945,14 @@ impl App {
         }
     }
 
+    /// The distance to the bottom of the window for something that is above the
+    /// message, if there is one.
+    fn above_message(&self) -> f32 {
+        let area = self.ctx.memory(|m| m.area_rect(egui::Id::unique("message")));
+        let height = area.filter(|_| self.message.is_some()).map_or(0.0, |r| r.height() + 8.0);
+        MESSAGE_BOTTOM + height
+    }
+
     fn show_message(&mut self, ui: &Ui) {
         let now = self.ctx.input(|i| i.time);
         let Some(m) = self.message.take_if(|m| m.until > now) else {
@@ -952,7 +963,7 @@ impl App {
         let area = egui::Area::new(egui::Id::unique("message"))
             .order(egui::Order::Foreground)
             .sense(egui::Sense::click())
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0]);
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -MESSAGE_BOTTOM]);
         let toast = theme::palette(ui).toast;
         let (fill, icon) = match m.kind {
             MessageKind::Error => (Color32::from_rgb(190, 44, 56), Some(icons::WARNING)),
@@ -961,8 +972,7 @@ impl App {
         };
         let clicked = area
             .show(ui.ctx(), |ui| {
-                let frame = egui::Frame::new().fill(fill).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10));
-                frame.show(ui, |ui| {
+                theme::toast(fill).show(ui, |ui| {
                     ui.set_max_width(560.0);
                     ui.horizontal(|ui| {
                         if let Some(icon) = icon {

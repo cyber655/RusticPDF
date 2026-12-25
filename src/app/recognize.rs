@@ -12,7 +12,7 @@ use crate::pdfium::Engine;
 use crate::scene::Scene;
 use crate::sysfont::SystemFonts;
 use anyhow::{Context, Result, anyhow, ensure};
-use eframe::egui::{self, Align2, Key, PopupCloseBehavior, Sense, TextEdit, Ui, WidgetInfo, vec2};
+use eframe::egui::{self, Align2, Color32, Key, PopupCloseBehavior, RichText, Sense, TextEdit, Ui, WidgetInfo, vec2};
 use lopdf::ObjectId;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -297,7 +297,7 @@ impl App {
         }
     }
 
-    /// How far it is, in the corner of the pages. Only there meanwhile.
+    /// How far it is, where the messages are and looking like them. Only there meanwhile.
     pub(super) fn recognition_bar(&mut self) {
         let Some(work) = &self.recognition else { return };
         let is_reading = work.is_reading();
@@ -309,18 +309,18 @@ impl App {
         let area = egui::Area::new(egui::Id::unique("recognition"))
             .order(egui::Order::Middle)
             .sense(Sense::click())
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(self.page_area().right_bottom() - vec2(16.0, 12.0));
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -self.above_message()]);
         let mut cancel = false;
         area.show(&self.ctx.clone(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            theme::toast(theme::palette(ui).toast).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if is_reading {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(18.0).color(Color32::WHITE));
                     }
-                    ui.label(text);
+                    ui.label(RichText::new(text).color(Color32::WHITE));
                     ui.add_space(6.0);
-                    cancel = ui.button("Cancel").clicked();
+                    let button = egui::Button::new(RichText::new("Cancel").color(Color32::WHITE));
+                    cancel = ui.add(button.fill(Color32::from_white_alpha(36))).clicked();
                 });
             });
         });

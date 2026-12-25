@@ -478,6 +478,11 @@ pub fn dialog(ctx: &Context) -> Frame {
     Frame::window(&style).inner_margin(Margin::same(22))
 }
 
+/// Around a message at the bottom of the window. What is in it is white.
+pub fn toast(fill: Color32) -> Frame {
+    Frame::new().fill(fill).corner_radius(10).inner_margin(Margin::symmetric(14, 10))
+}
+
 /// A row in the middle of the available width. Its width is only known after it
 /// has been drawn once.
 pub fn centered_row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
