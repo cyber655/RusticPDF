@@ -3,8 +3,9 @@
 
 use super::canvas::PlacedPage;
 use super::sidebar::{count_of, page_numbers};
-use super::{App, cmd};
+use super::{App, Selected, cmd, cmd_shift};
 use crate::document::Pdf;
+use crate::edit::{self, Excerpt};
 use crate::flow;
 use crate::geom::{Quad, quad_contains};
 use crate::pdfium::{Engine, View};
@@ -14,9 +15,13 @@ use crate::shape::Shape;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{self, ColorImage, Context, Event, Key, KeyboardShortcut, Modifiers, Pos2, Ui, ViewportCommand};
 use lopdf::ObjectId;
+use std::ops::Range;
+use std::rc::Rc;
 
 pub const COPY: KeyboardShortcut = cmd(Key::C);
 pub const PASTE: KeyboardShortcut = cmd(Key::V);
+/// Like other programs have it for text without its own look.
+pub const PASTE_MATCHING: KeyboardShortcut = cmd_shift(Key::V);
 
 /// Pixels per point of a copied picture: enough to print it.
 const SHARPNESS: f64 = 300.0 / 72.0;
@@ -32,6 +37,14 @@ pub struct Target {
     at: Option<Place>,
     /// The content comes back a little later, or never.
     until: f64,
+}
+
+/// The text that was copied last, with the look it had. The clipboard only has its
+/// letters.
+pub(super) struct CopiedText {
+    excerpt: Rc<Excerpt>,
+    /// What is in the clipboard, unless something else was copied since.
+    text: String,
 }
 
 /// Copied pages. They stay as they were when they were copied, and can go into
@@ -64,10 +77,11 @@ pub fn accept_ctrl(ctx: &Context) {
     }
     let paste = ctx.input_mut(|i| {
         for event in &mut i.events {
-            let Event::Key { key, pressed: true, modifiers: Modifiers::CTRL, .. } = event else { continue };
-            match key {
-                Key::C => *event = Event::Copy,
-                Key::X => *event = Event::Cut,
+            let Event::Key { key, pressed: true, modifiers, .. } = event else { continue };
+            match (*key, *modifiers) {
+                (Key::C, Modifiers::CTRL) => *event = Event::Copy,
+                (Key::X, Modifiers::CTRL) => *event = Event::Cut,
+                (Key::V, m) if m == Modifiers::CTRL.plus(Modifiers::SHIFT) => *modifiers = PASTE_MATCHING.modifiers,
                 _ => {}
             }
         }
@@ -88,7 +102,11 @@ fn copy_button(ui: &mut Ui) -> bool {
 
 /// The menu entry. The content comes back as an event, like with the keyboard.
 pub fn paste_button(ui: &mut Ui) -> bool {
-    let button = egui::Button::new("Paste").shortcut_text(ui.ctx().format_shortcut(&PASTE));
+    paste_entry(ui, "Paste", &PASTE)
+}
+
+fn paste_entry(ui: &mut Ui, name: &str, shortcut: &KeyboardShortcut) -> bool {
+    let button = egui::Button::new(name).shortcut_text(ui.ctx().format_shortcut(shortcut));
     let clicked = ui.add(button).clicked();
     if clicked {
         ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
@@ -113,7 +131,7 @@ impl App {
             return;
         }
         match text {
-            Some(text) if !is_blank(&text) => self.start_pasting(),
+            Some(text) if !is_blank(&text) => self.paste_text(&text),
             Some(_) => {
                 if let Some(image) = (self.clipboard_picture)() {
                     self.place_pasted(&image);
@@ -137,7 +155,24 @@ impl App {
             Selection::Picture(_) | Selection::Drawing(_) => return self.copy_as_picture(&scene, &selected.sel),
         };
         if !text.is_empty() {
+            self.remember_look(&text, &scene, &scene.parts(&selected.sel));
             self.ctx.copy_text(text);
+        }
+    }
+
+    /// Remember how copied text looks: ranges of units in some lines.
+    fn remember_look(&mut self, text: &str, scene: &Scene, parts: &[(usize, Range<usize>)]) {
+        let Some(open) = &self.open else { return };
+        // If that is not possible, there still are the letters in the clipboard.
+        let excerpt = Excerpt::new(&open.pdf, scene, parts).ok();
+        self.copied_text = excerpt.map(|e| CopiedText { excerpt: Rc::new(e), text: text.trim().into() });
+    }
+
+    /// The same for a part of the text that is being typed.
+    pub(super) fn remember_typed(&mut self, text: &str, part: &Range<usize>) {
+        match self.typed_letters(part) {
+            Some((scene, parts)) => self.remember_look(text, &scene, &parts),
+            None => self.copied_text = None,
         }
     }
 
@@ -155,6 +190,7 @@ impl App {
         match picture_of(&open.pdf, &self.engine, scene.page, &quad, thickness / 2.0) {
             Ok((image, size)) => {
                 self.copied_picture = Some(CopiedPicture { pixels: image.resolution(), size });
+                self.copied_text = None;
                 self.ctx.copy_image(image);
                 let paste = self.ctx.format_shortcut(&PASTE);
                 self.notify(format!("Copied as a picture. {paste} pastes it here or into another tab."));
@@ -177,6 +213,7 @@ impl App {
             Ok(pdf) => {
                 self.ctx.copy_text(text.clone());
                 self.copied_pages = Some(CopiedPages { pdf, text });
+                self.copied_text = None;
                 let paste = self.ctx.format_shortcut(&PASTE);
                 self.notify(format!("Copied {}. {paste} pastes into this file or into another tab.", count_of(ids.len())));
             }
@@ -231,21 +268,74 @@ impl App {
         Some((rect.intersect(self.page_area()).center(), PlacedPage { id: page, rect }))
     }
 
-    /// Open the text at the place, or new text if there is none. Its text
-    /// field then takes what is pasted, still in this frame.
-    fn start_pasting(&mut self) {
+    /// Ask for the content of the clipboard. Text in there gets the look of the page.
+    pub(super) fn paste_matching(&mut self) {
+        self.expect_matching();
+        self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+    }
+
+    fn expect_matching(&mut self) {
+        self.matches_until = Some(self.ctx.input(|i| i.time) + 1.0);
+    }
+
+    /// In the text at the place, it always looks like that. On an empty place, text
+    /// that was copied here keeps its look, unless it should match the page. All
+    /// other text has none.
+    fn paste_text(&mut self, text: &str) {
+        let now = self.ctx.input(|i| i.time);
+        let matches = self.matches_until.take().is_some_and(|until| now < until);
         self.placing_text = false;
         self.cancel_drawing();
-        if let Some((pos, page)) = self.paste_place() {
-            if !self.type_at(pos, page) {
-                self.type_new_text_at(pos, page);
+        let place = self.paste_place();
+        let copied = self.copied_text.as_ref().filter(|c| !matches && c.text == text.trim());
+        let excerpt = copied.map(|c| c.excerpt.clone());
+        // The text field that opens here takes what is pasted, still in this frame.
+        if let Some((pos, page)) = place
+            && self.type_at(pos, page)
+        {
+            if excerpt.is_some() && self.editor.is_some() {
+                let paste = self.ctx.format_shortcut(&PASTE);
+                self.notify(format!("Matched to the text here. On an empty place, {paste} keeps the original look."));
             }
             return;
         }
         self.finish_edits();
-        if let Some((pos, page)) = self.middle_of_view() {
-            self.type_new_text_at(pos, page);
+        let Some((pos, page)) = place.or_else(|| self.middle_of_view()) else { return };
+        match excerpt {
+            Some(excerpt) => self.place_excerpt(&excerpt, text, (pos, page), place.is_some()),
+            None => self.type_new_text_at(pos, page),
         }
+    }
+
+    /// Put copied text on the page the way it looked. It starts at the place, or
+    /// has its middle there.
+    fn place_excerpt(&mut self, excerpt: &Excerpt, text: &str, (pos, page): Place, starts_there: bool) {
+        let Some(scene) = self.scene(page.id) else { return };
+        let Some(open) = &mut self.open else { return };
+        let (width, height) = excerpt.size();
+        let own = if starts_there { (0.0, excerpt.first_line() / 2.0) } else { (width / 2.0, height / 2.0) };
+        let (page_width, page_height) = scene.page_box.size();
+        let at = (pos - page.rect.min) / self.canvas.zoom;
+        let at = (
+            (at.x as f64 - own.0).clamp(0.0, (page_width - width).max(0.0)),
+            (at.y as f64 - own.1).clamp(0.0, (page_height - height).max(0.0)),
+        );
+        if let Err(e) = excerpt.put(&mut open.pdf, &scene, at) {
+            open.pdf.rollback();
+            self.error(e.context("The text could not be pasted"));
+            return;
+        }
+        open.pdf.commit_about("Paste text", format!("“{}”", text.trim().replace('\n', " ")));
+        let lines = self.scene(page.id).map(|now| edit::new_lines(&now, scene.runs.len())).unwrap_or_default();
+        self.selected = (!lines.is_empty()).then_some(Selected { page: page.id, sel: Selection::Paragraph(lines) });
+
+        let look = if excerpt.is_white() {
+            "This text is white, so you may not see it here."
+        } else {
+            "Pasted with its original look."
+        };
+        let keys = self.ctx.format_shortcut(&PASTE_MATCHING);
+        self.notify(format!("{look} With {keys}, it matches the text on this page."));
     }
 
     /// Put a pasted picture on the page. Returns false if none was pasted.
@@ -278,18 +368,24 @@ impl App {
         if at.is_none() && !can_copy {
             return;
         }
-        let (mut copy, mut paste) = (false, false);
+        let (mut copy, mut paste, mut matches) = (false, false, false);
+        // Without a look of its own, text always matches.
+        let has_look = self.copied_text.is_some();
         let menu = super::theme::context_menu(bg).show(|ui| {
             copy = can_copy && copy_button(ui);
             paste = at.is_some() && paste_button(ui);
+            matches = at.is_some() && has_look && paste_entry(ui, "Paste and match style", &PASTE_MATCHING);
         });
-        if copy || paste || menu.is_none() {
+        if copy || paste || matches || menu.is_none() {
             (self.canvas.paste_at, self.canvas.can_copy) = (None, false);
         }
         if copy {
             self.copy_selected();
         }
-        if paste {
+        if matches {
+            self.expect_matching();
+        }
+        if paste || matches {
             self.paste_next_at(at);
         }
     }

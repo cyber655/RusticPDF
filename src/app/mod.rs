@@ -168,6 +168,9 @@ pub struct App {
     chosen: Option<commands::Command>,
     /// Where a menu wants the next content to go instead of to the pointer.
     paste_target: Option<clipboard::Target>,
+    /// Text that is pasted before this time gets the look of the page.
+    matches_until: Option<f64>,
+    copied_text: Option<clipboard::CopiedText>,
     copied_pages: Option<clipboard::CopiedPages>,
     copied_picture: Option<clipboard::CopiedPicture>,
     /// The number field being typed in.
@@ -269,6 +272,8 @@ impl App {
             menus_in_window: !cfg!(target_os = "macos"),
             chosen: None,
             paste_target: None,
+            matches_until: None,
+            copied_text: None,
             copied_pages: None,
             copied_picture: None,
             typing: None,
@@ -627,6 +632,7 @@ impl App {
         let (new, new_tab, close) = (hit(&NEW), hit(&NEW_TAB), hit(&CLOSE));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
         let find = hit(&FIND);
+        let paste_matching = hit(&clipboard::PASTE_MATCHING);
         let (rotate_left, rotate_right) = (hit(&ROTATE_LEFT), hit(&ROTATE_RIGHT));
         let zoom_in = hit(&cmd(Key::Plus)) || hit(&cmd(Key::Equals));
         let zoom_out = hit(&cmd(Key::Minus));
@@ -663,6 +669,9 @@ impl App {
         }
         if find {
             self.start_search();
+        }
+        if paste_matching {
+            self.paste_matching();
         }
         if rotate_left {
             self.rotate_pages(-90);

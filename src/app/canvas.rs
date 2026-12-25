@@ -90,6 +90,9 @@ impl Default for CanvasState {
     }
 }
 
+/// Ranges of units in some lines of a page.
+pub(super) type Letters = Vec<(usize, Range<usize>)>;
+
 /// A page and where it is on the screen.
 #[derive(Clone, Copy)]
 pub struct PlacedPage {
@@ -318,8 +321,8 @@ pub struct TextEditor {
 
 #[derive(Default)]
 struct TextMenu {
-    /// Label and text of what can be copied.
-    copy: Option<(&'static str, String)>,
+    /// Label and text of what can be copied, and which part of the text it is.
+    copy: Option<(&'static str, String, Range<usize>)>,
     can_paste: bool,
     /// Where it was opened.
     at: Option<(Pos2, PlacedPage)>,
@@ -658,7 +661,7 @@ impl TextEditor {
 
     /// What a right-click offers to copy: the marked text or else what a click
     /// would select.
-    fn to_copy(&self, granularity: Granularity) -> Option<(&'static str, String)> {
+    fn to_copy(&self, granularity: Granularity) -> Option<(&'static str, String, Range<usize>)> {
         let cursor = self.set_cursor.unwrap_or(self.last_cursor);
         let (label, part) = match granularity {
             _ if cursor.marks() => ("Copy", cursor.range()),
@@ -671,8 +674,23 @@ impl TextEditor {
                 ("Copy word", self.word_at(if is_space { i.saturating_sub(1) } else { i }).range())
             }
         };
-        let text = self.plain(part);
-        (!text.trim().is_empty()).then_some((label, text))
+        let text = self.plain(part.clone());
+        (!text.trim().is_empty()).then_some((label, text, part))
+    }
+
+    /// A point in each letter of a part of the text, and the page they are on.
+    /// Nothing if that is more than one.
+    fn points_in(&self, part: &Range<usize>) -> Option<(ObjectId, Vec<Point>)> {
+        let size = self.text_line().size;
+        let point = |i: usize| {
+            let ((x, y), next) = (self.carets[i], self.carets[i + 1]);
+            let x = if (next.1 - y).abs() < 1e-3 { (x + next.0) / 2.0 } else { x + 0.1 * size };
+            let (page, lift) = self.sheet_of(y);
+            (page, self.lifted(lift).apply(self.frame().apply((x, y + 0.3 * size))))
+        };
+        let (pages, points): (Vec<_>, Vec<_>) = (part.start..part.end.min(self.carets.len() - 1)).map(point).unzip();
+        let page = *pages.first()?;
+        pages.iter().all(|p| *p == page).then_some((page, points))
     }
 
     /// The word at a point on one of the pages. Between two words it is the
@@ -859,17 +877,20 @@ impl TextEditor {
     }
 
     /// The field does not know which hyphens and line breaks are its own, so
-    /// correct what it has copied.
-    fn clean_copied(&self, ui: &Ui, before: &str) {
+    /// correct what it has copied. Returns that if it was the marked text.
+    fn clean_copied(&self, ui: &Ui, before: &str) -> Option<String> {
         let marked = self.last_cursor.range();
+        let mut copied = None;
         ui.output_mut(|o| {
             for c in &mut o.commands {
                 if let egui::OutputCommand::CopyText(text) = c {
                     let is_marked = before.chars().skip(marked.start).take(marked.len()).eq(text.chars());
                     *text = if is_marked { self.plain(marked.clone()) } else { text.replace([BREAK, OUTER], "\n") };
+                    copied = is_marked.then(|| text.clone());
                 }
             }
         });
+        copied
     }
 
     /// Behind a line break that was just typed. In a list this can take several
@@ -1759,7 +1780,12 @@ impl App {
 
         let wants_focus = self.confirm.is_none() && has_keys;
         let mut field = e.show_field(ui, &view, wants_focus);
-        e.clean_copied(ui, &field.before);
+        if let Some(text) = e.clean_copied(ui, &field.before) {
+            // At once, because text that was cut is still on the page now.
+            let marked = e.last_cursor.range();
+            self.remember_typed(&text, &marked);
+        }
+        let Some(e) = &mut self.editor else { return MouseUse::Text };
         let steps = if pressed_new_line || add_line { e.begin_line(ui, &mut field) } else { vec![] };
         e.follow_steps(&field.before, steps);
         let is_changed = e.touched || e.format != Format::default();
@@ -1850,6 +1876,32 @@ impl App {
         Some((chosen.or(run.color).unwrap_or([0.0; 3]), scene.fonts[run.font].name.clone()))
     }
 
+    /// The letters of a part of the text that is being typed, as ranges of units in
+    /// the lines of the page.
+    pub(super) fn typed_letters(&mut self, part: &Range<usize>) -> Option<(Rc<Scene>, Letters)> {
+        let (page, points) = self.editor.as_ref()?.points_in(part)?;
+        let scene = self.scene(page)?;
+        let mut out = Letters::new();
+        for p in points {
+            let Some(Selection::Text { line, units }) = scene.hit(p, Granularity::Letter, 0.0) else { continue };
+            match out.iter_mut().find(|(l, _)| *l == line) {
+                Some((_, all)) => *all = all.start.min(units.start)..all.end.max(units.end),
+                None => out.push((line, units)),
+            }
+        }
+        // Hyphens that divide a word at the end of a line are not in the typed text.
+        let last = out.len().checked_sub(1)?;
+        for (i, (line, units)) in out.iter_mut().enumerate() {
+            if i > 0 {
+                units.start = 0;
+            }
+            if i < last {
+                units.end = scene.lines[*line].units.len();
+            }
+        }
+        Some((scene, out))
+    }
+
     /// The menu of a right-click on the text that is edited.
     fn text_menu(&mut self, bg: &egui::Response) {
         let Some(e) = &mut self.editor else { return };
@@ -1858,12 +1910,13 @@ impl App {
             let pos = bg.hover_pos().or(bg.interact_pointer_pos());
             e.menu.at = pos.and_then(|p| Some((p, page_under(&self.canvas.visible, p)?)));
         }
-        let mut paste = None;
+        let (mut copied, mut paste) = (None, None);
         theme::context_menu(bg).show(|ui| {
-            if let Some((label, text)) = &e.menu.copy
+            if let Some((label, text, part)) = &e.menu.copy
                 && ui.add(egui::Button::new(*label).shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked()
             {
                 ui.ctx().copy_text(text.clone());
+                copied = Some((text.clone(), part.clone()));
                 ui.close();
             }
             if e.menu.can_paste && paste_button(ui) {
@@ -1875,6 +1928,9 @@ impl App {
                 ui.close();
             }
         });
+        if let Some((text, part)) = copied {
+            self.remember_typed(&text, &part);
+        }
         // Text goes to the cursor, but a picture to where the menu was opened.
         if let Some(at) = paste {
             self.paste_next_at(at);

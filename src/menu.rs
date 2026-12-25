@@ -52,7 +52,7 @@ fn action_in_dialog(command: Command) -> Option<objc2::runtime::Sel> {
         Command::Redo => Some(sel!(redo:)),
         Command::Cut => Some(sel!(cut:)),
         Command::Copy => Some(sel!(copy:)),
-        Command::Paste => Some(sel!(paste:)),
+        Command::Paste | Command::PasteMatching => Some(sel!(paste:)),
         _ => None,
     }
 }

@@ -2,6 +2,7 @@
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
 mod draw;
+mod excerpt;
 mod redact;
 mod scan;
 
@@ -20,6 +21,7 @@ use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Place, Rgb, 
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
+pub use excerpt::{Excerpt, new_lines};
 pub(crate) use redact::forget_pages;
 pub use redact::{Redacted, redact};
 pub use scan::{Shown, TracedLine, TracedPage, add_traced, put_traced, sharpness, trace_line, trace_page};

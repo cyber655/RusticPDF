@@ -508,6 +508,69 @@ fn a_tab_stays_where_it_was_scrolled() {
     assert!((after - before).abs() < 1.0, "{before} {after}");
 }
 
+/// Font, size and color of the last line with this text.
+fn look_of(h: &mut Ui, text: &str) -> (String, i64, Option<[f32; 3]>) {
+    let s = scene(h, 0);
+    let line = lines(h, 0).iter().rposition(|l| l.contains(text)).unwrap();
+    let run = &s.runs[s.lines[line].runs[0]];
+    (s.fonts[run.font].name.clone(), (s.lines[line].size * 10.0).round() as i64, run.color)
+}
+
+#[test]
+fn copied_text_keeps_its_look_unless_it_should_match() {
+    let mut h = start(Some("chrome.pdf"));
+    let title = word(&mut h, "Quarterly");
+    click(&mut h, title);
+    let old = look_of(&mut h, "Quarterly report");
+    let text = copy(&mut h, false).unwrap();
+    open_second(&mut h, "forms_and_clips.pdf");
+    // The pointer is not on the page.
+    h.event(Event::PointerMoved(Pos2::new(1100.0, 500.0)));
+    h.step();
+    h.event(Event::Paste(text.clone()));
+    h.run_steps(4);
+    assert_eq!(look_of(&mut h, "Quarterly report"), old);
+    assert_eq!(selected_text(&mut h), ["Quarterly report"]);
+    assert!(app(&mut h).message_text().unwrap().starts_with("Pasted with its original look."));
+    shot(&mut h, "pasted_original");
+    app(&mut h).undo();
+    assert!(!dirty(&mut h), "one undo step");
+    // With Shift, it looks like the other text there.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    h.step();
+    h.event(Event::Paste(text));
+    h.run_steps(4);
+    keys(&mut h, Key::Enter, 1);
+    assert_ne!(look_of(&mut h, "Quarterly report"), old);
+}
+
+#[test]
+fn text_copied_while_typing_keeps_its_look_only_on_an_empty_place() {
+    let mut h = open_paragraph("paste_look", 0, &DIVIDED);
+    // From one line into the next. The hyphen there is not a part of the text.
+    let (from, to) = (word(&mut h, "some") - vec2(3.0, 0.0), word(&mut h, "that were") - vec2(3.0, 0.0));
+    double_click(&mut h, from);
+    drag(&mut h, from, &[from + vec2(20.0, 0.0), to]);
+    let text = copy(&mut h, false).unwrap();
+    keys(&mut h, Key::Escape, 2);
+    let empty = word(&mut h, "Another") + vec2(0.0, 200.0);
+    h.event(Event::PointerMoved(empty));
+    h.step();
+    h.event(Event::Paste(text.clone()));
+    h.run_steps(4);
+    assert_eq!(selected_text(&mut h), ["some state-", "ments"]);
+    app(&mut h).undo();
+    let into = word(&mut h, "Another") - vec2(3.0, 0.0);
+    h.event(Event::PointerMoved(into));
+    h.step();
+    h.event(Event::Paste(text));
+    h.run_steps(4);
+    assert!(app(&mut h).message_text().unwrap().starts_with("Matched to the text here."));
+    keys(&mut h, Key::Enter, 1);
+    let now = trimmed(&mut h).join(" ");
+    assert!(now.ends_with("some statements Another paragraph."), "{now}");
+}
+
 #[test]
 fn text_and_pages_are_copied_into_another_tab() {
     let mut h = start(Some("chrome.pdf"));
@@ -522,7 +585,6 @@ fn text_and_pages_are_copied_into_another_tab() {
     h.step();
     h.event(Event::Paste(text));
     h.run_steps(4);
-    keys(&mut h, Key::Enter, 1);
     let now = lines(&mut h, 0);
     assert!(now.iter().any(|l| l.contains("Quarterly report")), "{now:#?}");
 

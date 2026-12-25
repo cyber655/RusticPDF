@@ -15,6 +15,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find text; <kbd>Enter</kbd> goes to the next place, <kbd>⇧</kbd> <kbd>Enter</kbd> to the one before |
 | <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo; the last line while writing by hand |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text, a picture or the pages selected in the list / Paste text, a picture or pages |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> | Paste text so that it looks like the text on the page |
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |
 | <kbd>⇧</kbd> <kbd>Enter</kbd> | New line while typing |
 | <kbd>Esc</kbd> | Discard what was typed, written by hand or is being drawn |
@@ -76,6 +77,11 @@ A selected picture or shape is copied as a picture of its box, with everything y
 Pasted into the same or another PDF, it is as large as before; it can also go into other programs.
 Pasting puts text where the pointer is: into the text there, or as new text. A picture copied in another program, such as
 Word, goes there too. If the pointer is not on a page, it goes to the middle of what is visible.
+
+**The look of pasted text.** On an empty place, <kbd>⌘</kbd> <kbd>V</kbd> keeps the original look: the same letters, sizes, colors
+and lines, also in another tab. <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> matches it to the text on the page instead. A right-click
+on an empty place and the menu “Edit” have both. Pasted into other text, it always looks like that text. So does text from
+other programs or another window of RusticPDF, because only its letters are known.
 
 **Adding.** “Add” in the toolbar puts new text (click where it should start) or a picture (PNG, JPEG, GIF, WebP, BMP) on the page.
 

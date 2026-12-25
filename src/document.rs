@@ -208,6 +208,12 @@ pub struct Pdf {
     saved_password: Option<String>,
 }
 
+/// An object that is on its way to another place, with everything it refers to.
+pub(crate) struct Parcel {
+    doc: Document,
+    id: ObjectId,
+}
+
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 /// Our own entry in pages that were made for text from the page before.
 const CONTINUES: &[u8] = b"PdfEditor_Continues";
@@ -728,6 +734,42 @@ impl Pdf {
         pages.splice(at..at, new_pages.iter().copied());
         self.set_pages(pages);
         new_pages
+    }
+
+    /// Only this page in a document of its own, as it is now. That is faster than
+    /// with [`extract`](Self::extract), but it can still refer to things that belong
+    /// to other pages. All objects keep their numbers.
+    pub(crate) fn page_alone(&self, id: ObjectId) -> Result<Pdf> {
+        let mut copy = Copier::new(&self.doc, &self.page_nodes);
+        copy.allow_page(id);
+        copy.run();
+        let catalog = dictionary! { "Type" => "Catalog" };
+        Self::from_document(assemble(copy.out, &[id], catalog, None, self.doc.max_id, "1.7"), false)
+    }
+
+    /// Copy an object with everything it refers to.
+    pub(crate) fn take_out(&self, id: ObjectId) -> Parcel {
+        let mut copy = Copier::new(&self.doc, &self.page_nodes);
+        copy.enqueue(id);
+        copy.run();
+        let mut doc = Document::new();
+        doc.objects.extend(copy.out);
+        Parcel { doc, id }
+    }
+
+    /// Add what was taken out of this or another document. Returns its new number.
+    pub(crate) fn put_in(&mut self, parcel: &Parcel) -> ObjectId {
+        let pages = HashSet::new();
+        let mut copy = Copier::new(&parcel.doc, &pages);
+        copy.next_id = Some(self.doc.max_id + 1);
+        let id = copy.enqueue(parcel.id);
+        copy.run();
+        let (objects, next_id) = (copy.out, copy.next_id.unwrap());
+        self.doc.max_id = next_id - 1;
+        for (id, obj) in objects {
+            self.set(id, obj);
+        }
+        id
     }
 
     fn merge_form(&mut self, theirs: Dictionary) {

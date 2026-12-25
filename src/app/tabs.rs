@@ -144,7 +144,7 @@ impl App {
         // selected in the next file.
         (self.selected, self.placing_text) = (None, false);
         (self.typing, self.toolbar_typed, self.enter_shown) = (None, None, None);
-        (self.paste_target, self.size_window) = (None, None);
+        (self.paste_target, self.matches_until, self.size_window) = (None, None, None);
         self.sidebar.dragging = false;
         self.canvas.end_drag();
         self.ctx.memory_mut(|m| {

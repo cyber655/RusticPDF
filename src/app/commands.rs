@@ -2,7 +2,7 @@
 //! `menu`. Elsewhere they are at the top of the window.
 
 use super::updates::Reason;
-use super::clipboard::{COPY, PASTE};
+use super::clipboard::{COPY, PASTE, PASTE_MATCHING};
 use super::page_size::SizeEntry;
 use super::{
     App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme,
@@ -36,6 +36,8 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    /// Text gets the look of the page.
+    PasteMatching,
     Delete,
     Find,
     RecognizeText,
@@ -85,6 +87,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Cut", Some(cmd(Key::X)), Command::Cut),
         Entry("Copy", Some(COPY), Command::Copy),
         Entry("Paste", Some(PASTE), Command::Paste),
+        Entry("Paste and Match Style", Some(PASTE_MATCHING), Command::PasteMatching),
         Entry("Delete", None, Command::Delete),
         Line,
         Entry("Find…", Some(FIND), Command::Find),
@@ -227,7 +230,7 @@ impl App {
             });
         });
         if let Some(command) = chosen {
-            if command == Command::Paste {
+            if matches!(command, Command::Paste | Command::PasteMatching) {
                 // The pointer is where the menu was, which says nothing.
                 self.paste_next_at(None);
             }
@@ -268,6 +271,7 @@ impl App {
             Command::RotateRight => self.rotate_pages(90),
             // The text comes back as an event.
             Command::Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Command::PasteMatching => self.paste_matching(),
             Command::ZoomIn => self.canvas.zoom_by(1.25),
             Command::ZoomOut => self.canvas.zoom_by(0.8),
             Command::FitWidth => self.canvas.fit_width(),

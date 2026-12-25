@@ -335,6 +335,43 @@ fn a_copied_page_brings_only_what_is_on_it() {
 }
 
 #[test]
+fn copied_text_looks_the_same_in_another_file_and_brings_nothing_else() {
+    let source = open(CHROME);
+    let s = scene(&source, 0);
+    let title = find(&s, "Quarterly report");
+    let excerpt = edit::Excerpt::new(&source, &s, &s.parts(&title)).unwrap();
+    assert!(!source.is_dirty());
+
+    // Onto an empty page, to the same place.
+    let (width, height) = s.page_box.size();
+    let mut pdf = Pdf::blank(width, height).unwrap();
+    let quad = s.quad(&title);
+    let shown = quad.map(|p| s.page_box.to_view().apply(p));
+    let corner = shown.iter().fold((f64::MAX, f64::MAX), |c, p| (c.0.min(p.0), c.1.min(p.1)));
+    let empty = scene(&pdf, 0);
+    excerpt.put(&mut pdf, &empty, corner).unwrap();
+    assert!(pdf.commit("Paste text"));
+    let saved = open(&pdf.to_bytes().unwrap());
+    let now = scene(&saved, 0);
+    assert_eq!(lines(&now), ["Quarterly report"]);
+    assert_eq!(edit::new_lines(&now, 0), [0]);
+
+    let side = |f: fn(f64, f64) -> f64, of: fn(&(f64, f64)) -> f64| quad.iter().map(of).reduce(f).unwrap();
+    let (x0, x1) = (side(f64::min, |p| p.0), side(f64::max, |p| p.0));
+    let (y0, y1) = (side(f64::min, |p| p.1), side(f64::max, |p| p.1));
+    let around = [(-9.0, y1, 9e3, 9e3), (-9.0, -9.0, 9e3, y0), (-9.0, -9.0, x0, 9e3), (x1, -9.0, 9e3, 9e3)];
+    let around = around.map(|(a, b, c, d)| quad_of(&Affine::IDENTITY, a, b, c, d));
+    assert!(diff(&saved, 0, &shot(&source, 0), &shot(&saved, 0), &around) < 20);
+
+    let is = |o: &lopdf::Object, kind: &[u8]| {
+        let dict = saved.doc.dict(o);
+        dict.is_some_and(|d| d.get(b"Subtype").and_then(|s| s.as_name()).is_ok_and(|s| s == kind))
+    };
+    let count = |kind: &[u8]| saved.doc.objects.values().filter(|o| is(o, kind)).count();
+    assert_eq!((count(b"Image"), count(b"Type0")), (0, 1), "something else came along");
+}
+
+#[test]
 fn an_empty_page_can_be_written_on_and_saved() {
     let mut pdf = open(FORMS);
     let first = pdf.pages()[0];

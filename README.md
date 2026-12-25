@@ -47,7 +47,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Private**: your files never leave your computer. Scripts in PDFs do not run, and deleted pages do not stay hidden in the file.
 - **Search**: find text in the whole file.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
-- **Tabs**: open several PDFs at once, and copy pages and text from one to another.
+- **Tabs**: open several PDFs at once, and copy pages and text from one to another, with their original look.
 - **New documents**: start with an empty page.
 - **History**: undo everything, or jump back to an earlier change.
 - **Print**, even before you save.
