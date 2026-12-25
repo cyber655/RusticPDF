@@ -407,7 +407,7 @@ mod native {
         fn the_entry_starts_the_app_where_it_is() {
             let text = entry("/home/me/My Apps/RusticPDF/rusticpdf".as_ref()).unwrap();
             let has = |line: &str| text.lines().any(|l| l == line);
-            assert!(has("Exec=\"/home/me/My Apps/RusticPDF/rusticpdf\" %f"));
+            assert!(has("Exec=\"/home/me/My Apps/RusticPDF/rusticpdf\" %F"));
             assert!(has("Icon=/home/me/My Apps/RusticPDF/icon.png"));
             assert!(has("MimeType=application/pdf;"));
             assert!(entry("/home/me/100%/rusticpdf".as_ref()).is_none());

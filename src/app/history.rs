@@ -73,7 +73,8 @@ impl App {
     /// `opened`: the list appears in this frame.
     fn history_list(&mut self, ui: &mut Ui, opened: bool) {
         let Some(open) = &self.open else { return };
-        let (now, saved) = (open.pdf.history_position(), open.pdf.saved_position());
+        let saved = open.pdf.saved_position().filter(|_| !open.is_new);
+        let now = open.pdf.history_position();
         let note = |i: usize, page: Option<usize>| {
             let page = page.map(|p| format!("Page {}", p + 1));
             let parts = [page, (saved == Some(i)).then(|| "saved".to_string())];
@@ -82,7 +83,8 @@ impl App {
         let mut rows = vec![if open.pdf.history_is_cut() {
             Row { title: "Older changes".into(), about: "They can no longer be undone".into(), time: String::new(), note: note(0, None) }
         } else {
-            Row { title: "Opened".into(), about: open.name(), time: clock(open.opened), note: note(0, None) }
+            let title = if open.is_new { "Created" } else { "Opened" };
+            Row { title: title.into(), about: open.name(), time: clock(open.opened), note: note(0, None) }
         }];
         rows.extend(open.pdf.history().enumerate().map(|(i, c)| Row {
             title: c.label.clone(),

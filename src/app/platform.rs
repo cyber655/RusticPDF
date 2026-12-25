@@ -1,5 +1,6 @@
 //! What the windowing library does not know: the pointer position while a file
-//! is dragged over the window on macOS, and what there is to paste.
+//! is dragged over the window on macOS, the button of the mouse, and what there
+//! is to paste.
 
 use eframe::egui::{ColorImage, Context, Pos2};
 
@@ -23,6 +24,18 @@ fn native_position(ctx: &Context) -> Option<Pos2> {
 #[cfg(not(target_os = "macos"))]
 fn native_position(_: &Context) -> Option<Pos2> {
     None
+}
+
+/// Whether the main button of the mouse is down, no matter in which window.
+#[cfg(target_os = "macos")]
+pub fn is_mouse_down() -> bool {
+    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 1
+}
+
+/// Nobody asks on other systems.
+#[cfg(not(target_os = "macos"))]
+pub fn is_mouse_down() -> bool {
+    false
 }
 
 /// The picture in the clipboard. The windowing library only looks for one if

@@ -24,7 +24,6 @@ struct Tex {
 }
 
 struct Done {
-    generation: u64,
     page: ObjectId,
     kind: Kind,
     version: u64,
@@ -32,6 +31,7 @@ struct Done {
     image: Option<Image>,
 }
 
+/// The images of one file.
 pub struct Textures {
     engine: Engine,
     tex: HashMap<(ObjectId, Kind), Tex>,
@@ -41,8 +41,6 @@ pub struct Textures {
     /// Recently used single-page PDFs.
     bytes: Vec<(ObjectId, u64, Arc<Vec<u8>>)>,
     last_detail: HashMap<ObjectId, View>,
-    /// Goes up with every opened file; late results of the old one are ignored.
-    generation: u64,
     send: Sender<Done>,
     receive: Receiver<Done>,
 }
@@ -66,27 +64,14 @@ impl Textures {
             failed: HashSet::new(),
             bytes: vec![],
             last_detail: HashMap::new(),
-            generation: 0,
             send,
             receive,
         }
     }
 
-    pub fn clear(&mut self) {
-        self.tex.clear();
-        self.running.clear();
-        self.failed.clear();
-        self.bytes.clear();
-        self.last_detail.clear();
-        self.generation += 1;
-    }
-
     /// Pick up finished images.
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(d) = self.receive.try_recv() {
-            if d.generation != self.generation {
-                continue;
-            }
             self.running.remove(&(d.page, d.kind));
             let Some(img) = d.image else {
                 self.failed.insert((d.page, d.kind, d.version));
@@ -139,10 +124,11 @@ impl Textures {
             self.bytes.remove(0);
         }
         self.running.insert(key);
-        let (send, ctx, generation) = (self.send.clone(), ctx.clone(), self.generation);
+        let (send, ctx) = (self.send.clone(), ctx.clone());
         self.engine.spawn(move |p| {
             let image = p.render(&bytes, 0, view).ok();
-            let _ = send.send(Done { generation, page, kind, version, view, image });
+            // Nobody listens any more if the file was closed meanwhile.
+            let _ = send.send(Done { page, kind, version, view, image });
             ctx.request_repaint();
         });
     }

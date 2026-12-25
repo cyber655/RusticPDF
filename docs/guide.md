@@ -6,7 +6,10 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 
 | Keys | |
 |---|---|
-| <kbd>⌘</kbd> <kbd>O</kbd> | Open |
+| <kbd>⌘</kbd> <kbd>N</kbd> / <kbd>⌘</kbd> <kbd>T</kbd> | New document / New tab |
+| <kbd>⌘</kbd> <kbd>O</kbd> / <kbd>⌘</kbd> <kbd>W</kbd> | Open / Close |
+| <kbd>Ctrl</kbd> <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Ctrl</kbd> <kbd>Tab</kbd> | Next tab / Previous tab |
+| <kbd>⌘</kbd> <kbd>1</kbd> to <kbd>⌘</kbd> <kbd>9</kbd> | Go to this tab |
 | <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save / Save as |
 | <kbd>⌘</kbd> <kbd>P</kbd> | Print |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find text; <kbd>Enter</kbd> goes to the next place, <kbd>⇧</kbd> <kbd>Enter</kbd> to the one before |
@@ -25,6 +28,15 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste and print.
 
 ## Functions
+
+**Tabs.** Every PDF you open gets a tab of its own at the top of the window, on a Mac in the title bar. Each one
+keeps its own changes, zoom and place. A dot marks unsaved changes. The cross, a middle click or <kbd>⌘</kbd> <kbd>W</kbd> closes a tab.
+Several files can be chosen at once under “Open…”, or dropped on the tabs.
+
+The plus opens a new tab with the start page. The next file you open or create there takes its place.
+
+**New documents.** “Create blank document” on the start page, or “New” in the menu “File”, starts a PDF with one empty A4 page.
+You choose its name and folder when you save it. Pages of other sizes can be added, see “Pages”.
 
 **Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
 (the default), the whole paragraph is one text box, and words also move up again when there is room.
@@ -131,7 +143,7 @@ a protected file, you can change or remove the password there. The file is encry
 save it without its password first. On Windows and Linux, the copy that opens for printing is not encrypted.
 
 **Opening from other places.** Right-click a PDF in the Finder or in the Windows Explorer and choose RusticPDF under “Open With”.
-Every file gets its own window.
+On a Mac, it opens in a new tab. On Windows and Linux, it gets its own window: use “Open…” there to have it in a tab.
 
 **Default app.** At the start, a window offers to make RusticPDF the app that opens all PDFs. After “Not now” it asks again on
 another day, after “Never show again” it does not. “Make RusticPDF the Default PDF App” in the menu “Settings” always does the

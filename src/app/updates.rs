@@ -206,7 +206,7 @@ impl App {
     /// The running version still has to close after this.
     pub(super) fn start_new_version(&self) -> Result<()> {
         let installer = self.updates.installer.context("there is nothing to start")?;
-        (installer.restart)(self.open.as_ref().map(|o| o.path.as_path()))
+        (installer.restart)(&self.open_paths())
     }
 
     fn accept(&mut self, offer: Offer, version: Version) {
@@ -281,7 +281,7 @@ impl App {
             Offer::Download => latest_page(self.updates.source.repository),
             Offer::Install => "Installs it in the background".into(),
             Offer::Wait => String::new(),
-            Offer::Restart => "Closes the app and opens it again with your file".into(),
+            Offer::Restart => "Closes the app and opens it again with your files".into(),
             Offer::CopyCommand => match &self.updates.installation {
                 Some(Installation::Failed(reason)) => format!("Could not install it: {reason}"),
                 _ => String::new(),

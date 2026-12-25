@@ -35,7 +35,7 @@ fn system_fonts(ctx: &egui::Context) {
 
 fn start_with<'a>(file: Option<&str>, settings: impl Fn() -> Settings + 'a) -> Ui<'a> {
     let file = file.map(fixture);
-    let mut h = Harness::builder().with_size([1240.0, 860.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).with_context_setup(system_fonts).wgpu().build_ui_state(
+    let mut h = Harness::builder().with_size([1240.0, 896.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).with_context_setup(system_fonts).wgpu().build_ui_state(
         move |ui, app: &mut Option<App>| {
             let app = app.get_or_insert_with(|| {
                 let mut a = App::new(ui.ctx(), ENGINE.clone(), settings());
@@ -169,6 +169,7 @@ fn angle(h: &mut Ui) -> f64 {
 fn welcome_screen_opens_a_dropped_file() {
     let mut h = start(None);
     shot(&mut h, "0_welcome");
+    assert!(h.query_by_label("New tab").is_some() && h.query_by_label("Close New tab").is_none());
     drop_file(&mut h, Pos2::new(600.0, 400.0), &["chrome.pdf"]);
     assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages().len(), 1);
     drop_file(&mut h, Pos2::new(600.0, 400.0), &["chrome.html"]);
@@ -254,7 +255,7 @@ fn letters_are_deleted_one_by_one_until_nothing_is_left() {
 fn delete_key_removes_pages_only_from_the_page_list() {
     let mut h = start(Some("forms_and_clips.pdf"));
     let pages = |h: &mut Ui| app(h).open.as_ref().unwrap().pdf.pages().len();
-    click(&mut h, Pos2::new(90.0, 140.0));
+    click(&mut h, Pos2::new(90.0, 176.0));
     let p = word(&mut h, "standard");
     double_click(&mut h, p);
     keys(&mut h, Key::Backspace, 1);
@@ -262,7 +263,7 @@ fn delete_key_removes_pages_only_from_the_page_list() {
     keys(&mut h, Key::Backspace, 2);
     keys(&mut h, Key::Delete, 2);
     assert_eq!(pages(&mut h), 2);
-    click(&mut h, Pos2::new(90.0, 140.0));
+    click(&mut h, Pos2::new(90.0, 176.0));
     keys(&mut h, Key::Delete, 1);
     assert_eq!(pages(&mut h), 1);
 }
@@ -385,7 +386,7 @@ fn drop_file(h: &mut Ui, at: Pos2, names: &[&str]) {
 
 #[test]
 fn pdf_dropped_on_the_page_list_is_inserted_there() {
-    for (y, at) in [(60.0, 0), (330.0, 1), (700.0, 2)] {
+    for (y, at) in [(96.0, 0), (366.0, 1), (736.0, 2)] {
         let mut h = start(Some("forms_and_clips.pdf"));
         let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
         hover_file(&mut h, Pos2::new(90.0, y));
@@ -407,8 +408,8 @@ fn pdf_dropped_on_the_page_list_is_inserted_there() {
 fn pages_are_reordered_by_dragging_and_deleted() {
     let mut h = start(Some("forms_and_clips.pdf"));
     let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
-    let path: Vec<Pos2> = (0..12).map(|i| Pos2::new(90.0, 150.0 + i as f32 * 45.0)).collect();
-    drag(&mut h, Pos2::new(90.0, 140.0), &path);
+    let path: Vec<Pos2> = (0..12).map(|i| Pos2::new(90.0, 186.0 + i as f32 * 45.0)).collect();
+    drag(&mut h, Pos2::new(90.0, 176.0), &path);
     let new = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
     assert_eq!(new, [old[1], old[0]]);
     h.key_press(Key::Delete);
@@ -435,13 +436,165 @@ fn unsaved_changes_are_not_lost_silently() {
     let mut h = start(Some("chrome.pdf"));
     select_picture(&mut h);
     app(&mut h).delete_selected();
-    app(&mut h).request_open(fixture("forms_and_clips.pdf"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     h.run_steps(3);
     shot(&mut h, "7_unsaved");
     assert_eq!(app(&mut h).open.as_ref().unwrap().path, fixture("chrome.pdf"));
     h.get_by_label("Don't save").click();
     h.run_steps(3);
-    assert_eq!(app(&mut h).open.as_ref().unwrap().path, fixture("forms_and_clips.pdf"));
+    assert!(app(&mut h).open.is_none());
+}
+
+// ---- tabs ----------------------------------------------------------------
+
+/// All open files, and the one in view.
+fn tabs(h: &mut Ui) -> (Vec<PathBuf>, PathBuf) {
+    let app = app(h);
+    (app.open_paths(), app.open.as_ref().unwrap().path.clone())
+}
+
+fn open_second(h: &mut Ui, name: &str) {
+    app(h).open_path(&fixture(name));
+    settle(h);
+}
+
+fn go_to_tab(h: &mut Ui, number: Key) {
+    h.key_press_modifiers(Modifiers::COMMAND, number);
+    settle(h);
+}
+
+#[test]
+fn every_file_has_a_tab_with_its_own_changes() {
+    let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
+    let both = vec![first.clone(), second.clone()];
+    let mut h = start(Some("chrome.pdf"));
+    let pictures = scene(&mut h, 0).pictures.len();
+    select_picture(&mut h);
+    app(&mut h).delete_selected();
+    open_second(&mut h, "forms_and_clips.pdf");
+    shot(&mut h, "tabs");
+    assert_eq!(tabs(&mut h), (both.clone(), second.clone()));
+    assert!(!dirty(&mut h) && page_count(&mut h) == 2);
+    h.get_by_label("chrome.pdf").click();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h), (both.clone(), first.clone()));
+    assert!(dirty(&mut h) && scene(&mut h, 0).pictures.len() == pictures - 1);
+    app(&mut h).undo();
+    assert!(!dirty(&mut h) && scene(&mut h, 0).pictures.len() == pictures);
+    h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+    settle(&mut h);
+    assert_eq!(tabs(&mut h).1, second);
+    // A file that is open already does not get another tab.
+    open_second(&mut h, "chrome.pdf");
+    assert_eq!(tabs(&mut h), (both, first.clone()));
+    h.get_by_label("Close forms_and_clips.pdf").click();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h), (vec![first.clone()], first));
+}
+
+#[test]
+fn a_tab_stays_where_it_was_scrolled() {
+    let (mut h, pages) = open_blank("tab_scrolled", &[(595, 842); 30]);
+    open_second(&mut h, "chrome.pdf");
+    go_to_tab(&mut h, Key::Num1);
+    type_page(&mut h, "20", Key::Enter);
+    let top = |h: &mut Ui| app(h).page_rect(pages[19]).unwrap().top();
+    let before = top(&mut h);
+    go_to_tab(&mut h, Key::Num2);
+    assert_eq!(app(&mut h).current_index(), 0);
+    go_to_tab(&mut h, Key::Num1);
+    assert_eq!(app(&mut h).current_index(), 19);
+    let after = top(&mut h);
+    assert!((after - before).abs() < 1.0, "{before} {after}");
+}
+
+#[test]
+fn a_new_tab_shows_the_start_page() {
+    let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
+    let mut h = start(Some("chrome.pdf"));
+    h.get_by_label("Open a new tab").click();
+    settle(&mut h);
+    shot(&mut h, "tabs_start_page");
+    assert!(app(&mut h).open.is_none() && h.query_by_label("Create blank document").is_some());
+    // The next file takes its place.
+    open_second(&mut h, "forms_and_clips.pdf");
+    assert_eq!(tabs(&mut h), (vec![first.clone(), second.clone()], second));
+    assert!(h.query_by_label("New tab").is_none());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    settle(&mut h);
+    h.get_by_label("Close New tab").click();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h).0.len(), 2);
+    // Something always stays.
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+        settle(&mut h);
+    }
+    assert!(app(&mut h).open.is_none() && h.query_by_label("New tab").is_some());
+    open_second(&mut h, "chrome.pdf");
+    assert_eq!(tabs(&mut h), (vec![first.clone()], first));
+}
+
+#[test]
+fn a_blank_document_gets_its_place_when_it_is_saved() {
+    let mut h = start(None);
+    h.get_by_label("Create blank document").click();
+    settle(&mut h);
+    shot(&mut h, "blank_document");
+    assert!(page_count(&mut h) == 1 && !dirty(&mut h), "nothing is lost yet");
+    assert!(h.query_by_label("Untitled.pdf").is_some());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    settle(&mut h);
+    assert!(h.query_by_label("Untitled.pdf").is_some() && h.query_by_label("Untitled 2.pdf").is_some());
+    assert!(app(&mut h).open_paths().is_empty());
+    let path = std::env::temp_dir().join(format!("rusticpdf-blank-{}.pdf", std::process::id()));
+    assert!(app(&mut h).save_to(&path));
+    assert_eq!(tabs(&mut h), (vec![path.clone()], path.clone()));
+    let saved = Pdf::open_path(&path, &ENGINE).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let (width, height) = saved.page_box(saved.pages()[0]).size();
+    assert!(saved.pages().len() == 1 && near(width, 595.28) && near(height, 841.89), "{width} {height}");
+}
+
+#[test]
+fn quitting_asks_about_every_unsaved_file() {
+    let mut h = start(Some("chrome.pdf"));
+    select_picture(&mut h);
+    app(&mut h).delete_selected();
+    open_second(&mut h, "forms_and_clips.pdf");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+    h.run_steps(3);
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::Quit).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Save changes to “forms_and_clips.pdf”?").is_some());
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Save changes to “chrome.pdf”?").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    // The answer before was only for quitting.
+    assert!(tabs(&mut h).0.len() == 2 && dirty(&mut h));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    let left = fixture("forms_and_clips.pdf");
+    assert_eq!(tabs(&mut h), (vec![left.clone()], left));
+    assert!(dirty(&mut h));
+}
+
+#[test]
+fn a_file_is_not_saved_over_one_in_another_tab() {
+    let path = blank("tab_target", &[(595, 842)]);
+    let mut h = start(Some("chrome.pdf"));
+    app(&mut h).open_path(&path);
+    go_to_tab(&mut h, Key::Num1);
+    let before = std::fs::read(&path).unwrap();
+    assert!(!app(&mut h).save_to(&path));
+    assert!(app(&mut h).message_text().unwrap().contains("is open in another tab"));
+    assert!(std::fs::read(&path).unwrap() == before);
+    std::fs::remove_file(path).unwrap();
 }
 
 /// During a change the page may temporarily have fewer lines than before.
@@ -909,7 +1062,7 @@ fn toolbar_fits_into_small_windows() {
             assert!(h.get_by_label("detailed-charts.com").rect().width() > 100.0, "{width}");
             h.get_by_label("Page number");
         }
-        h.set_size(vec2(1240.0, 860.0));
+        h.set_size(vec2(1240.0, 896.0));
         shot(&mut h, &format!("36_toolbar_{pages}_pages"));
     }
 }
@@ -1064,7 +1217,7 @@ fn pages_are_deleted_with_a_right_click() {
     settle(&mut h);
     let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
     // Only the page under the pointer, not the one in view.
-    let second = Pos2::new(90.0, 330.0);
+    let second = Pos2::new(90.0, 366.0);
     right_click(&mut h, second);
     shot(&mut h, "14_page_menu");
     h.get_by_label("Delete page").click();
@@ -1075,7 +1228,7 @@ fn pages_are_deleted_with_a_right_click() {
     h.run_steps(3);
     assert_eq!(page_count(&mut h), 4);
     // Several selected pages at once.
-    click(&mut h, Pos2::new(90.0, 140.0));
+    click(&mut h, Pos2::new(90.0, 176.0));
     h.event(Event::PointerMoved(second));
     h.step();
     button(&mut h, second, true, Modifiers::COMMAND);
@@ -1085,18 +1238,18 @@ fn pages_are_deleted_with_a_right_click() {
     h.run_steps(4);
     assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), [old[2], old[3]]);
     // Clicking elsewhere only closes the menu.
-    right_click(&mut h, Pos2::new(90.0, 140.0));
+    right_click(&mut h, Pos2::new(90.0, 176.0));
     let empty = app(&mut h).page_area().center();
     click(&mut h, empty);
     h.run_steps(3);
     assert!(h.query_by_label("Delete page").is_none());
     assert_eq!(page_count(&mut h), 2);
     // The last page has to stay.
-    right_click(&mut h, Pos2::new(90.0, 140.0));
+    right_click(&mut h, Pos2::new(90.0, 176.0));
     h.get_by_label("Delete page").click();
     h.run_steps(4);
     assert_eq!(page_count(&mut h), 1);
-    right_click(&mut h, Pos2::new(90.0, 140.0));
+    right_click(&mut h, Pos2::new(90.0, 176.0));
     h.get_by_label("Delete page").click();
     h.run_steps(4);
     assert_eq!(page_count(&mut h), 1);
@@ -1110,7 +1263,7 @@ fn empty_pages_are_added_with_a_right_click() {
     app(&mut h).open_path(&file);
     settle(&mut h);
     let old = app(&mut h).open.as_ref().unwrap().pdf.pages().to_vec();
-    right_click(&mut h, Pos2::new(90.0, 330.0));
+    right_click(&mut h, Pos2::new(90.0, 366.0));
     shot(&mut h, "31_add_page");
     h.get_by_label("Add empty page").click();
     h.run_steps(4);
@@ -1405,7 +1558,7 @@ fn page_list_is_visible_again_for_every_opened_file() {
     click(&mut h, right);
     h.run_steps(3);
     // A page is selected in the list when it is folded away.
-    click(&mut h, Pos2::new(90.0, 160.0));
+    click(&mut h, Pos2::new(90.0, 196.0));
     let at = Pos2::new(28.0, right.y);
     click(&mut h, at);
     h.run_steps(3);
@@ -1603,7 +1756,7 @@ fn a_click_on_fit_turns_it_off_and_leaves_the_page_as_it_is() {
     assert!(!is_on(&h));
     assert_eq!(app(&mut h).page_rect(page), Some(before));
     // The page no longer follows the width of the window.
-    h.set_size(vec2(900.0, 700.0));
+    h.set_size(vec2(900.0, 736.0));
     h.run_steps(3);
     let width = app(&mut h).page_rect(page).unwrap().width();
     assert!((width - before.width()).abs() < 0.1, "{width} {before:?}");
@@ -1635,7 +1788,7 @@ fn history_lists_all_changes_and_jumps_to_any_of_them() {
     app(&mut h).insert_files(&[fixture("forms_and_clips.pdf")], 1);
     settle(&mut h);
     // The inserted pages are selected; only one of them is deleted.
-    let second = Pos2::new(90.0, 380.0);
+    let second = Pos2::new(90.0, 416.0);
     click(&mut h, second);
     settle(&mut h);
     right_click(&mut h, second);
@@ -1705,7 +1858,7 @@ fn history_lists_all_changes_and_jumps_to_any_of_them() {
 fn the_website_link_opens_the_browser() {
     for (file, width) in [(None, 1240.0), (Some("chrome.pdf"), 1240.0), (Some("chrome.pdf"), 870.0)] {
         let mut h = start(file);
-        h.set_size(vec2(width, 860.0));
+        h.set_size(vec2(width, 896.0));
         shot(&mut h, &format!("website-{}-{width}", file.is_some()));
         h.ctx.set_theme(egui::Theme::Light);
         shot(&mut h, &format!("website-{}-{width}-light", file.is_some()));
@@ -1773,6 +1926,10 @@ fn history_shows_when_something_was_changed() {
     h.run_steps(4);
     assert_eq!(read(&h, "Rotate +5° · Picture"), turned);
     // Opening the file again starts from the beginning.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
     app(&mut h).open_path(&fixture("chrome.pdf"));
     settle(&mut h);
     assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.history().count(), 0);
@@ -4519,14 +4676,14 @@ fn a_newer_version_is_offered_for_download() {
 }
 
 thread_local! {
-    /// The file the app was started again with.
-    static RESTARTED: std::cell::RefCell<Vec<Option<PathBuf>>> = const { std::cell::RefCell::new(vec![]) };
+    /// The files the app was started again with, each time.
+    static RESTARTED: std::cell::RefCell<Vec<Vec<PathBuf>>> = const { std::cell::RefCell::new(vec![]) };
 }
 
 /// As on a Mac, where a click installs the new version.
 fn with_installer<'a>(file: Option<&str>, install: fn(Version) -> anyhow::Result<()>) -> Ui<'a> {
-    let restart = |file: Option<&std::path::Path>| {
-        RESTARTED.with_borrow_mut(|r| r.push(file.map(Into::into)));
+    let restart = |files: &[PathBuf]| {
+        RESTARTED.with_borrow_mut(|r| r.push(files.to_vec()));
         Ok(())
     };
     let mut h = start(file);
@@ -4559,35 +4716,39 @@ fn a_click_installs_a_newer_version_and_another_one_starts_it() {
     h.run_steps(3);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert_eq!(RESTARTED.take(), []);
+    assert!(RESTARTED.take().is_empty());
     h.get_by_label("Restart").click();
     h.run_steps(3);
     h.get_by_label("Don't save").click();
     h.run_steps(3);
-    let file = app(&mut h).open.as_ref().unwrap().path.clone();
-    assert_eq!(RESTARTED.take(), [Some(file)]);
+    assert_eq!(RESTARTED.take(), [vec![fixture("chrome.pdf")]]);
 }
 
 #[test]
 fn files_from_the_finder_do_not_replace_the_open_one() {
-    let mut h = with_installer(None, |_| Ok(()));
+    let mut h = start(None);
     let files = app(&mut h).connect_files();
     let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
-    let path = |h: &mut Ui| app(h).open.as_ref().map(|o| o.path.clone());
+    let both = vec![first.clone(), second.clone()];
     files.send(first.clone()).unwrap();
-    settle(&mut h);
-    assert_eq!(path(&mut h), Some(first.clone()));
-    // The other one gets its own window. The one that is open already does not.
-    files.send(second.clone()).unwrap();
-    files.send(first.clone()).unwrap();
-    settle(&mut h);
-    assert_eq!(RESTARTED.take(), [Some(second.clone())]);
-    assert_eq!(path(&mut h), Some(first));
-    // Without another window, it takes the place of the open one.
-    app(&mut h).updates.installer = None;
     files.send(second.clone()).unwrap();
     settle(&mut h);
-    assert_eq!(path(&mut h), Some(second));
+    assert_eq!(tabs(&mut h), (both.clone(), second.clone()));
+    // One that is open already only comes into view.
+    files.send(first.clone()).unwrap();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h), (both.clone(), first.clone()));
+    // A question about the file in view has to be answered first.
+    select_picture(&mut h);
+    app(&mut h).delete_selected();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    h.run_steps(3);
+    files.send(second.clone()).unwrap();
+    h.run_steps(3);
+    assert_eq!(tabs(&mut h).1, first);
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h), (both, second));
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub struct SidebarState {
     folded: bool,
     pub(super) selected: HashSet<ObjectId>,
     anchor: Option<ObjectId>,
-    dragging: bool,
+    pub(super) dragging: bool,
     /// The page list was used last, so the Delete key is meant for pages.
     pub active: bool,
     /// Insert position under a file that is being dragged in.
@@ -284,7 +284,7 @@ impl App {
         let dragged_to = if self.sidebar.dragging { self.ctx.input(|i| i.pointer.latest_pos()) } else { files.pos() };
         let scroll = if self.sidebar.dragging || files.is_hovering() { self.edge_scroll(area, dragged_to) } else { 0.0 };
 
-        let mut list = egui::ScrollArea::vertical().auto_shrink(false);
+        let mut list = egui::ScrollArea::vertical().id_salt(open.id).auto_shrink(false);
         if let Some(shown) = self.sidebar.shown.filter(|shown| shown.width != area.width()) {
             let before = thumb_sizes(&open.pdf, shown.width - SIDES);
             let top = top_after_resize(&before, &sizes, shown.top, area.height(), self.canvas.current);

@@ -5,16 +5,15 @@
 
 use super::updates::Version;
 use anyhow::Result;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// How the running app can be replaced. Tests use their own.
 #[derive(Clone, Copy)]
 pub struct Installer {
     /// Puts this version, or a newer one, in the place of the running app.
     pub install: fn(Version) -> Result<()>,
-    /// Starts the app once more, with this file. After an installation, the
-    /// running one has to close.
-    pub restart: fn(Option<&Path>) -> Result<()>,
+    /// Starts the app once more, with these files. The running one has to close.
+    pub restart: fn(&[PathBuf]) -> Result<()>,
     /// Does the same in the terminal, if it does not work from here.
     pub command: &'static str,
 }
@@ -104,11 +103,14 @@ mod mac {
         Ok(())
     }
 
-    pub fn restart(file: Option<&Path>) -> Result<()> {
+    pub fn restart(files: &[PathBuf]) -> Result<()> {
         let mut open = Command::new("/usr/bin/open");
         open.arg("-n").arg(running_app().context("the app is no longer there")?);
-        if let Some(file) = file {
-            open.arg("--args").arg(std::path::absolute(file)?);
+        if !files.is_empty() {
+            open.arg("--args");
+        }
+        for file in files {
+            open.arg(std::path::absolute(file)?);
         }
         run(open)
     }

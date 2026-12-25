@@ -61,7 +61,8 @@ mod mac {
         let all = [Command::About, Command::CheckForUpdates, Command::Website, Command::Quit];
         assert_eq!(click_all(&menus[0], &commands), all);
         // Without a file, there is nothing to save or edit.
-        assert_eq!(click_all(&menus[1], &commands), [Command::Open]);
+        let start = [Command::New, Command::NewTab, Command::Open];
+        assert_eq!(click_all(&menus[1], &commands), start);
         assert_eq!(click_all(&menus[2], &commands), []);
         assert_eq!(click_all(&menus[4], &commands), [Command::MakeRoom, Command::DailyUpdates]);
         assert_eq!(click_all(&menus[5], &commands), [Command::Website, Command::Repository]);
@@ -74,8 +75,8 @@ mod mac {
         app.open_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chrome.pdf").as_ref());
         app.granularity = Granularity::Word;
         app.update_menu();
-        let file = [Command::Open, Command::Save, Command::SaveAs, Command::SaveWithPassword, Command::Print];
-        assert_eq!(click_all(&menus[1], &commands), file);
+        let file = [Command::Close, Command::Save, Command::SaveAs, Command::SaveWithPassword, Command::Print];
+        assert_eq!(click_all(&menus[1], &commands), [&start[..], &file].concat());
         let edit = [Command::Undo, Command::Redo, Command::Cut, Command::Copy, Command::Paste, Command::Delete, Command::Find];
         let edit = [&edit[..], &[Command::RecognizeText, Command::RotateLeft, Command::RotateRight]].concat();
         assert_eq!(click_all(&menus[2], &commands), edit);

@@ -4,7 +4,10 @@
 use super::updates::Reason;
 use super::clipboard::{COPY, PASTE};
 use super::page_size::SizeEntry;
-use super::{App, FIND, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme, website};
+use super::{
+    App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme,
+    website,
+};
 use crate::document::PageSize;
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
@@ -19,7 +22,11 @@ pub enum Command {
     Website,
     Repository,
     Quit,
+    /// A file with one empty page.
+    New,
+    NewTab,
     Open,
+    Close,
     Save,
     SaveAs,
     SaveWithPassword,
@@ -56,7 +63,10 @@ pub enum Item {
 pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
     use Item::{Entry, Line, Menu};
     let mut file = vec![
+        Entry("New", Some(NEW), Command::New),
+        Entry("New Tab", Some(NEW_TAB), Command::NewTab),
         Entry("Open…", Some(OPEN), Command::Open),
+        Entry("Close", Some(CLOSE), Command::Close),
         Line,
         Entry("Save", Some(SAVE), Command::Save),
         Entry("Save As…", Some(SAVE_AS), Command::SaveAs),
@@ -121,6 +131,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct State {
     has_file: bool,
+    can_close: bool,
     /// A window with a question or "About" is open.
     busy: bool,
     /// It asks for a password, which many people paste.
@@ -140,7 +151,8 @@ impl State {
         match command {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
-            Quit | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
+            Quit | New | NewTab | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
+            Close => self.can_close && !self.busy,
             MakeDefault => self.can_be_default && !self.busy,
             RecognizeText if self.is_recognizing => false,
             _ => self.has_file && !self.busy,
@@ -175,6 +187,7 @@ impl App {
     fn menu_state(&self) -> State {
         State {
             has_file: self.open.is_some(),
+            can_close: self.can_close(),
             busy: self.has_window(),
             asks_for_password: self.password_window.is_some(),
             is_recognizing: self.recognition.is_some(),
@@ -234,7 +247,10 @@ impl App {
             Command::Website => self.ctx.open_url(OpenUrl::new_tab(website::URL)),
             Command::Repository => self.ctx.open_url(OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY"))),
             Command::Quit => self.start(Next::Quit),
-            Command::Open => self.start(Next::OpenDialog),
+            Command::New => self.new_file(),
+            Command::NewTab => self.new_tab(),
+            Command::Open => self.open_dialog(),
+            Command::Close => self.start(Next::Close(self.active)),
             Command::Save => _ = self.save(),
             Command::SaveAs => _ = self.save_as(),
             Command::SaveWithPassword => self.choose_password(),

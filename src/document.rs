@@ -327,7 +327,21 @@ impl Pdf {
         doc.trailer.remove(b"Encrypt");
         doc.encryption_state = None;
         doc.max_id = doc.objects.keys().map(|k| k.0).max().unwrap_or(0).max(doc.max_id);
+        Self::from_document(doc, was_restricted)
+    }
 
+    /// A new document with one empty page of this size, in points.
+    pub fn blank(width: f64, height: f64) -> Result<Pdf> {
+        let page = dictionary! {
+            "Type" => "Page", "Resources" => Dictionary::new(),
+            "MediaBox" => [0.0, 0.0, width, height].map(Object::from).to_vec(),
+        };
+        let id = (1, 0);
+        let catalog = dictionary! { "Type" => "Catalog" };
+        Self::from_document(assemble(vec![(id, page.into())], &[id], catalog, None, id.0, "1.7"), false)
+    }
+
+    fn from_document(doc: Document, was_restricted: bool) -> Result<Pdf> {
         let mut pdf = Pdf {
             pending_max_id: doc.max_id,
             doc,

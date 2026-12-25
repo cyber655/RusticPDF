@@ -23,6 +23,7 @@ mod recognize;
 mod search;
 mod settings;
 mod sidebar;
+mod tabs;
 mod text_box;
 mod textures;
 mod theme;
@@ -41,11 +42,12 @@ use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, Modifiers, Ui,
 use lopdf::ObjectId;
 pub use settings::Settings;
 use sidebar::SidebarState;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use tabs::Tab;
 use textures::Textures;
 pub use theme::ACCENT;
 use theme::icons;
@@ -53,8 +55,12 @@ use updates::Updates;
 pub use window::{MIN_SIZE, Screen, WindowPlace};
 
 pub struct OpenFile {
+    /// No other file has the same one, as long as the app runs.
+    id: u64,
     pub pdf: Pdf,
     pub path: PathBuf,
+    /// It was created here and never saved, so `path` is only a name for it.
+    is_new: bool,
     opened: std::time::SystemTime,
 }
 
@@ -71,10 +77,10 @@ pub struct Selected {
 }
 
 /// What to do once unsaved changes are dealt with.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Next {
-    OpenDialog,
-    Open(PathBuf),
+    /// Close this tab.
+    Close(usize),
     Quit,
     /// Continue with the version that was just installed.
     Restart,
@@ -97,6 +103,19 @@ struct Message {
 pub struct App {
     ctx: Context,
     engine: Engine,
+    /// All tabs in their order. What belongs to the one in view is in the fields
+    /// below instead, see `tabs`.
+    tabs: Vec<Tab>,
+    /// The tab in view.
+    active: usize,
+    /// Where the tabs are on the screen.
+    tabs_area: egui::Rect,
+    /// The window is being dragged by them, see `tabs`.
+    is_window_dragged: bool,
+    /// How many files were opened so far.
+    opened_files: u64,
+    /// Files that are opened as soon as no question is open.
+    to_open: VecDeque<PathBuf>,
     pub open: Option<OpenFile>,
     textures: Textures,
     scenes: HashMap<ObjectId, (u64, Rc<Scene>)>,
@@ -124,6 +143,8 @@ pub struct App {
     sidebar: SidebarState,
     message: Option<Message>,
     confirm: Option<Next>,
+    /// Tabs whose changes are not wanted, while there are questions about others.
+    given_up: Vec<usize>,
     quitting: bool,
     title: String,
     settings: Settings,
@@ -165,6 +186,9 @@ pub struct App {
     pub clipboard_picture: fn() -> Option<egui::ColorImage>,
 }
 
+/// The page of a new file: A4, in points.
+const NEW_PAGE: (f64, f64) = (595.28, 841.89);
+
 /// Tells why there are more pages than before.
 fn new_pages_hint(added: usize) -> String {
     let pages = if added == 1 { "a new page".into() } else { format!("{added} new pages") };
@@ -177,7 +201,10 @@ const fn cmd(key: Key) -> KeyboardShortcut {
 const fn cmd_shift(key: Key) -> KeyboardShortcut {
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), key)
 }
+const NEW: KeyboardShortcut = cmd(Key::N);
+const NEW_TAB: KeyboardShortcut = cmd(Key::T);
 const OPEN: KeyboardShortcut = cmd(Key::O);
+const CLOSE: KeyboardShortcut = cmd(Key::W);
 const SAVE: KeyboardShortcut = cmd(Key::S);
 const SAVE_AS: KeyboardShortcut = cmd_shift(Key::S);
 const PRINT: KeyboardShortcut = cmd(Key::P);
@@ -196,7 +223,13 @@ impl App {
         Self {
             ctx: ctx.clone(),
             textures: Textures::new(engine.clone()),
+            tabs: vec![Tab::empty(&engine)],
             engine,
+            active: 0,
+            tabs_area: egui::Rect::NOTHING,
+            is_window_dragged: false,
+            opened_files: 0,
+            to_open: VecDeque::new(),
             open: None,
             scenes: HashMap::new(),
             known_sides: text_box::KnownSides::default(),
@@ -216,6 +249,7 @@ impl App {
             sidebar: SidebarState::default(),
             message: None,
             confirm: None,
+            given_up: vec![],
             quitting: false,
             title: String::new(),
             settings,
@@ -283,27 +317,45 @@ impl App {
         Some(scene)
     }
 
-    /// Asks for the password if the file is protected.
+    /// Create a file with one empty page. It gets its place when it is saved.
+    pub fn new_file(&mut self) {
+        match Pdf::blank(NEW_PAGE.0, NEW_PAGE.1) {
+            Ok(pdf) => self.show_file(pdf, self.unused_name().into(), true),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn show_file(&mut self, pdf: Pdf, path: PathBuf, is_new: bool) {
+        self.opened_files += 1;
+        self.show_in_tab(OpenFile { id: self.opened_files, pdf, path, is_new, opened: std::time::SystemTime::now() });
+        // An error may be about another file that was to be opened with this one.
+        self.message.take_if(|m| m.kind != MessageKind::Error);
+    }
+
+    /// Open a file in a tab, or go to the one it is open in already. Asks for the
+    /// password if it is protected.
     pub fn open_path(&mut self, path: &Path) {
-        self.open_protected(path, None);
+        match self.tab_with(path) {
+            Some(tab) => self.go_to_tab(tab),
+            None => self.open_protected(path, None),
+        }
+    }
+
+    /// Open several files, as soon as no question is open.
+    pub fn open_files(&mut self, files: Vec<PathBuf>) {
+        self.to_open.extend(files);
+        self.ctx.request_repaint();
+    }
+
+    fn open_dialog(&mut self) {
+        if let Some(files) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_files() {
+            self.open_files(files);
+        }
     }
 
     fn open_protected(&mut self, path: &Path, password: Option<&str>) {
         match Pdf::open_protected_path(path, password, &self.engine) {
-            Ok(pdf) => {
-                self.textures.clear();
-                self.scenes.clear();
-                self.known_sides = text_box::KnownSides::default();
-                (self.selected, self.adjust, self.editor) = (None, None, None);
-                self.placing_text = false;
-                (self.handwriting, self.password_window, self.size_window) = (None, None, None);
-                (self.search, self.drawing, self.form_editor) = (None, None, None);
-                self.recognition = None;
-                self.canvas = CanvasState::default();
-                self.sidebar = SidebarState::default();
-                self.message = None;
-                self.open = Some(OpenFile { pdf, path: path.to_path_buf(), opened: std::time::SystemTime::now() });
-            }
+            Ok(pdf) => self.show_file(pdf, path.to_path_buf(), false),
             Err(e) if e.is::<PasswordNeeded>() => self.ask_for_password(path, password.is_some()),
             Err(e) => self.error(e),
         }
@@ -325,7 +377,12 @@ impl App {
 
     /// The same, but without the question at the start, which can wait.
     fn has_urgent_window(&self) -> bool {
-        self.confirm.is_some() || self.about.is_some() || self.password_window.is_some() || self.size_window.is_some()
+        self.about.is_some() || self.has_question()
+    }
+
+    /// Whether one of them asks about the file in view, or about one to be opened.
+    fn has_question(&self) -> bool {
+        self.confirm.is_some() || self.password_window.is_some() || self.size_window.is_some()
     }
 
     /// Whether there is a bar at the top of the pages for what is being added.
@@ -335,7 +392,14 @@ impl App {
 
     fn start(&mut self, next: Next) {
         self.finish_edits();
-        if self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) {
+        self.given_up.clear();
+        self.ask_or_proceed(next);
+    }
+
+    /// Ask about the files with unsaved changes, one after the other.
+    fn ask_or_proceed(&mut self, next: Next) {
+        if let Some(tab) = self.unsaved_tab(next) {
+            self.go_to_tab(tab);
             self.confirm = Some(next);
         } else {
             self.proceed(next);
@@ -344,12 +408,7 @@ impl App {
 
     fn proceed(&mut self, next: Next) {
         match next {
-            Next::OpenDialog => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
-                    self.open_path(&p);
-                }
-            }
-            Next::Open(p) => self.open_path(&p),
+            Next::Close(tab) => self.close_tab(tab),
             Next::Quit => {
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -368,7 +427,11 @@ impl App {
     /// Returns true once the file is safely on disk.
     fn save(&mut self) -> bool {
         self.finish_edits();
-        let Some(path) = self.open.as_ref().map(|o| o.path.clone()) else { return false };
+        let Some(open) = &self.open else { return false };
+        if open.is_new {
+            return self.save_as();
+        }
+        let path = open.path.clone();
         self.save_to(&path)
     }
 
@@ -377,7 +440,7 @@ impl App {
         self.finish_edits();
         let Some(open) = &self.open else { return false };
         let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(open.name());
-        if let Some(dir) = open.path.parent() {
+        if let Some(dir) = open.path.parent().filter(|_| !open.is_new) {
             dialog = dialog.set_directory(dir);
         }
         let Some(mut path) = dialog.save_file() else { return false };
@@ -389,10 +452,16 @@ impl App {
 
     pub fn save_to(&mut self, path: &Path) -> bool {
         self.finish_edits();
+        if self.tab_with(path).is_some_and(|tab| tab != self.active) {
+            // Saving that one later would undo this.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.error(anyhow::anyhow!("“{name}” is open in another tab. Close it first, or choose another name."));
+            return false;
+        }
         let Some(open) = &mut self.open else { return false };
         match open.pdf.save(path, &self.engine) {
             Ok(()) => {
-                open.path = path.to_path_buf();
+                (open.path, open.is_new) = (path.to_path_buf(), false);
                 let protection = if open.pdf.has_password() { " with a password" } else { "" };
                 let mut text = format!("Saved “{}”{protection}", open.name());
                 if std::mem::take(&mut open.pdf.was_restricted) {
@@ -515,18 +584,18 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let on_tabs = self.is_drop_on_tabs();
         let target = self.sidebar.file_target.take();
         let is_pdf = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let (pdfs, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_pdf);
         if !others.is_empty() {
             self.error(anyhow::anyhow!("Only PDF files can be added."));
         }
-        let Some(first) = pdfs.first() else { return };
-        if self.open.is_none() {
-            self.open_path(&first.clone());
-            if self.open.is_some() && pdfs.len() > 1 {
-                self.insert_files(&pdfs[1..], usize::MAX);
-            }
+        if pdfs.is_empty() {
+            return;
+        }
+        if self.open.is_none() || on_tabs {
+            self.open_files(pdfs);
             return;
         }
         // Dropped next to the page list: insert after the page in view.
@@ -551,6 +620,7 @@ impl App {
         let typing = in_text || self.is_typing_search() || self.form_editor.is_some();
         let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
         let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
+        let (new, new_tab, close) = (hit(&NEW), hit(&NEW_TAB), hit(&CLOSE));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
         let find = hit(&FIND);
         let (rotate_left, rotate_right) = (hit(&ROTATE_LEFT), hit(&ROTATE_RIGHT));
@@ -569,8 +639,20 @@ impl App {
         if undo {
             self.undo();
         }
+        if new {
+            self.new_file();
+        }
+        if new_tab {
+            self.new_tab();
+        }
         if open {
-            self.start(Next::OpenDialog);
+            self.open_dialog();
+        }
+        if close && self.can_close() {
+            self.start(Next::Close(self.active));
+        }
+        if let Some(tab) = self.tab_for_keys() {
+            self.go_to_tab(tab);
         }
         if print {
             self.print();
@@ -719,7 +801,7 @@ impl App {
         let (print_tip, find_tip) = (tip(&PRINT), tip(&FIND));
         let (undo_tip, redo_tip) = (tip(&UNDO), tip(&REDO));
         let has_file = self.open.is_some();
-        let dirty = self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
+        let dirty = self.open.as_ref().is_some_and(|o| o.is_new || o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
         let dirty = dirty || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
         // Set again by the field itself if it still has the focus.
         let typed = self.toolbar_typed.take();
@@ -740,7 +822,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.spacing_mut().button_padding.x = 8.0;
             if button(ui, true, icons::OPEN, "Open…", &open_tip).clicked() {
-                self.start(Next::OpenDialog);
+                self.open_dialog();
             }
             ui.add_enabled_ui(has_file, |ui| {
                 if button(ui, dirty, icons::SAVE, "Save", &save_tip).clicked() {
@@ -816,7 +898,7 @@ impl App {
     }
 
     fn confirm_dialog(&mut self) {
-        let Some(next) = self.confirm.clone() else { return };
+        let Some(next) = self.confirm else { return };
         let name = self.open.as_ref().map(|o| o.name()).unwrap_or_default();
         let mut choice = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved")).frame(theme::dialog(&self.ctx));
@@ -846,12 +928,13 @@ impl App {
             Some(0) => {
                 self.confirm = None;
                 if self.save() {
-                    self.proceed(next);
+                    self.ask_or_proceed(next);
                 }
             }
             Some(1) => {
                 self.confirm = None;
-                self.proceed(next);
+                self.given_up.push(self.active);
+                self.ask_or_proceed(next);
             }
             Some(_) => self.confirm = None,
             None => {}
@@ -925,9 +1008,10 @@ impl App {
         self.poll_files();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
-            if self.open.as_ref().is_some_and(|o| o.pdf.is_dirty()) {
+            self.given_up.clear();
+            if self.unsaved_tab(Next::Quit).is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.confirm = Some(Next::Quit);
+                self.start(Next::Quit);
             }
         }
         self.shortcuts();
@@ -935,10 +1019,12 @@ impl App {
         if self.menus_in_window {
             self.menu_bar(ui);
         }
+        self.tab_bar(ui);
         let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin::symmetric(8, 8));
         egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
         self.update_recognition();
+        self.update_other_recognitions();
         self.update_search();
         if self.open.is_some() {
             self.show_sidebar(ui);
@@ -978,9 +1064,14 @@ impl App {
             ui.label(theme::title(if hovering { "Drop to open" } else { "Drop a PDF here" }, 24.0).color(theme::palette(ui).strong));
             ui.weak("or choose one from your computer");
             ui.add_space(12.0);
-            if theme::primary(ui, "Open…").clicked() {
-                self.start(Next::OpenDialog);
-            }
+            theme::centered_row(ui, "start", |ui| {
+                if theme::primary(ui, "Open…").clicked() {
+                    self.open_dialog();
+                }
+                if ui.button("Create blank document").on_hover_text(self.ctx.format_shortcut(&NEW)).clicked() {
+                    self.new_file();
+                }
+            });
             ui.add_space((ui.available_height() - 57.0).max(20.0));
             let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter().hline(line.x_range(), line.center().y, (1.0, theme::palette(ui).page_border));
@@ -993,11 +1084,6 @@ impl App {
         }
     }
 
-    /// Open a file the way the user would, asking about unsaved changes first.
-    pub fn request_open(&mut self, path: PathBuf) {
-        self.start(Next::Open(path));
-    }
-
     /// The app opens the files sent here.
     pub fn connect_files(&mut self) -> Sender<PathBuf> {
         let (send, files) = channel();
@@ -1005,19 +1091,13 @@ impl App {
         send
     }
 
-    /// Every file gets a window of its own, as on systems that start the app once
-    /// per file.
     fn poll_files(&mut self) {
-        let files: Vec<PathBuf> = self.files.iter().flat_map(|f| f.try_iter()).collect();
-        for path in files {
-            if self.open.as_ref().is_some_and(|o| o.path == path) {
-                continue;
-            }
-            let is_free = self.open.is_none() && !self.has_urgent_window();
-            let elsewhere = self.updates.installer.filter(|_| !is_free).map(|i| (i.restart)(Some(path.as_path())));
-            if !matches!(elsewhere, Some(Ok(()))) {
-                self.request_open(path);
-            }
+        self.to_open.extend(self.files.iter().flat_map(|f| f.try_iter()));
+        // One question at a time: a protected file asks for its password.
+        while !self.has_question()
+            && let Some(path) = self.to_open.pop_front()
+        {
+            self.open_path(&path);
         }
     }
 }
@@ -1056,9 +1136,14 @@ fn welcome_picture(ui: &mut Ui) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        self.end_window_drag(input);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.remember_window();
         self.show(ui);
+        self.place_window_buttons(frame);
     }
 
     fn on_exit(&mut self) {

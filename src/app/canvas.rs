@@ -127,6 +127,12 @@ impl CanvasState {
         self.fit_page = self.current;
         self.center_request = true;
     }
+
+    /// Let go of what is being dragged.
+    pub(super) fn end_drag(&mut self) {
+        self.drag = None;
+        self.aligned = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1111,7 +1117,8 @@ impl App {
 
         let target = jump.unwrap_or(self.canvas.offset);
         let overhang = layout.overhang(target.y.clamp(0.0, layout.height - area.height()));
-        let mut scroll = egui::ScrollArea::both().auto_shrink(false);
+        // Every file remembers for itself how far it is scrolled.
+        let mut scroll = egui::ScrollArea::both().id_salt(open.id).auto_shrink(false);
         if self.canvas.overhang.replace(overhang) != Some(overhang) || jump.is_some() {
             // The content got wider or narrower on both sides: stay where we are.
             scroll = scroll.horizontal_scroll_offset((target.x + overhang / 2.0).clamp(0.0, overhang));
