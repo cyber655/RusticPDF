@@ -119,7 +119,7 @@ fn text(version: Version) -> String {
     version.map(|n| n.to_string()).join(".")
 }
 
-fn today() -> String {
+pub(super) fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 

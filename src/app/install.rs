@@ -40,6 +40,9 @@ impl Installer {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) use mac::running_app;
+
+#[cfg(target_os = "macos")]
 mod mac {
     use super::Version;
     use crate::app::updates;

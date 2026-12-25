@@ -4,6 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
 use rusticpdf::app::commands::Command;
+use rusticpdf::app::default_app::System;
 use rusticpdf::app::install::Installer;
 use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Screen, Settings, WindowPlace};
@@ -4793,6 +4794,79 @@ fn updates_are_searched_once_a_day_and_never_if_turned_off() {
     assert!(!found(&mut h));
     assert!(!found(&mut open()), "still turned off after a restart");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+const DEFAULT_APP: &str = "Make RusticPDF your default PDF app?";
+
+/// A system where another app opens PDFs so far.
+const OTHER_APP: System = System { is_default: || false, make_default: || Ok(true), opens_settings: false };
+
+/// An app that was just started there.
+fn with_default_app<'a>(settings: impl Fn() -> Settings + 'a, system: System) -> Ui<'a> {
+    let mut h = start_with(None, settings);
+    app(&mut h).default_app.system = Some(system);
+    app(&mut h).offer_as_default();
+    settle(&mut h);
+    h
+}
+
+#[test]
+fn it_offers_to_open_all_pdfs_until_the_user_never_wants_to_see_it_again() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-default-{}/settings.txt", std::process::id()));
+    let open = || with_default_app(|| Settings::load_from(path.clone()), OTHER_APP);
+    let is_asking = |h: &Ui| h.query_by_label(DEFAULT_APP).is_some();
+    let mut h = open();
+    shot(&mut h, "default-app");
+    assert!(is_asking(&h));
+    // A file from the Finder still opens in this window, behind the question.
+    let files = app(&mut h).connect_files();
+    files.send(fixture("chrome.pdf")).unwrap();
+    settle(&mut h);
+    assert!(is_asking(&h) && app(&mut h).open.is_some());
+    h.get_by_label("Not now").click();
+    settle(&mut h);
+    assert!(!is_asking(&h));
+    assert!(!is_asking(&open()), "only once a day");
+
+    let mut settings = Settings::load_from(path.clone());
+    settings.default_app_asked = "2020-01-01".into();
+    settings.save();
+    let mut h = open();
+    h.get_by_label("Never show again").click();
+    settle(&mut h);
+    assert!(!is_asking(&h));
+    assert_eq!(Settings::load_from(path.clone()).default_app_asked, "never");
+    let mut h = open();
+    assert!(!is_asking(&h));
+    // The menu still has it.
+    let (send, state) = app(&mut h).connect_menu();
+    assert!(state.get().allows(Command::MakeDefault));
+    send.send(Command::MakeDefault).unwrap();
+    settle(&mut h);
+    assert_eq!(app(&mut h).message_text(), Some("PDFs now open with RusticPDF."));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn becoming_the_default_app_says_how_it_went() {
+    let fails = System { make_default: || Err(anyhow::anyhow!("not allowed")), ..OTHER_APP };
+    let declined = System { make_default: || Ok(false), ..OTHER_APP };
+    let on_windows = System { opens_settings: true, ..OTHER_APP };
+    for (system, button, message) in [
+        (OTHER_APP, "Set as default", "PDFs now open with RusticPDF."),
+        (fails, "Set as default", "Could not make RusticPDF the default PDF app: not allowed"),
+        (declined, "Set as default", "Nothing has changed. PDFs open with the same app as before."),
+        (on_windows, "Open settings", "Choose RusticPDF for .pdf files in the settings."),
+    ] {
+        let mut h = with_default_app(Settings::default, system);
+        h.get_by_label(button).click();
+        settle(&mut h);
+        assert_eq!(app(&mut h).message_text(), Some(message));
+        assert!(h.query_by_label(DEFAULT_APP).is_none());
+    }
+    // Nothing to ask.
+    let mut h = with_default_app(Settings::default, System { is_default: || true, ..OTHER_APP });
+    assert!(h.query_by_label(DEFAULT_APP).is_none() && app(&mut h).message_text().is_none());
 }
 
 /// A line, a box of four filled lines with text in it, a gray area with text on

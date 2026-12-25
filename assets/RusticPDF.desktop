@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=RusticPDF
+GenericName=PDF Editor
+GenericName[de]=PDF-Editor
+Comment=Edit text, pictures and pages directly in the PDF
+Comment[de]=Text, Bilder und Seiten direkt im PDF bearbeiten
+Exec=rusticpdf %f
+Icon=rusticpdf
+Terminal=false
+Categories=Office;
+MimeType=application/pdf;
+StartupWMClass=RusticPDF

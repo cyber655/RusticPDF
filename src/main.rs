@@ -56,6 +56,7 @@ fn main() -> eframe::Result {
                 });
             }
             app.look_for_updates_daily();
+            app.offer_as_default();
             if let Some(f) = file {
                 app.open_path(&f);
             }

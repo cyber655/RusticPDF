@@ -7,6 +7,7 @@ mod align;
 mod canvas;
 mod clipboard;
 pub mod commands;
+pub mod default_app;
 mod draw;
 mod fonts;
 mod form;
@@ -128,6 +129,7 @@ pub struct App {
     /// The window of the app itself. Tests have none.
     window: Option<Arc<egui_winit::winit::window::Window>>,
     pub updates: Updates,
+    pub default_app: default_app::DefaultApp,
     /// The window "About RusticPDF", while it is open.
     about: Option<about::About>,
     /// The window that asks for a password, while it is open.
@@ -216,6 +218,7 @@ impl App {
             settings,
             window: None,
             updates: Updates::default(),
+            default_app: default_app::DefaultApp::default(),
             about: None,
             password_window: None,
             menu: None,
@@ -313,6 +316,11 @@ impl App {
 
     /// Whether a window is open that has to be answered or closed first.
     fn has_window(&self) -> bool {
+        self.has_urgent_window() || self.default_app.is_asking()
+    }
+
+    /// The same, but without the question at the start, which can wait.
+    fn has_urgent_window(&self) -> bool {
         self.confirm.is_some() || self.about.is_some() || self.password_window.is_some()
     }
 
@@ -894,13 +902,15 @@ impl App {
 
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
-        self.textures.is_idle() && self.updates.is_idle() && !self.is_reading() && self.recognition.is_none()
+        let in_background = self.is_reading() || self.recognition.is_some() || !self.default_app.is_idle();
+        self.textures.is_idle() && self.updates.is_idle() && !in_background
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = self.ctx.clone();
         self.textures.poll(&ctx);
         self.poll_updates();
+        self.poll_default_app();
         self.poll_menu();
         self.poll_files();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
@@ -942,6 +952,7 @@ impl App {
         self.confirm_dialog();
         self.about_window();
         self.show_password_window();
+        self.default_app_window();
         self.show_message(ui);
         self.update_title();
         self.update_menu();
@@ -991,7 +1002,7 @@ impl App {
             if self.open.as_ref().is_some_and(|o| o.path == path) {
                 continue;
             }
-            let is_free = self.open.is_none() && !self.has_window();
+            let is_free = self.open.is_none() && !self.has_urgent_window();
             let elsewhere = self.updates.installer.filter(|_| !is_free).map(|i| (i.restart)(Some(path.as_path())));
             if !matches!(elsewhere, Some(Ok(()))) {
                 self.request_open(path);

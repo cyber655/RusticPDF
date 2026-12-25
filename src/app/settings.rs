@@ -15,6 +15,8 @@ pub struct Settings {
     pub look_for_updates: bool,
     /// The day of the last search for updates, like "2026-12-31".
     pub updates_checked: String,
+    /// The day the app last offered to open all PDFs, or "never" to stop that.
+    pub default_app_asked: String,
     /// Where the window was last.
     pub window: Option<WindowPlace>,
 }
@@ -28,6 +30,7 @@ impl Default for Settings {
             make_room: true,
             look_for_updates: true,
             updates_checked: String::new(),
+            default_app_asked: String::new(),
             window: None,
         }
     }
@@ -37,6 +40,7 @@ const PANEL_CLOSED: &str = "panel=closed";
 const NO_ROOM: &str = "text_below=stays";
 const NO_UPDATES: &str = "updates=off";
 const UPDATES_CHECKED: &str = "updates_checked=";
+const DEFAULT_APP_ASKED: &str = "default_app_asked=";
 const WINDOW: &str = "window=";
 const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Paragraph, "select=paragraph"),
@@ -63,6 +67,7 @@ impl Settings {
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
             updates_checked: value(UPDATES_CHECKED).unwrap_or_default().into(),
+            default_app_asked: value(DEFAULT_APP_ASKED).unwrap_or_default().into(),
             window: value(WINDOW).and_then(WindowPlace::from_text),
         }
     }
@@ -78,9 +83,10 @@ impl Settings {
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
-        let checked = &self.updates_checked;
+        let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
+        let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{UPDATES_CHECKED}{checked}\n{window}");
+        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

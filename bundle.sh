@@ -29,21 +29,7 @@ build_deb() {
   cp assets/icon.png "$icons/512x512/apps/rusticpdf.png"
   cp assets/icon.svg "$icons/scalable/apps/rusticpdf.svg"
   # Named like the windows of the app, so that the desktop shows its icon there.
-  cat > "$root/usr/share/applications/RusticPDF.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=RusticPDF
-GenericName=PDF Editor
-GenericName[de]=PDF-Editor
-Comment=Edit text, pictures and pages directly in the PDF
-Comment[de]=Text, Bilder und Seiten direkt im PDF bearbeiten
-Exec=rusticpdf %f
-Icon=rusticpdf
-Terminal=false
-Categories=Office;
-MimeType=application/pdf;
-StartupWMClass=RusticPDF
-DESKTOP
+  cp assets/RusticPDF.desktop "$root/usr/share/applications/"
   # Most libraries are only loaded while running, so no tool can list them. The
   # version of libc6 is the one of Ubuntu 22.04, where releases are built. The
   # font has the character for a new line inside a paragraph.

@@ -38,6 +38,7 @@ pub enum Command {
     SelectBy(Granularity),
     MakeRoom,
     DailyUpdates,
+    MakeDefault,
 }
 
 pub enum Item {
@@ -90,6 +91,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Move What Is Below Down", None, Command::MakeRoom),
         Line,
         Entry("Check for Updates Once a Day", None, Command::DailyUpdates),
+        Entry("Make RusticPDF the Default PDF App", None, Command::MakeDefault),
     ];
     let mut help = vec![
         Entry("Visit detailed-charts.com", None, Command::Website),
@@ -119,6 +121,8 @@ pub struct State {
     granularity: Granularity,
     make_room: bool,
     daily_updates: bool,
+    /// The system knows the app, so it can become the one for all PDFs.
+    can_be_default: bool,
 }
 
 impl State {
@@ -128,6 +132,7 @@ impl State {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
             Quit | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
+            MakeDefault => self.can_be_default && !self.busy,
             RecognizeText if self.is_recognizing => false,
             _ => self.has_file && !self.busy,
         }
@@ -167,6 +172,7 @@ impl App {
             granularity: self.granularity,
             make_room: self.settings.make_room,
             daily_updates: self.settings.look_for_updates,
+            can_be_default: self.default_app.system.is_some(),
         }
     }
 
@@ -248,6 +254,7 @@ impl App {
                 self.settings.look_for_updates = !self.settings.look_for_updates;
                 self.settings.save();
             }
+            Command::MakeDefault => self.become_default(),
         }
     }
 
