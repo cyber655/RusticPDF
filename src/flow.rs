@@ -1219,16 +1219,31 @@ impl Flow {
     /// The same, but text behind a wide gap in the edited line stays where it is,
     /// like the other columns of a table.
     pub fn with_columns(mut self, scene: &Scene) -> Flow {
-        // There, gaps are wide because the line was stretched.
-        if self.justified {
+        let line = &scene.lines[self.lines[0]];
+        let words = word_ranges(line);
+        // The unit in front of the next word, and the width of the gap.
+        let gap = |w: &[Range<usize>]| (w[1].start - 1, line.units[w[1].start].x0 - line.units[w[0].end - 1].x1);
+        let gaps: Vec<(usize, f64)> = words.windows(2).map(gap).collect();
+        if self.justified && !self.is_table_row(line, &gaps) {
             return self;
         }
-        let units = &scene.lines[self.lines[0]].units;
-        let words = word_ranges(&scene.lines[self.lines[0]]);
-        let is_apart = |w: &&[Range<usize>]| self.is_wide(units[w[1].start].x0 - units[w[0].end - 1].x1);
-        let gaps = words.windows(2).filter(is_apart).map(|w| w[1].start - 1);
-        self.columns = gaps.filter(|u| units[*u].text.chars().count() == 1).collect();
+        self.justified = false;
+        let wide = gaps.into_iter().filter(|(_, gap)| self.is_wide(*gap)).map(|(unit, _)| unit);
+        self.columns = wide.filter(|u| line.units[*u].text.chars().count() == 1).collect();
         self
+    }
+
+    /// Whether a line that seems to be justified is the row of a table. Rows also
+    /// end at the same edge, and their gaps are wider than a space.
+    fn is_table_row(&self, line: &Line, gaps: &[(usize, f64)]) -> bool {
+        // Stretching a line makes all of its gaps wider, and none of them this wide.
+        let smallest = gaps.iter().map(|(_, gap)| *gap).fold(f64::MAX, f64::min);
+        let is_apart = |gap: f64| self.is_wide(gap) && (gap > 2.0 * self.size || gap > 3.0 * smallest);
+        let Some((last, _)) = gaps.iter().rfind(|(_, gap)| is_apart(*gap)) else { return false };
+        // Behind the number of a paragraph there is a wide gap as well, but then
+        // comes most of the line.
+        let (from, to) = line.extent(&visible_units(line));
+        to - line.units[last + 1].x0 < 0.5 * (to - from)
     }
 
     /// The units of a line behind which a column starts.
