@@ -4360,8 +4360,12 @@ fn shift_enter_divides_an_item() {
     assert_eq!(trimmed(&mut h)[3..5], ["- everybody can see how wide it is.", "-"]);
     assert_spots(&spots(&mut h)[3..5], &[(72.0, 700.0), (72.0, 680.0)]);
     assert!((left_of(&mut h, "everybody") - 90.0).abs() < 0.05);
-    // Taking the bullet and the line break away brings the old lines back.
+    // Without the bullet, the text goes out of the list first.
     keys(&mut h, Key::Backspace, 2);
+    assert_eq!(trimmed(&mut h)[3..5], ["everybody can see how wide it is.", "-"]);
+    assert!((left_of(&mut h, "everybody") - 72.0).abs() < 0.05);
+    // Taking the line break away as well brings the old lines back.
+    keys(&mut h, Key::Backspace, 1);
     type_slowly(&mut h, " ");
     assert_spots(&spots(&mut h), &LOOSE.map(|t| (t.0, t.1)));
 }
@@ -4449,6 +4453,40 @@ fn backspace_leaves_a_list_in_steps() {
     keys(&mut h, Key::Backspace, "too".len() + 1);
     type_slowly(&mut h, "!");
     assert_eq!(trimmed(&mut h)[8], "Out of it!");
+}
+
+#[test]
+fn backspace_takes_a_line_with_text_out_of_a_list() {
+    // The second line was only wrapped.
+    let texts = [
+        (72.0, 700.0, 12.0, "* Financial expense of 123 million, of which 57 million of interests"),
+        (84.0, 686.0, 12.0, "investments exceed the cost of debt."),
+        (72.0, 600.0, 12.0, "Text far below"),
+    ];
+    let before = texts.map(|t| (t.0, t.1));
+    let mut h = open_paragraph("line_out_of_list", 0, &texts);
+    cursor_before(&mut h, "investments");
+    // What was just typed is deleted as usual, also the space in front.
+    type_slowly(&mut h, "a");
+    keys(&mut h, Key::Backspace, 2);
+    type_slowly(&mut h, " ");
+    assert_spots(&spots(&mut h), &before);
+    // With the cursor put there, the line goes to the left, and then up.
+    keys(&mut h, Key::Home, 1);
+    keys(&mut h, Key::Backspace, 1);
+    assert_spots(&spots(&mut h), &[before[0], (72.0, 686.0), before[2]]);
+    keys(&mut h, Key::Backspace, 1);
+    type_slowly(&mut h, " ");
+    assert_spots(&spots(&mut h), &before);
+
+    // An item whose bullet is a text of its own.
+    let mut h = open_paragraph("item_out_of_list", 0, &LOOSE);
+    cursor_before(&mut h, "Second");
+    keys(&mut h, Key::Backspace, 1);
+    assert_spots(&spots(&mut h)[4..6], &[(90.0, 686.0), (72.0, 666.0)]);
+    keys(&mut h, Key::Backspace, 1);
+    assert_eq!(trimmed(&mut h)[3..6], ["wide it is.", "Second of them;", "-"]);
+    assert_spots(&spots(&mut h)[4..6], &[(72.0, 692.0), (72.0, 672.0)]);
 }
 
 #[test]

@@ -285,6 +285,8 @@ pub struct TextEditor {
     added: Option<(Rc<Scene>, Added)>,
     /// Something was typed.
     touched: bool,
+    /// The cursor got where it is by typing, and was not put there.
+    is_typing: bool,
     /// Opened again after the text was marked, see `type_again`.
     is_reopened: bool,
     /// Color, size and so on, and what of that is on the page already.
@@ -803,8 +805,8 @@ impl TextEditor {
     }
 
     /// Backspace leaves a list in steps. First it deletes the bullet of an item as
-    /// a whole, because that is marked here. The empty line then goes to where the
-    /// text in front of the list starts, and only after that it disappears.
+    /// a whole, because that is marked here. The line then goes to where the text in
+    /// front of the list starts, and only after that it joins the one above.
     fn leave_list(&mut self, ui: &Ui) {
         let cursor = self.set_cursor.unwrap_or(self.last_cursor);
         if cursor.marks() || !ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Backspace)) {
@@ -815,9 +817,13 @@ impl TextEditor {
             self.set_cursor = Some(Cursor { anchor: bullet.start, head: bullet.end });
             return;
         }
-        let indent = self.carets.get(head).map_or(0.0, |c| c.0 - self.sides().0);
-        if indent > 0.5 * self.text_line().size && self.flow.is_on_empty_line(&self.text, head) {
-            // Another line break takes the place of the one in front.
+        let Some(&(x, y)) = self.carets.get(head) else { return };
+        let is_below = head > 0 && self.carets[head - 1].1 > y + 1e-3;
+        // While typing, Backspace deletes the space that was just typed.
+        let is_wrapped = is_below && !self.is_typing;
+        let is_indented = x - self.sides().0 > 0.5 * self.text_line().size;
+        if is_indented && self.flow.can_leave_list(&self.text, head, is_wrapped) {
+            // Another line break takes the place of the one in front, or of the space.
             self.set_cursor = Some(Cursor { anchor: head - 1, head });
             ui.input_mut(|i| {
                 let is_key = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::Backspace, pressed: true, .. });
@@ -942,6 +948,8 @@ impl TextEditor {
             None => field.wanted.unwrap_or(self.last_cursor),
         };
         let cursor = cursor.up_to(self.carets.len() - 1);
+        let is_put = cursor != self.last_cursor || field.wanted.is_some();
+        self.is_typing = self.text != field.before || self.is_typing && !is_put;
         if cursor != self.last_cursor || self.text != field.before {
             (self.last_cursor, self.moved_at, self.follow) = (cursor, ui.input(|i| i.time), true);
             if !matches!(moved, Some(Way::Up | Way::Down)) {
@@ -1627,6 +1635,7 @@ impl App {
             flow,
             goal: None,
             touched: false,
+            is_typing: false,
             is_reopened: false,
             format: Format::default(),
             shown_format: Format::default(),

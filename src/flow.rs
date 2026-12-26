@@ -937,11 +937,14 @@ impl Flow {
         (line.start + len == at).then_some(line.start..at)
     }
 
-    /// Whether a position is on an empty line of a list that is not outside of it.
-    pub fn is_on_empty_line(&self, text: &str, at: usize) -> bool {
+    /// Whether a line of a list begins at a position that has no bullet and is not
+    /// outside of the list yet. `is_wrapped` says that the text above was only
+    /// too long, so there is a space in front instead of a line break.
+    pub fn can_leave_list(&self, text: &str, at: usize, is_wrapped: bool) -> bool {
         let text: Vec<char> = text.chars().collect();
-        let is_end = text.get(at).is_none_or(|c| is_break(*c));
-        !self.blocks.is_empty() && is_end && at.checked_sub(1).and_then(|i| text.get(i)) == Some(&BREAK)
+        let Some(before) = at.checked_sub(1).and_then(|i| text.get(i)) else { return false };
+        let begins = *before == BREAK || is_wrapped && before.is_whitespace() && !is_break(*before);
+        !self.blocks.is_empty() && begins && self.bullet_in(&text[at..Flow::line_at(&text, at).end]).is_none()
     }
 
     /// Turn a line break that was just typed in front of `at` into a new item.
@@ -1474,10 +1477,18 @@ impl Flow {
 
     /// The items as they are now, with the new ones.
     fn groups(&self, words: &[Vec<Word>], changed: &[bool]) -> Vec<Group> {
-        // Without the line break in front, an item goes on with the one above.
+        // Without the line break in front, an item goes on with the one above. So
+        // does text that is now outside of the list, until it is split off.
         let mut joined: Vec<Range<usize>> = vec![];
         for (i, b) in self.blocks.iter().enumerate() {
-            let begins = b.lines.clone().find_map(|l| words[l].first()).is_some_and(|w| w.joint.is_break());
+            let mut in_front = None;
+            for w in b.lines.clone().flat_map(|l| &words[l]) {
+                in_front = Some(w.joint).filter(|j| j.is_break()).or(in_front);
+                if w.x1 > w.x0 {
+                    break;
+                }
+            }
+            let begins = in_front.is_some_and(|j| j != Joint::Outer);
             match joined.last_mut() {
                 Some(g) if !begins => g.end = i + 1,
                 _ => joined.push(i..i + 1),
