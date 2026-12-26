@@ -2224,6 +2224,25 @@ fn single_lines_use_the_width_of_the_page() {
 }
 
 #[test]
+fn the_rest_of_a_table_row_stays_while_a_word_is_typed() {
+    let rows = "BT /F1 12 Tf 15 TL 72 700 Td [(Low for the year)-9000(27.30)-3000(38.36)] TJ T* \
+        [(Number of shares)-9000(416.48)-3000(416.49)] TJ ET";
+    for granularity in [Granularity::Word, Granularity::Letter] {
+        let mut h = open_page(content_page("row", 0, rows));
+        app(&mut h).granularity = granularity;
+        let places = |h: &mut Ui| ["Low", "27.30", "38.36", "Number", "416.49"].map(|text| word(h, text));
+        let before = places(&mut h);
+        let p = word(&mut h, "year");
+        double_click(&mut h, p);
+        type_slowly(&mut h, "whole year ");
+        shot(&mut h, &format!("23_table_row_{granularity:?}"));
+        assert!(lines(&mut h, 0).iter().any(|l| l.contains("Low for the whole year")), "{:#?}", lines(&mut h, 0));
+        let now = places(&mut h);
+        assert!(before.iter().zip(now).all(|(a, b)| (*a - b).length() < 0.1), "{granularity:?} {before:?} {now:?}");
+    }
+}
+
+#[test]
 fn justified_text_stays_justified() {
     let mut h = start(Some("chrome.pdf"));
     let first = trimmed(&mut h)[1].clone();

@@ -1155,6 +1155,50 @@ fn columns_stay_apart_with_a_new_font() {
 }
 
 #[test]
+fn other_columns_stay_when_a_word_is_changed() {
+    use rusticpdf::flow::Flow;
+    // One text with wide gaps, as some programs write the rows of a table.
+    let rows = "BT /F 10 Tf 12 TL 20 200 Td [(Low)-3000(27.30)-3000(38.36)] TJ T* [(High)-3000(47.30)-3000(65.00)] TJ ET";
+    let bytes = build(helvetica(), None, &[rows]);
+    let place = |pdf: &Pdf, text: &str| {
+        let s = scene(pdf, 0);
+        s.quad(&find(&s, text))[0]
+    };
+    let assert_same = |pdf: &Pdf, texts: &[&str], what: &str| {
+        for text in texts {
+            let (a, b) = (place(&open(&bytes), text), place(pdf, text));
+            assert!((a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01, "{what:?}: {text} {a:?} {b:?}");
+        }
+    };
+    let cases: [(&str, &[&str]); 6] = [
+        ("Lowest\t27.30\t38.36", &["27.30", "38.36", "High", "65.00"]),
+        ("Low \t27.30\t38.36", &["Low", "27.30", "38.36", "High"]),
+        ("L\t127.30\t38.36", &["L", "38.36", "High"]),
+        ("\t27.30\t38.36", &["27.30", "38.36", "High"]),
+        ("Low\t\t38.36", &["Low", "38.36", "High"]),
+        // Too long for the line, but the next one is another row.
+        ("Low\t27.30\t38.361234567890123456789012345", &["Low", "27.30", "38.36", "High"]),
+    ];
+    for (new, same) in cases {
+        let mut pdf = open(&bytes);
+        let s = scene(&pdf, 0);
+        let flow = Flow::of(&s, 0).with_columns(&s);
+        let mut segments = flow.segments(&s);
+        assert_eq!(segments[0].text, "Low\t27.30\t38.36");
+        segments[0].text = new.into();
+        edit::retype(&mut pdf, &s, &flow, &segments, &edit::Format::default(), None).unwrap();
+        assert!(pdf.commit("text"));
+        assert_same(&pdf, same, new);
+    }
+    let mut pdf = open(&bytes);
+    let s = scene(&pdf, 0);
+    edit::delete(&mut pdf, &s, &find(&s, "27.30")).unwrap();
+    assert!(pdf.commit("delete"));
+    assert!(!lines(&scene(&pdf, 0)).concat().contains("27.30"));
+    assert_same(&pdf, &["Low", "38.36", "High"], "deleted");
+}
+
+#[test]
 fn a_password_protects_the_saved_file() {
     let path = std::env::temp_dir().join(format!("rusticpdf-password-{}.pdf", std::process::id()));
     let mut pdf = open(CHROME);

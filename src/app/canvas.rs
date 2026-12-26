@@ -7,7 +7,7 @@ use super::area::Area;
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
 use crate::edit::{self, Cut, Format, NewText, Notes, TracedLine};
-use crate::flow::{self, BREAK, Flow, OUTER, SINGLE, Segment};
+use crate::flow::{self, BREAK, COLUMN, Flow, OUTER, SINGLE, Segment};
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::room::Room;
 use crate::scene::{Granularity, Line, Rgb, Scene, Selection};
@@ -1582,7 +1582,12 @@ impl App {
         let Some(scene) = self.scene(page) else { return };
         // Always whole lines, so the cursor can go anywhere in them.
         let (line, units, flow) = match sel {
-            Selection::Text { line, units } => (line, units, Flow::of(&scene, line)),
+            Selection::Text { line, units } => {
+                let flow = Flow::of(&scene, line);
+                // Who changes only a word wants the rest of a table to stay.
+                let is_word = matches!(self.granularity, Granularity::Word | Granularity::Letter);
+                (line, units, if is_word { flow.with_columns(&scene) } else { flow })
+            }
             Selection::Paragraph(lines) => {
                 (lines[0], 0..scene.lines[lines[0]].units.len(), Flow::whole(&scene, &lines))
             }
@@ -1983,13 +1988,12 @@ impl App {
         }
         let old = e.old_text();
         let is_font = e.format == Format { font: e.format.font.clone(), ..Format::default() };
+        let quoted = format!("“{}”", e.text.trim().replace([BREAK, OUTER], " ").replace(COLUMN, " "));
         let (label, about) = match e.is_new() {
-            false if old == e.text && is_font => ("Change font", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
-            false if old == e.text && e.format.sides.is_some() => {
-                ("Text width", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " ")))
-            }
-            true => ("Add text", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
-            false if old == e.text => ("Format text", format!("“{}”", e.text.trim().replace([BREAK, OUTER], " "))),
+            false if old == e.text && is_font => ("Change font", quoted),
+            false if old == e.text && e.format.sides.is_some() => ("Text width", quoted),
+            true => ("Add text", quoted),
+            false if old == e.text => ("Format text", quoted),
             false => ("Edit text", super::history::changed_words(&old, &e.text)),
         };
         if !open.pdf.commit_about(label, about) {

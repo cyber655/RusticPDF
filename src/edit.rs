@@ -8,8 +8,8 @@ mod scan;
 
 use crate::document::{PageBox, PageSize, Pdf, Resolve, num_of};
 use crate::flow::{
-    Flow, Joint, OUTER, Segment, Shift, TextLook, Word, WordAt, is_break, last_line, look_of, spread, usual_text,
-    visible_units, word_of,
+    Flow, Joint, OUTER, Segment, Shift, TextLook, Word, WordAt, is_break, last_line, look_of, spread, unit_text,
+    usual_text, visible_units, word_of,
 };
 use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
@@ -207,19 +207,30 @@ pub fn delete(pdf: &mut Pdf, scene: &Scene, sel: &Selection) -> Result<()> {
         Selection::Text { line, units } => {
             // Deleting a word also takes one of the two spaces around it.
             let all = &scene.lines[*line].units;
+            let flow = Flow::of(scene, *line).with_columns(scene);
+            let columns = flow.columns_of(0);
             let space = |i: Option<usize>| i.and_then(|i| all.get(i)).is_none_or(|u| u.is_space());
             let mut units = units.clone();
             if !all[units.clone()].iter().any(|u| u.is_space())
                 && space(units.start.checked_sub(1))
                 && space(Some(units.end))
             {
-                if units.end < all.len() {
+                if units.end < all.len() && !columns.contains(&units.end) {
                     units.end += 1;
-                } else {
-                    units.start = units.start.saturating_sub(1);
+                } else if units.start > 0 && !columns.contains(&(units.start - 1)) {
+                    units.start -= 1;
                 }
             }
-            replace_text(pdf, scene, *line, &units, "").map(|_| ())
+            if columns.is_empty() || units == (0..all.len()) {
+                return replace_text(pdf, scene, *line, &units, "").map(|_| ());
+            }
+            // The other columns of a table stay where they are.
+            let count = |units: Range<usize>| scene.text(*line, units).chars().count();
+            let gone = count(0..units.start)..count(0..units.end);
+            let mut segments = flow.segments(scene);
+            let rest = segments[0].text.chars().enumerate().filter(|(i, _)| !gone.contains(i));
+            segments[0].text = rest.map(|(_, c)| c).collect();
+            retype(pdf, scene, &flow, &segments, &Format::default(), None).map(|_| ())
         }
     }
 }
@@ -279,7 +290,8 @@ pub fn replace_text(
     range: &Range<usize>,
     new: &str,
 ) -> Result<Retyped> {
-    let (runs, result) = plan(pdf, scene, line_index, range, new, &|_| None, None)?;
+    let hunks = diff(&scene.lines[line_index], range, new, &[]);
+    let (runs, result) = plan(pdf, scene, line_index, range, hunks, &|_| None, None)?;
     let frame = &scene.lines[line_index].frame;
     let mut out = PageEdit::default();
     for r in runs.into_iter().filter(|r| r.touched || r.moved.abs() > 1e-6) {
@@ -528,7 +540,9 @@ impl<'a> FlowText<'a> {
             let edited = if keeps_end { visible_units(line) } else { 0..line.units.len() };
             let bullet = flow.bullet_of(i).and_then(|(line, word)| Bullet::new(scene, line, word));
             let font_at = |c: usize| font.at(start + c).filter(|_| has_new_font[i]).map(String::as_str);
-            let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, &segment.text, &font_at, bullet.as_ref())?;
+            let hunks = diff(line, &edited, &segment.text, flow.columns_of(i));
+            let columns = kept_columns(line, &edited, &hunks, flow.columns_of(i));
+            let (runs, line) = plan(pdf, scene, flow.lines[i], &edited, hunks, &font_at, bullet.as_ref())?;
             let x: Vec<f64> = line.carets.iter().map(|x| x + all.origin(i).0).collect();
             let begins = !pending.is_empty() && !flow.starts_block(i);
             let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
@@ -553,6 +567,15 @@ impl<'a> FlowText<'a> {
                 let above: Option<&Word> = all.words.last().and_then(|w| w.last());
                 let is_placed = above.is_some_and(|w| w.joint == Joint::Space && w.x1 <= w.x0);
                 w.joint = if is_placed { Joint::Glued } else { flow.joint(segments, i, &all.hyphens) };
+            }
+            // What is typed in front of the gap does not move the text behind it.
+            let text: Vec<char> = segment.text.chars().collect();
+            for (gap, was) in columns {
+                let behind = (gap..text.len()).find(|c| !text[*c].is_whitespace()).and_then(|c| at[c]);
+                let word = behind.filter(|w| at[gap] != Some(*w)).and_then(|w| own.get_mut(w));
+                if let Some(w) = word.filter(|w| !w.joint.is_break()) {
+                    w.joint = Joint::Column(w.x0 - (x[gap + 1] - all.origin(i).0 - was));
+                }
             }
             if !own.is_empty() {
                 pending.clear();
@@ -734,13 +757,14 @@ impl<'a> FlowText<'a> {
             let (line, moves, y) = (&self.lines[nth], &self.moves[nth], self.origin(nth).1);
             let breaks = line.breaks_before;
             let start = self.behind_breaks.get(breaks.wrapping_sub(1)).filter(|_| line.follows_break).copied();
-            let begins_with_break = self.words[nth].first().is_some_and(|w| w.joint.is_break());
+            let begins_with_gap =
+                self.words[nth].first().is_some_and(|w| w.joint.is_break() || matches!(w.joint, Joint::Column(_)));
             let place = |(x, word): (&f64, &Option<usize>)| {
                 if let (None, Some(start)) = (word, start) {
                     return (start_of(start).0 + x - line.carets[0], start_of(start).1);
                 }
                 // Spaces in front of the first word go with it.
-                let word = word.or((!begins_with_break).then_some(0));
+                let word = word.or((!begins_with_gap).then_some(0));
                 match (word.and_then(|w| moves.get(w)), end) {
                     (Some((dx, dy)), _) => (x + dx, y + dy),
                     (None, Some((end, y))) => (end + x - line.carets[0], y),
@@ -861,6 +885,7 @@ struct Planned {
     touched: bool,
 }
 
+/// What becomes of a line in which these `hunks` of a range are replaced.
 /// `font_at` tells for every character of the new text which family of fonts was
 /// chosen for it, if any.
 fn plan<'a>(
@@ -868,7 +893,7 @@ fn plan<'a>(
     scene: &Scene,
     line_index: usize,
     range: &Range<usize>,
-    new: &str,
+    mut hunks: Vec<Hunk>,
     font_at: &dyn Fn(usize) -> Option<&'a str>,
     bullet: Option<&Bullet>,
 ) -> Result<(Vec<Planned>, Retyped)> {
@@ -886,7 +911,6 @@ fn plan<'a>(
     let mut changes = vec![];
     let mut delta = 0.0;
     let mut at = range.start;
-    let mut hunks = diff(line, range, new);
     for hunk in &mut hunks {
         let place = insertion_point(scene, line, &hunk.units);
         let font = scene.runs[line.runs[place.run]].font;
@@ -1029,14 +1053,14 @@ impl Hunk {
 }
 
 /// Find the places that differ, so that two corrections in one line do not
-/// disturb what is between them.
-fn diff(line: &Line, range: &Range<usize>, new: &str) -> Vec<Hunk> {
-    let (range, new) = narrow(line, range, new);
+/// disturb what is between them. For `columns` see [`unit_text`].
+fn diff(line: &Line, range: &Range<usize>, new: &str, columns: &[usize]) -> Vec<Hunk> {
+    let (range, new) = narrow(line, range, new, columns);
     if range.is_empty() && new.is_empty() {
         return vec![];
     }
     let old: Vec<(char, usize)> =
-        range.clone().flat_map(|u| line.units[u].text.chars().map(move |c| (c, u))).collect();
+        range.clone().flat_map(|u| unit_text(line, u, columns).chars().map(move |c| (c, u))).collect();
     let chars: Vec<char> = new.chars().collect();
     let (n, m) = (old.len(), chars.len());
     if n == 0 || m == 0 || n * m > 2_000_000 {
@@ -1095,6 +1119,23 @@ fn diff(line: &Line, range: &Range<usize>, new: &str) -> Vec<Hunk> {
         (unit, ch) = (u + 1, to);
     }
     hunks
+}
+
+/// The gaps in front of columns that are still there: their place in the new text,
+/// in characters, and where the column started.
+fn kept_columns(line: &Line, range: &Range<usize>, hunks: &[Hunk], columns: &[usize]) -> Vec<(usize, f64)> {
+    let count = |units: Range<usize>| line.units[units].iter().map(|u| u.text.chars().count()).sum::<usize>();
+    let place = |gap: &usize| {
+        let mut at = count(range.start..*gap);
+        for h in hunks.iter().take_while(|h| h.units.start <= *gap) {
+            if h.units.contains(gap) {
+                return None;
+            }
+            at = at + h.text.chars().count() - count(h.units.clone());
+        }
+        Some((at, line.units[gap + 1].x0))
+    };
+    columns.iter().filter_map(place).collect()
 }
 
 /// Add the text that stays the same but gets another font. Also returns the
@@ -1288,14 +1329,15 @@ fn items_in(line: &Line, ri: usize, units: &Range<usize>) -> Option<Range<usize>
 }
 
 /// Shrink a replacement to the part that really differs.
-fn narrow(line: &Line, range: &Range<usize>, mut new: &str) -> (Range<usize>, String) {
+fn narrow(line: &Line, range: &Range<usize>, mut new: &str, columns: &[usize]) -> (Range<usize>, String) {
+    let text = |unit: usize| unit_text(line, unit, columns);
     let (mut a, mut b) = (range.start, range.end);
-    while a < b && !line.units[a].text.is_empty() && new.starts_with(&line.units[a].text[..]) {
-        new = &new[line.units[a].text.len()..];
+    while a < b && !text(a).is_empty() && new.starts_with(text(a)) {
+        new = &new[text(a).len()..];
         a += 1;
     }
-    while b > a && !line.units[b - 1].text.is_empty() && new.ends_with(&line.units[b - 1].text[..]) {
-        new = &new[..new.len() - line.units[b - 1].text.len()];
+    while b > a && !text(b - 1).is_empty() && new.ends_with(text(b - 1)) {
+        new = &new[..new.len() - text(b - 1).len()];
         b -= 1;
     }
     (a..b, new.to_string())
