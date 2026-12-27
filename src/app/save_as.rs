@@ -123,7 +123,7 @@ impl App {
             }
             Err(TryRecvError::Empty) => open.saving = Some(saving),
             Err(TryRecvError::Disconnected) => {
-                self.error(anyhow::anyhow!("Saving was interrupted. The file was not saved"))
+                self.error(anyhow::anyhow!("Saving was interrupted. The file was not saved"));
             }
         }
     }
