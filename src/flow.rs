@@ -25,6 +25,9 @@ pub struct Flow {
     starts: Vec<f64>,
     /// Text may go this far to the right.
     limit: f64,
+    /// A single word may go that much farther before it is divided: into the gap in front
+    /// of the next column.
+    spare: f64,
     /// Where lines that have to be added start.
     left: f64,
     /// The text goes this far to the right, because its box now starts there.
@@ -905,6 +908,7 @@ impl Flow {
         let justified = long.iter().any(|f| f.justified);
         for b in &mut blocks {
             (b.flow.leading, b.flow.limit, b.flow.justified) = (leading, limit, justified);
+            b.flow.spare = 0.0;
         }
 
         let mut out = Flow { first, lines: vec![], joins: vec![], rows: vec![], starts: vec![], ..blocks[0].flow.clone() };
@@ -1103,6 +1107,7 @@ impl Flow {
             rows: vec![0.0],
             starts: vec![0.0],
             limit: f64::MAX,
+            spare: 0.0,
             left: 0.0,
             shift: 0.0,
             leading: SINGLE * size,
@@ -1253,21 +1258,27 @@ impl Flow {
         }
         // Not into the next column or table cell. Separate lines can all get longer.
         let rows = if is_paragraph { 1 } else { flow.rows.len() };
+        let mut next_column = f64::MAX;
         for s in &seen {
             let is_beside = |y: &f64| (-1.3 * size..0.8 * size).contains(&(s.y - y));
             if s.left > own.right - 0.1 * size && s.line != line && flow.rows[..rows].iter().any(is_beside) {
-                flow.limit = flow.limit.min(s.left - 0.6 * size);
+                next_column = next_column.min(s.left);
             }
         }
+        let is_beside_column = next_column - 0.6 * size < flow.limit;
+        flow.limit = flow.limit.min(next_column - 0.6 * size);
         // What is there already fits.
         flow.limit = flow.limit.max(right);
+        if is_beside_column {
+            flow.spare = (next_column - 0.05 * size - flow.limit).max(0.0);
+        }
         if flow.lines.last().is_some_and(|l| is_above_scan(scene, *l)) {
             // What a picture shows below cannot make way for another line.
             flow.limit = (page_extent(scene, &scene.lines[line].frame).1 - 18.0).max(own.right);
-            flow.justified = false;
+            (flow.spare, flow.justified) = (0.0, false);
         }
         if let Some(width) = scene.box_width(line) {
-            flow.limit = flow.sides().0 + width;
+            (flow.limit, flow.spare) = (flow.sides().0 + width, 0.0);
         }
         if flow.lines.len() == 1
             && let [_, text, ..] = &word_ranges(&scene.lines[line])[..]
@@ -1430,7 +1441,7 @@ impl Flow {
 
     fn put_into(&mut self, shift: f64, limit: f64) {
         self.starts.iter_mut().chain([&mut self.left]).for_each(|x| *x += shift);
-        (self.shift, self.limit) = (shift, limit);
+        (self.shift, self.limit, self.spare) = (shift, limit, 0.0);
     }
 
     /// How far left and right a side of the box can be: a little text has to
@@ -1608,7 +1619,7 @@ impl Flow {
         let starts = self.starts.iter().chain(self.blocks.iter().map(|b| &b.text));
         let left = starts.copied().fold(self.left, f64::max);
         let is_too_far = word.x1 + self.shift > self.limit;
-        !self.columns_of(nth).is_empty() && (has_letters || is_too_far) || word.x1 - word.x0 > self.limit - left
+        !self.columns_of(nth).is_empty() && (has_letters || is_too_far) || word.x1 - word.x0 > self.limit + self.spare - left
     }
 
     /// The words that fit between `start` and `limit`: where each of them goes, and whether
@@ -2080,7 +2091,7 @@ mod tests {
         let (joins, starts) = (vec![Join::Space; rows.len() - 1], vec![0.0; rows.len()]);
         let rows = rows.into();
         let (whole, first) = (false, 0);
-        Flow { lines, whole, first, joins, rows, starts, limit, left: 0.0, shift: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0, blocks: vec![], columns: vec![] }
+        Flow { lines, whole, first, joins, rows, starts, limit, spare: 0.0, left: 0.0, shift: 0.0, leading: 12.0, justified, space: 3.0, size: 10.0, blocks: vec![], columns: vec![] }
     }
 
     /// Change the first line only.
