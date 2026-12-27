@@ -5971,6 +5971,66 @@ fn pages_with_nothing_but_text_are_not_read() {
     assert_eq!(app(&mut h).message_text(), Some("This page already has text"));
 }
 
+// ---- saving with smaller pictures ----------------------------------------
+
+/// Where the test below saves its file.
+fn smaller_file() -> PathBuf {
+    std::env::temp_dir().join(format!("rusticpdf-smaller-{}.pdf", std::process::id()))
+}
+
+#[test]
+fn save_as_asks_how_small_the_pictures_should_be() {
+    let folder = std::env::temp_dir().join(format!("rusticpdf-quality-{}", std::process::id()));
+    let settings = folder.join("settings.txt");
+    let mut h = start_with(Some("chrome.pdf"), || Settings::load_from(settings.clone()));
+    app(&mut h).place_dialog = |_, _| Some(smaller_file());
+    let page = scene(&mut h, 0);
+    let pixel = |x: u32, y: u32| image::Rgb([(x / 5) as u8, (y / 5) as u8, (x * 7 + y * 13 + x * y % 31) as u8]);
+    let mut photo = vec![];
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut photo, 90);
+    encoder.encode_image(&image::RgbImage::from_fn(1200, 1200, pixel)).unwrap();
+    let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+    rusticpdf::edit::add_picture(pdf, &page, NewPicture::read(photo).unwrap(), (100.0, 400.0), (288.0, 288.0)).unwrap();
+    pdf.commit("Picture");
+
+    let save_as = |h: &mut Ui| {
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+        h.run_steps(3);
+    };
+    save_as(&mut h);
+    assert!(h.query_by_label("Pictures stay exactly as they are in the open file.").is_some());
+    assert!(h.query_by_label_contains("In the open file: about").is_some());
+    click_button(&mut h, "Small");
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
+    shot(&mut h, "save_as");
+    // Nothing is saved or remembered yet.
+    click_button(&mut h, "Cancel");
+    settle(&mut h);
+    assert!(!smaller_file().exists() && !settings.exists());
+
+    save_as(&mut h);
+    click_button(&mut h, "Small");
+    h.run_steps(2);
+    click_button(&mut h, "Choose place…");
+    settle(&mut h);
+    let message = app(&mut h).message_text().unwrap_or_default().to_string();
+    assert!(message.contains("with smaller pictures: ") && message.contains(" instead of "), "{message}");
+    assert!(!dirty(&mut h));
+    let saved = Pdf::open_path(&smaller_file(), &ENGINE).unwrap();
+    let is_small = |o: &lopdf::Object| o.as_stream().is_ok_and(|s| s.dict.get(b"Width").is_ok_and(|w| w.as_i64().is_ok_and(|w| w == 400)));
+    assert!(saved.doc.objects.values().any(is_small));
+
+    // The next time, the same is chosen already, also after a restart.
+    let mut h = start_with(None, || Settings::load_from(settings.clone()));
+    app(&mut h).open_path(&smaller_file());
+    settle(&mut h);
+    save_as(&mut h);
+    assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
+    std::fs::remove_file(smaller_file()).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 // ---- turning pages -------------------------------------------------------
 
 #[test]

@@ -2,6 +2,7 @@
 
 use super::window::WindowPlace;
 use crate::scene::Granularity;
+use crate::shrink::Quality;
 use std::path::PathBuf;
 
 pub struct Settings {
@@ -19,6 +20,8 @@ pub struct Settings {
     pub updates_checked: String,
     /// The day the app last offered to open all PDFs, or "never" to stop that.
     pub default_app_asked: String,
+    /// How small the pictures were when somebody last used "Save as".
+    pub picture_quality: Quality,
     /// Where the window was last.
     pub window: Option<WindowPlace>,
 }
@@ -34,6 +37,7 @@ impl Default for Settings {
             show_recent: true,
             updates_checked: String::new(),
             default_app_asked: String::new(),
+            picture_quality: Quality::Original,
             window: None,
         }
     }
@@ -52,6 +56,12 @@ const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Word, "select=word"),
     (Granularity::Letter, "select=letter"),
 ];
+const QUALITY: [(Quality, &str); 4] = [
+    (Quality::Original, "pictures=original"),
+    (Quality::High, "pictures=high"),
+    (Quality::Medium, "pictures=medium"),
+    (Quality::Small, "pictures=small"),
+];
 
 impl Settings {
     /// The settings of the current user.
@@ -64,10 +74,12 @@ impl Settings {
         let has = |setting: &str| text.lines().any(|l| l.trim() == setting);
         let value = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name));
         let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
+        let quality = QUALITY.iter().find(|(_, name)| has(name));
         Self {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
+            picture_quality: quality.map_or(Quality::Original, |(q, _)| *q),
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
             show_recent: !has(NO_RECENT),
@@ -91,13 +103,14 @@ impl Settings {
         }
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
+        let pictures = QUALITY.iter().find(|(q, _)| *q == self.picture_quality).map_or("", |(_, name)| name);
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
+        let text = format!("{panel}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

@@ -5,8 +5,10 @@ use rusticpdf::edit;
 use rusticpdf::geom::{Affine, Quad, quad_contains, quad_of};
 use rusticpdf::group::in_area;
 use rusticpdf::pdfium::{Engine, Image, PasswordNeeded, View};
+use rusticpdf::picture::NewPicture;
 use rusticpdf::scene::{Granularity, Scene, Selection};
 use rusticpdf::shape::{Shape, Style, stretch};
+use rusticpdf::shrink::{self, Quality};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -1265,6 +1267,121 @@ fn small_objects_stay_packed_when_saved() {
     let again = Pdf::open_protected(&std::fs::read(&path).unwrap(), Some("secret"), &ENGINE).unwrap();
     assert_eq!(again.page_dict(again.pages()[0]).get(b"Annots").unwrap().as_array().unwrap().len(), 2000);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A photo with fine details, as a JPEG file.
+fn photo(width: u32, height: u32) -> NewPicture {
+    let pixel = |x: u32, y: u32| image::Rgb([(x * 255 / width) as u8, (y * 255 / height) as u8, (x * 7 + y * 13 + x * y % 31) as u8]);
+    let image = image::RgbImage::from_fn(width, height, pixel);
+    let mut file = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92).encode_image(&image).unwrap();
+    NewPicture::read(file).unwrap()
+}
+
+/// The widths of all pictures in a file.
+fn widths(pdf: &Pdf) -> Vec<i64> {
+    let is_picture = |d: &lopdf::Dictionary| d.get(b"Subtype").is_ok_and(|s| s.as_name().is_ok_and(|n| n == b"Image"));
+    let pictures = pdf.doc.objects.values().filter_map(|o| o.as_stream().ok()).filter(|s| is_picture(&s.dict));
+    let mut out: Vec<i64> = pictures.map(|s| s.dict.get(b"Width").unwrap().as_i64().unwrap()).collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn pictures_are_only_smaller_in_the_saved_file() {
+    let path = own_file("smaller");
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 12 Tf 20 20 Td (Caption) Tj ET"]));
+    let s = scene(&pdf, 0);
+    // Four inches wide, so 300 dpi.
+    edit::add_picture(&mut pdf, &s, photo(1200, 800), (6.0, 6.0), (288.0, 192.0)).unwrap();
+    pdf.commit("Picture");
+    let known = shrink::candidates(&pdf, &ENGINE.std_widths);
+    let now = shrink::Packing::of(&known).unwrap();
+    assert!((now.sharpness - 300.0).abs() < 1.0 && now.quality.unwrap().abs_diff(92) <= 1, "{now:?}");
+
+    pdf.save(&path, &ENGINE).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    assert_eq!((widths(&open(&original)), pdf.packed_size()), (vec![1200], None));
+    let mut last = original.len();
+    for (quality, width) in [(Quality::High, 880), (Quality::Medium, 600), (Quality::Small, 400)] {
+        pdf.set_quality(quality, Default::default());
+        pdf.save(&path, &ENGINE).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let saved = open(&bytes);
+        assert_eq!(widths(&saved), [width], "{quality:?}");
+        assert!(bytes.len() < last, "{quality:?}: {} instead of {last}", bytes.len());
+        assert_eq!(pdf.packed_size().unwrap().0, bytes.len());
+        assert_eq!(widths(&pdf), [1200], "the open file keeps the original");
+        assert_eq!(lines(&scene(&saved, 0)), ["Caption"]);
+        // About the same picture in the same place.
+        let (a, b) = (shot(&pdf, 0), shot(&saved, 0));
+        let far = a.rgba.iter().zip(&b.rgba).filter(|(a, b)| a.abs_diff(**b) > 60).count();
+        assert!(far * 50 < a.rgba.len(), "{quality:?}: {far} of {}", a.rgba.len());
+        last = bytes.len();
+    }
+
+    // The next one that is added gets smaller, too, without choosing it again.
+    let s = scene(&pdf, 0);
+    edit::add_picture(&mut pdf, &s, photo(1000, 500), (6.0, 200.0), (144.0, 72.0)).unwrap();
+    pdf.commit("Picture");
+    pdf.save(&path, &ENGINE).unwrap();
+    assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [200, 400]);
+    pdf.set_quality(Quality::Original, Default::default());
+    pdf.save(&path, &ENGINE).unwrap();
+    assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [1000, 1200]);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn gray_pictures_look_the_same_when_they_get_smaller() {
+    let path = own_file("gray");
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 12 Tf 20 20 Td (Caption) Tj ET"]));
+    let image = image::GrayImage::from_fn(1200, 800, |x, y| image::Luma([(x / 5) as u8 ^ (y * 3 + x * y % 13) as u8 / 16]));
+    let mut file = vec![];
+    let color = image::ExtendedColorType::L8;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95).encode(&image, 1200, 800, color).unwrap();
+    let s = scene(&pdf, 0);
+    edit::add_picture(&mut pdf, &s, NewPicture::read(file).unwrap(), (6.0, 6.0), (288.0, 192.0)).unwrap();
+    pdf.commit("Picture");
+    pdf.set_quality(Quality::Medium, Default::default());
+    pdf.save(&path, &ENGINE).unwrap();
+    let saved = Pdf::open_path(&path, &ENGINE).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(widths(&saved), [600]);
+    let (a, b) = (shot(&pdf, 0), shot(&saved, 0));
+    let far = a.rgba.iter().zip(&b.rgba).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+    assert!(far * 50 < a.rgba.len(), "{far} of {}", a.rgba.len());
+}
+
+#[test]
+fn transparent_pictures_keep_their_edges_when_they_get_smaller() {
+    let path = own_file("transparent");
+    let mut pdf = open(&build(helvetica(), None, &["0 0.5 0 rg 0 0 300 300 re f"]));
+    // A red disc without anything around it.
+    let inside = |x: u32, y: u32| (x as f64 - 600.0).hypot(y as f64 - 600.0) < 500.0;
+    let pixel = |x, y| image::Rgba([200 + (x * y % 50) as u8, (x % 40) as u8, 0, if inside(x, y) { 255 } else { 0 }]);
+    let file = std::env::temp_dir().join(format!("rusticpdf-disc-{}.png", std::process::id()));
+    image::RgbaImage::from_fn(1200, 1200, pixel).save(&file).unwrap();
+    let picture = NewPicture::read(std::fs::read(&file).unwrap()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let s = scene(&pdf, 0);
+    edit::add_picture(&mut pdf, &s, picture, (0.0, 0.0), (288.0, 288.0)).unwrap();
+    pdf.commit("Picture");
+    pdf.set_quality(Quality::Medium, Default::default());
+    pdf.save(&path, &ENGINE).unwrap();
+    let saved = Pdf::open_path(&path, &ENGINE).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    // The mask is hardly smaller with fewer pixels, so it may stay as it is.
+    assert_eq!(widths(&saved)[0], 600);
+    let image = shot(&saved, 0);
+    let color = |x: f64, y: f64| {
+        let scale = f64::from(image.size[0]) / 300.0;
+        let at = ((y * scale) as usize * image.size[0] as usize + (x * scale) as usize) * 4;
+        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
+    };
+    let (middle, corner) = (color(144.0, 144.0), color(8.0, 8.0));
+    assert!(middle[0] > 170 && middle[1] < 80, "{middle:?}");
+    assert!(corner[0] < 20 && corner[1].abs_diff(128) < 5, "{corner:?}");
 }
 
 // ---- blacking out --------------------------------------------------------

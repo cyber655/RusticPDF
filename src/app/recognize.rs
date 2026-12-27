@@ -262,7 +262,7 @@ impl App {
     }
 
     /// Whether the user is in the middle of a change.
-    fn is_changing(&self) -> bool {
+    pub(super) fn is_changing(&self) -> bool {
         self.editor.is_some() || self.adjust.is_some() || self.handwriting.is_some() || self.form_editor.is_some()
     }
 
@@ -311,15 +311,23 @@ impl App {
         } else {
             "The recognized text is added when you finish editing".into()
         };
-        let area = egui::Area::new(egui::Id::unique("recognition"))
+        if self.progress_bar("recognition", &text, is_reading, 0.0) {
+            self.recognition = None;
+        }
+    }
+
+    /// Tells how far something is that takes longer, `above` the place for messages.
+    /// Returns true if it was canceled.
+    pub(super) fn progress_bar(&self, name: &str, text: &str, is_working: bool, above: f32) -> bool {
+        let area = egui::Area::new(egui::Id::unique(name))
             .order(egui::Order::Middle)
             .sense(Sense::click())
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -self.above_message()]);
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -self.above_message() - above]);
         let mut cancel = false;
         area.show(&self.ctx.clone(), |ui| {
             theme::toast(theme::palette(ui).toast).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if is_reading {
+                    if is_working {
                         ui.add(egui::Spinner::new().size(18.0).color(Color32::WHITE));
                     }
                     ui.label(RichText::new(text).color(Color32::WHITE));
@@ -329,9 +337,7 @@ impl App {
                 });
             });
         });
-        if cancel {
-            self.recognition = None;
-        }
+        cancel
     }
 }
 

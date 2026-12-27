@@ -171,6 +171,20 @@ they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where yo
 **Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before. The arrow next to “Save” has “Save as” and “Save with password”.
 Everything but pictures is packed without any loss, unless the file has a password.
 
+**Smaller files.** If a file has pictures that could be smaller, “Save as” asks how small. It tells how sharp they are in the open
+file and at which quality they are stored, and starts with what you chose the last time.
+
+| Choice   | Pictures have at most | Quality | Good for              |
+| -------- | --------------------- | ------- | --------------------- |
+| Original | as in the open file   | same    | keeping everything    |
+| High     | 220 dpi               | 85 %    | printing              |
+| Medium   | 150 dpi               | 70 %    | reading on a screen   |
+| Small    | 100 dpi               | 50 %    | sending, with losses  |
+
+Black and white scans, pictures in print colors and rare formats stay as they are, and so do pictures that would hardly get
+smaller. “Save” goes on with the same choice, always starting from the original pictures while the file is open. Once it is closed
+and opened again, only the smaller ones are left, so keep the old file if you may need them.
+
 **Passwords.** The editor asks for the password when you open a protected PDF, and keeps it when you save. “Save with
 password…”, behind the arrow next to “Save” or in the menu “File”, asks for a new password and then where to save the file. For
 a protected file, you can change or remove the password there. The file is encrypted with AES-256, which current PDF programs can open. To insert a protected PDF into another one,

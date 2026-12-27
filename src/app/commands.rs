@@ -257,7 +257,7 @@ impl App {
             Command::Open => self.open_dialog(),
             Command::Close => self.start(Next::Close(self.active)),
             Command::Save => _ = self.save(),
-            Command::SaveAs => _ = self.save_as(),
+            Command::SaveAs => self.ask_how_to_save(),
             Command::SaveWithPassword => self.choose_password(),
             Command::Print => self.print(),
             // As if typed, because a text field with the cursor comes first.

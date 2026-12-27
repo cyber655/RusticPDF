@@ -55,6 +55,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
   copied, too, also from one PDF to another.
 - **New documents**: start with an empty page.
 - **History**: undo everything, or jump back to an earlier change.
+- **Smaller files**: choose how sharp pictures and scans stay when you save a copy.
 - **Print**, even before you save.
 
 The [guide](docs/guide.md) explains everything and lists the keyboard shortcuts.

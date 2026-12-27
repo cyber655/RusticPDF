@@ -1,7 +1,8 @@
 //! The open file. All changes go through [`Pdf::set`], which records what was
 //! there before; that journal gives undo, redo and cheap live previews.
 
-use crate::pdfium::Engine;
+use crate::pdfium::{Engine, StdWidths};
+use crate::shrink::{self, Candidate, Quality, Smaller};
 use crate::sysfont::SystemFonts;
 use anyhow::{Context, Result, bail};
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
@@ -206,6 +207,12 @@ pub struct Pdf {
     password: Option<String>,
     /// The same for the file that is on disk now.
     saved_password: Option<String>,
+    /// How much smaller the pictures are in the saved file, and those that are known.
+    quality: Quality,
+    smaller: Smaller,
+    /// Of the file that was saved last, in bytes, and how much that is less than with the
+    /// original pictures.
+    saved_size: (usize, usize),
 }
 
 /// An object that is on its way to another place, with everything it refers to.
@@ -365,6 +372,9 @@ impl Pdf {
             was_restricted,
             password: None,
             saved_password: None,
+            quality: Quality::Original,
+            smaller: Smaller::new(),
+            saved_size: (0, 0),
         };
         pdf.flatten_page_tree()?;
         pdf.pending_max_id = pdf.doc.max_id;
@@ -898,20 +908,65 @@ impl Pdf {
         write(assemble(copy.out, &[id], catalog, None, max_id, "1.7"))
     }
 
+    // ---- smaller pictures ------------------------------------------------
+
+    /// How much smaller the pictures are in the file from the next time it is saved.
+    /// The open document always keeps the originals. What is `known` is not packed again.
+    pub fn set_quality(&mut self, quality: Quality, known: Smaller) {
+        (self.quality, self.smaller) = (quality, known);
+    }
+
+    /// The size of the saved file, and what it would be with the original pictures, if
+    /// some are smaller.
+    pub fn packed_size(&self) -> Option<(usize, usize)> {
+        let (size, gain) = self.saved_size;
+        (gain > 0).then_some((size, size + gain))
+    }
+
+    /// Pack the pictures that were added since, or all if there was no time for it before.
+    fn pack_pictures(&mut self, std: &StdWidths) {
+        if self.quality == Quality::Original {
+            return;
+        }
+        let is_known = |c: &Candidate| self.smaller.get(&c.id).is_some_and(|(length, _)| *length == c.length());
+        let new: Vec<Candidate> = shrink::candidates(self, std).into_iter().filter(|c| !is_known(c)).collect();
+        let quality = self.quality;
+        let packed = shrink::on_all_cores(&new, |c| (c.id, (c.length(), c.smaller(quality))), || {});
+        self.smaller.extend(packed);
+    }
+
+    /// Put the smaller pictures into a document that is to be saved. Returns how many
+    /// bytes that saves.
+    fn replace_pictures(&self, doc: &mut Document) -> usize {
+        let mut gain = 0;
+        for (id, (length, new)) in &self.smaller {
+            if let Some(new) = new
+                && let Some(Object::Stream(old)) = doc.objects.get_mut(id)
+                && old.content.len() == *length
+            {
+                gain += length - new.content.len();
+                *old = new.clone();
+            }
+        }
+        gain
+    }
+
     /// The finished document, never encrypted.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(write(self.finished()?))
     }
 
     /// The file to save: encrypted if it has a password.
-    pub fn to_file(&self) -> Result<Vec<u8>> {
+    /// With how many bytes the smaller pictures save.
+    fn to_file(&self) -> Result<(Vec<u8>, usize)> {
         let mut doc = self.finished()?;
+        let gain = self.replace_pictures(&mut doc);
         if let Some(password) = &self.password {
             encrypt(&mut doc, password).context("The file could not be protected with this password")?;
             // Packed objects are encrypted all together, which lopdf cannot do.
-            return Ok(write(doc));
+            return Ok((write(doc), gain));
         }
-        Ok(write_packed(doc))
+        Ok((write_packed(doc), gain))
     }
 
     /// Contains only what is still in use, so deleted pages and replaced text
@@ -935,7 +990,8 @@ impl Pdf {
     /// original. The result is checked with PDFium before it replaces anything.
     pub fn save(&mut self, path: &Path, engine: &Engine) -> Result<()> {
         use std::io::Write;
-        let bytes = self.to_file()?;
+        self.pack_pictures(&engine.std_widths);
+        let (bytes, gain) = self.to_file()?;
         let (check, key, expected) = (bytes.clone(), self.password.clone(), self.pages.len());
         let found = engine.run(move |p| p.page_count(&check, key.as_deref())).context("Saving was stopped")?;
         if found != expected {
@@ -960,6 +1016,7 @@ impl Pdf {
             let _ = std::fs::remove_file(&tmp);
         }
         result.with_context(|| format!("Could not write “{}”", target.display()))?;
+        self.saved_size = (bytes.len(), gain);
         self.mark_saved();
         Ok(())
     }

@@ -16,6 +16,7 @@
 //! * `sysfont`   – embeds a matching system font when a PDF font lacks a letter
 //! * `ocr`       – reads the text in pictures of pages, such as scans
 //! * `pdfium`    – rendering only; it never edits the user's file
+//! * `shrink`    – makes the pictures of a saved file smaller
 //! * `print`     – the print dialog of the operating system
 //! * `menu`      – the menus at the top of the screen (macOS)
 //! * `open_files` – PDFs that are opened with the app in the Finder (macOS)
@@ -42,6 +43,7 @@ pub mod print;
 pub mod room;
 pub mod scene;
 pub mod shape;
+pub mod shrink;
 #[cfg(target_os = "macos")]
 pub mod snap;
 pub mod sysfont;

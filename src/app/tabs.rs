@@ -83,7 +83,7 @@ enum Choice {
 }
 
 impl App {
-    fn file(&self, tab: usize) -> Option<&OpenFile> {
+    pub(super) fn file(&self, tab: usize) -> Option<&OpenFile> {
         if tab == self.active { self.open.as_ref() } else { self.tabs.get(tab)?.open.as_ref() }
     }
 
@@ -146,7 +146,8 @@ impl App {
         // selected in the next file.
         (self.selected, self.placing_text) = (None, false);
         (self.typing, self.toolbar_typed, self.enter_shown) = (None, None, None);
-        (self.paste_target, self.matches_until, self.size_window) = (None, None, None);
+        (self.paste_target, self.matches_until) = (None, None);
+        (self.size_window, self.save_window) = (None, None);
         self.sidebar.dragging = false;
         self.canvas.end_drag();
         self.ctx.memory_mut(|m| {
@@ -227,23 +228,30 @@ impl App {
         NUMBERS.iter().position(|key| hit(Modifiers::COMMAND, *key))
     }
 
-    /// Go on recognizing the text in the files that are not in view.
-    pub(super) fn update_other_recognitions(&mut self) {
+    /// Go on recognizing the text in the files that are not in view, and saving them.
+    pub(super) fn update_other_tabs(&mut self) {
+        let in_view = self.active;
         for tab in 0..self.tabs.len() {
-            if self.tabs[tab].recognition.is_none() {
+            let is_saving = self.is_saving(std::iter::once(tab));
+            if tab == in_view || self.tabs[tab].recognition.is_none() && !is_saving {
                 continue;
             }
-            self.swap_with(self.active);
+            self.swap_with(in_view);
+            self.active = tab;
             self.swap_with(tab);
-            self.update_recognition();
-            // Once it has ended, there is a message about it.
-            if self.recognition.is_none()
-                && let (Some(message), Some(open)) = (&mut self.message, &self.open)
-            {
-                message.text = format!("“{}”: {}", open.name(), message.text);
+            if self.recognition.is_some() {
+                self.update_recognition();
+                // Once it has ended, there is a message about it.
+                if self.recognition.is_none()
+                    && let (Some(message), Some(open)) = (&mut self.message, &self.open)
+                {
+                    message.text = format!("“{}”: {}", open.name(), message.text);
+                }
             }
+            self.update_saving();
             self.swap_with(tab);
-            self.swap_with(self.active);
+            self.active = in_view;
+            self.swap_with(in_view);
         }
     }
 

@@ -22,6 +22,7 @@ mod password;
 mod platform;
 mod recent;
 mod recognize;
+mod save_as;
 mod search;
 mod settings;
 mod settings_window;
@@ -67,6 +68,8 @@ pub struct OpenFile {
     /// It was created here and never saved, so `path` is only a name for it.
     is_new: bool,
     opened: std::time::SystemTime,
+    /// While its pictures are packed for a new file.
+    saving: Option<save_as::Saving>,
 }
 
 impl OpenFile {
@@ -166,6 +169,8 @@ pub struct App {
     password_window: Option<password::PasswordWindow>,
     /// The window that asks for the size of a new page, while it is open.
     size_window: Option<page_size::SizeWindow>,
+    /// The window that asks how to save a file, while it is open.
+    save_window: Option<save_as::SaveWindow>,
     /// The connection to the menus at the top of the screen.
     menu: Option<commands::Menu>,
     /// Files that somebody opens with the app while it runs.
@@ -193,6 +198,8 @@ pub struct App {
     enter_shown: Option<egui::Id>,
     /// Shows the print dialog for a finished PDF with a title. Tests replace it.
     pub print_dialog: fn(&[u8], &str) -> anyhow::Result<()>,
+    /// Asks where to save a file, starting in a folder with a name. Tests replace it.
+    pub place_dialog: fn(Option<&Path>, &str) -> Option<PathBuf>,
     /// Whether there is something to paste. Tests replace it.
     pub can_paste: fn() -> bool,
     /// Reads the picture in the clipboard. Tests replace it.
@@ -209,6 +216,20 @@ const NEW_PAGE: (f64, f64) = (595.28, 841.89);
 fn new_pages_hint(added: usize) -> String {
     let pages = if added == 1 { "a new page".into() } else { format!("{added} new pages") };
     format!("Added {pages} because the content no longer fit")
+}
+
+fn place_dialog(folder: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(name);
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.save_file()
+}
+
+/// The size of a file, for a message.
+fn size_text(bytes: usize) -> String {
+    let kilobytes = bytes as f64 / 1000.0;
+    if kilobytes < 1000.0 { format!("{:.0} KB", kilobytes.max(1.0)) } else { format!("{:.1} MB", kilobytes / 1000.0) }
 }
 
 const fn cmd(key: Key) -> KeyboardShortcut {
@@ -278,6 +299,7 @@ impl App {
             settings_open: false,
             password_window: None,
             size_window: None,
+            save_window: None,
             menu: None,
             files: None,
             menus_in_window: !cfg!(target_os = "macos"),
@@ -293,6 +315,7 @@ impl App {
             number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,
+            place_dialog,
             can_paste: platform::can_paste,
             clipboard_picture: platform::clipboard_picture,
         }
@@ -350,7 +373,8 @@ impl App {
 
     fn show_file(&mut self, pdf: Pdf, path: PathBuf, is_new: bool) {
         self.opened_files += 1;
-        self.show_in_tab(OpenFile { id: self.opened_files, pdf, path, is_new, opened: std::time::SystemTime::now() });
+        let opened = std::time::SystemTime::now();
+        self.show_in_tab(OpenFile { id: self.opened_files, pdf, path, is_new, opened, saving: None });
         // An error may be about another file that was to be opened with this one.
         self.message.take_if(|m| m.kind != MessageKind::Error);
     }
@@ -408,7 +432,7 @@ impl App {
 
     /// Whether one of them asks about the file in view, or about one to be opened.
     fn has_question(&self) -> bool {
-        self.confirm.is_some() || self.password_window.is_some() || self.size_window.is_some()
+        self.confirm.is_some() || self.password_window.is_some() || self.size_window.is_some() || self.save_window.is_some()
     }
 
     /// Whether there is a bar at the top of the pages for what is being added.
@@ -419,6 +443,13 @@ impl App {
     fn start(&mut self, next: Next) {
         self.finish_edits();
         self.given_up.clear();
+        let is_saving = match next {
+            Next::Close(tab) => self.is_saving(std::iter::once(tab)),
+            Next::Quit | Next::Restart => self.is_saving(0..self.tabs.len()),
+        };
+        if is_saving {
+            return self.notify("A file is still being saved. Wait for that, or cancel it first.");
+        }
         self.ask_or_proceed(next);
     }
 
@@ -464,20 +495,27 @@ impl App {
     /// Asks for the place. Returns true once the file is safely on disk.
     fn save_as(&mut self) -> bool {
         self.finish_edits();
-        let Some(open) = &self.open else { return false };
-        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(open.name());
-        if let Some(dir) = open.path.parent().filter(|_| !open.is_new) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(mut path) = dialog.save_file() else { return false };
+        self.ask_for_place().is_some_and(|path| self.save_to(&path))
+    }
+
+    /// Where to save the file in view. `None` if that was canceled.
+    fn ask_for_place(&self) -> Option<PathBuf> {
+        let open = self.open.as_ref()?;
+        let folder = open.path.parent().filter(|_| !open.is_new);
+        let mut path = (self.place_dialog)(folder, &open.name())?;
         if path.extension().is_none() {
             path.set_extension("pdf");
         }
-        self.save_to(&path)
+        Some(path)
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
         self.finish_edits();
+        self.write_to(path)
+    }
+
+    /// The same, without ending what is in progress in the tab in view.
+    fn write_to(&mut self, path: &Path) -> bool {
         if self.tab_with(path).is_some_and(|tab| tab != self.active) {
             // Saving that one later would undo this.
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -490,6 +528,9 @@ impl App {
                 (open.path, open.is_new) = (path.to_path_buf(), false);
                 let protection = if open.pdf.has_password() { " with a password" } else { "" };
                 let mut text = format!("Saved “{}”{protection}", open.name());
+                if let Some((now, before)) = open.pdf.packed_size() {
+                    text += &format!(" with smaller pictures: {} instead of {}", size_text(now), size_text(before));
+                }
                 if std::mem::take(&mut open.pdf.was_restricted) {
                     text += ". The copy no longer has the original's access restrictions.";
                 }
@@ -655,7 +696,7 @@ impl App {
         let zoom_out = hit(&cmd(Key::Minus));
         let zoom_reset = hit(&cmd(Key::Num0));
         if save_as {
-            self.save_as();
+            self.ask_how_to_save();
         }
         if save {
             self.save();
@@ -818,7 +859,7 @@ impl App {
         theme::menu(&button).show(|ui| {
             let save_as = egui::Button::new("Save as…").shortcut_text(ui.ctx().format_shortcut(&SAVE_AS));
             if ui.add(save_as).clicked() {
-                self.save_as();
+                self.ask_how_to_save();
             }
             let is_protected = self.open.as_ref().is_some_and(|o| o.pdf.has_password());
             let label = if is_protected { "Change or remove password…" } else { "Save with password…" };
@@ -1037,7 +1078,7 @@ impl App {
 
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
-        let in_background = self.is_reading() || self.recognition.is_some() || !self.default_app.is_idle();
+        let in_background = self.is_reading() || self.recognition.is_some() || self.is_saving(0..self.tabs.len()) || !self.default_app.is_idle();
         self.textures.is_idle() && self.updates.is_idle() && self.recent.is_idle() && !in_background
     }
 
@@ -1052,7 +1093,7 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
             self.given_up.clear();
-            if self.unsaved_tab(Next::Quit).is_some() {
+            if self.unsaved_tab(Next::Quit).is_some() || self.is_saving(0..self.tabs.len()) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.start(Next::Quit);
             }
@@ -1074,7 +1115,8 @@ impl App {
         egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
         self.update_recognition();
-        self.update_other_recognitions();
+        self.update_saving();
+        self.update_other_tabs();
         self.update_search();
         if self.open.is_some() {
             self.show_sidebar(ui);
@@ -1095,11 +1137,13 @@ impl App {
         self.handwriting_bar();
         self.search_bar();
         self.recognition_bar();
+        self.saving_bar();
         self.confirm_dialog();
         self.about_window();
         self.settings_window();
         self.show_password_window();
         self.page_size_window();
+        self.show_save_window();
         self.default_app_window();
         self.show_message(ui);
         self.update_title();
