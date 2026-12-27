@@ -4741,6 +4741,9 @@ fn long_text_in_a_cell_goes_on_below_itself() {
         }
         assert!(near(height(&mut h, 0, "Costs"), 670.0), "{typed}: {}", height(&mut h, 0, "Costs"));
         if i == 0 {
+            // Both lines are still the same word, also after typing has ended.
+            keys(&mut h, Key::Enter, 1);
+            app(&mut h).granularity = Granularity::Paragraph;
             assert_eq!(clicked(&mut h, "Sales").concat(), typed);
         }
     }
@@ -6121,7 +6124,8 @@ fn scans_on_their_side_and_upside_down_are_read_too() {
         let read = scene(&mut h, 0);
         assert_eq!(read.page_box.rotate, degrees, "the page stays as it is");
         let says = |l: &&Line| l.units.iter().map(|u| &u.text[..]).collect::<String>().contains("Quarterly report");
-        let title = read.lines.iter().find(says).unwrap_or_else(|| panic!("nothing was read at {degrees}°"));
+        let (message, all) = (app(&mut h).message_text().map(str::to_string), lines(&mut h, 0));
+        let title = read.lines.iter().find(says).unwrap_or_else(|| panic!("no title at {degrees}°: {message:?} {all:#?}"));
         // In the direction of the scan, and at the top of it.
         let (_, y) = quad_center(&title.quad());
         assert!(title.frame.angle_deg().abs() < 0.5 && y > 600.0, "{degrees}°: {:?}", title.frame);
