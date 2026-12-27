@@ -194,11 +194,15 @@ pub(super) fn on_screen(to_view: &Affine, page: Rect, zoom: f32, quad: &Quad) ->
     quad.iter().map(point).collect()
 }
 
+/// The heading above the places on a page.
 fn page_row(ui: &mut Ui, number: usize) {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let text = format!("Page {number}");
     r.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
-    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::medium(12.5), theme::palette(ui).weak);
+    let palette = theme::palette(ui);
+    let left = rect.left_center();
+    theme::paint_sketch(ui, left + vec2(5.0, 0.0), Sketch::Page, 14.0, palette.strong);
+    ui.painter().text(left + vec2(16.0, 0.0), Align2::LEFT_CENTER, text, theme::semibold(13.0), palette.strong);
 }
 
 /// The background of a row that leads to a place. Returns where it is, and true after a click.

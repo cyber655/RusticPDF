@@ -3,8 +3,8 @@
 
 use eframe::egui::{
     self, Align2, Atom, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak,
-    Frame, IntoAtoms, Margin, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme,
-    Ui, Vec2, WidgetInfo, epaint::text::VariationCoords, vec2,
+    Frame, IntoAtoms, Margin, Pos2, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle,
+    Theme, Ui, Vec2, WidgetInfo, epaint::text::VariationCoords, vec2,
 };
 use std::sync::Arc;
 
@@ -123,7 +123,7 @@ fn icon_family() -> FontFamily {
     FontFamily::Name("icons".into())
 }
 
-fn semibold(size: f32) -> FontId {
+pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
@@ -278,6 +278,7 @@ pub enum Sketch {
     Frame,
     BlackOut,
     Scan,
+    Page,
 }
 
 impl Sketch {
@@ -302,6 +303,11 @@ impl Sketch {
                 let line = |y: f32, to: f32| vec![(-0.4, y), (to, y)];
                 vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), line(-0.2, 0.4), line(0.2, 0.15)]
             }
+            // The upper right corner is folded.
+            Sketch::Page => {
+                let outline = vec![(0.15, -0.8), (0.55, -0.4), (0.55, 0.8), (-0.55, 0.8), (-0.55, -0.8), (0.15, -0.8)];
+                vec![outline, vec![(0.15, -0.8), (0.15, -0.4), (0.55, -0.4)]]
+            }
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
         }
     }
@@ -309,12 +315,16 @@ impl Sketch {
 
 pub fn sketch<'a>(sketch: Sketch) -> Atom<'a> {
     Atom::paint(Vec2::splat(ICON), move |ui, args| {
-        let place = |(x, y): (f32, f32)| args.rect.center() + vec2(x, y) * (ICON / 2.0);
-        for line in sketch.lines() {
-            let points = line.into_iter().map(place).collect();
-            ui.painter().line(points, Stroke::new(1.4, args.fallback_text_color));
-        }
+        paint_sketch(ui, args.rect.center(), sketch, ICON, args.fallback_text_color);
     })
+}
+
+pub fn paint_sketch(ui: &Ui, center: Pos2, sketch: Sketch, size: f32, color: Color32) {
+    let place = |(x, y): (f32, f32)| center + vec2(x, y) * (size / 2.0);
+    for line in sketch.lines() {
+        let points = line.into_iter().map(place).collect();
+        ui.painter().line(points, Stroke::new(1.4, color));
+    }
 }
 
 /// A quiet button with only a sketch. Screen readers get the name.
