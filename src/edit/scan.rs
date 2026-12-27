@@ -180,7 +180,7 @@ pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop
     let tilt = tilt_of(lines.iter().flatten());
     let measured: Vec<Option<Measured>> =
         lines.iter().map(|l| Measured::new(shown, l.as_ref()?, tilt, fonts, &faces).ok()).collect();
-    let looks = agree(&measured, &faces, shown.scale);
+    let looks = agree(&measured, &faces, shown.scale, None);
     let mut out = TracedPage::default();
     for ((read, line), look) in read.into_iter().zip(measured).zip(looks) {
         let traced = line.zip(look).and_then(|(line, look)| line.traced(shown, look, fonts, &faces));
@@ -245,7 +245,9 @@ pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) ->
     let shown = Shown { image, left: left as usize, top: top as usize, scale };
     let faces = Face::load(&mut pdf.fonts);
     let measured = [Some(Measured::new(&shown, &own, tilt, &pdf.fonts, &faces)?)];
-    let look = agree(&measured, &faces, scale).pop().flatten();
+    // It was too unclear to be sure. Then it rather has the font of the text around it.
+    let usual = usual_face(pdf, scene, &faces);
+    let look = agree(&measured, &faces, scale, usual).pop().flatten();
     let [measured] = measured;
     let traced = measured.zip(look).and_then(|(line, look)| line.traced(&shown, look, &pdf.fonts, &faces));
     Ok(traced.context("No suitable font was found on this computer")?.0)
@@ -662,15 +664,27 @@ impl Measured {
     }
 }
 
+/// The font most of the real text of a page has, if a scan can have it.
+fn usual_face(pdf: &mut Pdf, scene: &Scene, faces: &[Face]) -> Option<usize> {
+    let mut letters: HashMap<usize, usize> = HashMap::new();
+    for run in scene.lines.iter().flat_map(|l| &l.runs).map(|r| &scene.runs[*r]) {
+        *letters.entry(run.font).or_default() += run.items.len();
+    }
+    let (font, _) = letters.into_iter().max_by_key(|(font, count)| (*count, *font))?;
+    let id = pdf.fonts.find(&scene.fonts[font].name, scene.fonts[font].style, "")?;
+    faces.iter().position(|f| f.id == id)
+}
+
 /// Find out how to write the lines of a page, so that they look like one document.
-fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64) -> Vec<Option<Look>> {
+/// `usual` is the font most of it has, if that is known already.
+fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<usize>) -> Vec<Option<Look>> {
     let known: Vec<&Measured> = lines.iter().flatten().collect();
     let error = |line: &Measured, face: usize| line.fits[face].map_or(0.5, |l| l.error.min(0.5));
     // A line that no font fits to says nothing about which one is right.
     let says = |line: &Measured| (1.0 - 4.0 * (0..faces.len()).map(|f| error(line, f)).fold(0.5, f64::min)).max(0.01);
     let votes: Vec<f64> = known.iter().map(|l| l.weight() * says(l)).collect();
     let total = |face: usize| known.iter().zip(&votes).map(|(l, votes)| votes * error(l, face)).sum::<f64>();
-    let main = (0..faces.len()).min_by(|a, b| total(*a).total_cmp(&total(*b)));
+    let main = usual.or_else(|| (0..faces.len()).min_by(|a, b| total(*a).total_cmp(&total(*b))));
     // Bold lines have more ink than others. So does small print, as ink always spreads
     // a little on paper.
     let of_main = |of: fn(&Look) -> f64| {
