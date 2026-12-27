@@ -19,7 +19,9 @@ use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::ocr;
 use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
-use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
+use crate::scene::{
+    BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, SCAN_MARK, Scene, Selection, StreamCtx, TextBox, Unit,
+};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
 pub use backdrop::Backdrop;
@@ -1855,7 +1857,8 @@ impl TextWriter<'_> {
             if part.items.iter().any(|p| !matches!(p, Piece::Original(Item::Adjust(_)))) {
                 let breaks = (breaks > 0).then(|| [BREAK_MARK, breaks.to_string().as_bytes()].concat());
                 let text_box = part.text_box.or(run.text_box).map(|b| [BOX_MARK, b.name().as_bytes()].concat());
-                for mark in breaks.into_iter().chain(text_box) {
+                let scan_line = run.scan_line.map(scan_mark);
+                for mark in breaks.into_iter().chain(text_box).chain(scan_line) {
                     put_name(out, &mark);
                     out.extend_from_slice(b"MP\n");
                 }
@@ -1867,6 +1870,11 @@ impl TextWriter<'_> {
         }
         Ok(())
     }
+}
+
+/// See [`SCAN_MARK`].
+fn scan_mark(line: u32) -> Vec<u8> {
+    [SCAN_MARK, line.to_string().as_bytes()].concat()
 }
 
 fn put_spacing(out: &mut Vec<u8>, run: &Run) {
@@ -2251,7 +2259,8 @@ fn place_of(line: &ocr::Line) -> Option<(Affine, f64, f64)> {
 
 /// Text that nobody sees, on top of a picture that shows it. It can be found, and
 /// copied in other programs. Its places are in points of the page as displayed.
-fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &ocr::Line, to_page: &Affine) {
+/// `number` is that of the line, see [`SCAN_MARK`].
+fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &ocr::Line, number: u32, to_page: &Affine) {
     let Some((frame, _, size)) = place_of(line) else { return };
     put_matrix(out, &Affine::scale(size, size).then(&frame).then(to_page), "Tm");
     for (i, word) in line.words.iter().enumerate() {
@@ -2265,6 +2274,8 @@ fn put_scanned_line(out: &mut Vec<u8>, pdf: &mut Pdf, face: fontdb::ID, line: &o
         }
         // As wide as in the picture, whatever font that shows.
         put(out, &[100.0 * wanted / natural], "Tz");
+        put_name(out, &scan_mark(number));
+        out.extend_from_slice(b"MP\n");
         let codes: String = glyphs.iter().map(|g| format!("{:04X}", g.0)).collect();
         out.extend_from_slice(format!("<{codes}> Tj\n").as_bytes());
     }

@@ -54,6 +54,10 @@ pub const BREAK_MARK: &[u8] = b"EdBreak";
 /// and short lines do not show how wide theirs is.
 pub const BOX_MARK: &[u8] = b"EdBox";
 
+/// Marks text that was recognized in a scan with the number of its line. Columns of a
+/// table can be so close to each other that they would look like a single line.
+pub const SCAN_MARK: &[u8] = b"EdScan";
+
 /// In pictures of paper on top of letters in a scan that have become real text.
 /// They belong to the scan, so they cannot be selected and never move.
 pub const PATCH: &[u8] = b"PdfEditor_Patch";
@@ -86,6 +90,7 @@ struct Marks {
     ops: Vec<usize>,
     breaks: usize,
     text_box: Option<TextBox>,
+    scan_line: Option<u32>,
 }
 
 /// The text shown by one operator.
@@ -96,6 +101,8 @@ pub struct Run {
     /// Number of typed line breaks in front.
     pub breaks: usize,
     pub text_box: Option<TextBox>,
+    /// See [`SCAN_MARK`].
+    pub scan_line: Option<u32>,
     /// The operators that say so.
     pub marks: Vec<usize>,
     pub font: usize,
@@ -681,6 +688,7 @@ impl Scene {
     fn lines_of(&self, runs: &[Run]) -> Vec<Line> {
         struct Open {
             stream: usize,
+            scan_line: Option<u32>,
             /// Runs, and where they start.
             members: Vec<(usize, f64)>,
             /// Where they end, with and without a jump behind the last letter.
@@ -707,7 +715,7 @@ impl Scene {
             // Only recent lines matter; that keeps huge pages fast.
             let home = open.iter_mut().rev().take(60).find_map(|l| {
                 let same_dir = (l.frame.a * ux + l.frame.b * uy) > 0.99995 && l.frame.det() * flip > 0.0;
-                if l.stream != run.stream || !same_dir {
+                if l.stream != run.stream || l.scan_line != run.scan_line || !same_dir {
                     return None;
                 }
                 let (x, y) = l.inverse.apply(origin);
@@ -728,6 +736,7 @@ impl Scene {
                 }
                 None => open.push(Open {
                     stream: run.stream,
+                    scan_line: run.scan_line,
                     members: vec![(i, 0.0)],
                     ends: widths,
                     frame,
@@ -979,22 +988,28 @@ impl Builder<'_> {
                         g.text.word_space = *w;
                         g.text.char_space = *c;
                     }
-                    let runs = self.scene.runs.len();
+                    let (runs, scanned) = (self.scene.runs.len(), self.scene.scanned.len());
                     x = x.and_then(|x| self.show(me, oi, op, &g, tlm, x));
                     let marks = std::mem::take(&mut marks);
-                    if let Some(run) = self.scene.runs.get_mut(runs) {
+                    if let Some(run) = self.scene.runs.get_mut(runs).or(self.scene.scanned.get_mut(scanned)) {
                         (run.marks, run.breaks, run.text_box) = (marks.ops, marks.breaks, marks.text_box);
+                        run.scan_line = marks.scan_line;
                     }
                 }
                 b"MP" => {
                     let name = op.name_arg().unwrap_or_default();
-                    let count = name.strip_prefix(BREAK_MARK).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
+                    let number = |mark: &[u8]| std::str::from_utf8(name.strip_prefix(mark)?).ok()?.parse::<usize>().ok();
+                    let count = number(BREAK_MARK);
+                    let scan_line = number(SCAN_MARK).filter(|n| *n < 1_000_000);
                     if let Some(breaks) = count.filter(|n| (1..100).contains(n)) {
                         marks.ops.push(oi);
                         marks.breaks = breaks;
                     } else if let Some(text_box) = name.strip_prefix(BOX_MARK).and_then(TextBox::parse) {
                         marks.ops.push(oi);
                         marks.text_box = Some(text_box);
+                    } else if let Some(line) = scan_line {
+                        marks.ops.push(oi);
+                        marks.scan_line = Some(line as u32);
                     }
                 }
                 b"w" => g.line_width = op.nums::<1>().map_or(1.0, |n| n[0]),
@@ -1049,6 +1064,7 @@ impl Builder<'_> {
             op: oi,
             breaks: 0,
             text_box: None,
+            scan_line: None,
             marks: vec![],
             font,
             font_name,

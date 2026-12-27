@@ -6024,6 +6024,24 @@ fn scans_on_their_side_and_upside_down_are_read_too() {
     }
 }
 
+#[test]
+fn columns_of_a_scan_stay_apart_even_if_they_almost_touch() {
+    let cells = [text(72.0, 700.0, "NAME@EXAMPLE.CO"), text(208.0, 700.0, "DES DOS IP")];
+    let mut h = open_pages("no_scan_columns", 0, &[cells.concat()], None);
+    assert_eq!(trimmed(&mut h).len(), 1, "the gap alone does not tell");
+    let marked: String = cells.iter().zip(1..).map(|(cell, number)| format!("/EdScan{number} MP\n{cell}")).collect();
+    let mut h = open_pages("scan_columns", 0, &[marked], None);
+    assert_eq!(trimmed(&mut h), ["NAME@EXAMPLE.CO", "DES DOS IP"]);
+    let beside = extent(&mut h, "DES DOS IP");
+    type_at_end(&mut h, "NAME", "M");
+    keys(&mut h, Key::Enter, 1);
+    // They still know it after the text was written again.
+    let mut now = trimmed(&mut h);
+    now.sort();
+    assert_eq!(now, ["DES DOS IP", "NAME@EXAMPLE.COM"]);
+    assert_eq!(extent(&mut h, "DES DOS IP"), beside);
+}
+
 /// Choose in the menu of the scanner that the background goes, and close it again.
 fn remove_background(h: &mut Ui) {
     h.get_by_label("OCR").click();

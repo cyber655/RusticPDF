@@ -9,7 +9,7 @@ use super::backdrop::{self, Backdrop, Piece};
 use super::redact::{only_used, without};
 use super::{
     Category, Content, NewResource, Replacement, StreamEdits, assemble, free_name, from_view, put, put_matrix, put_name,
-    put_scanned_line, with_resources, write_page,
+    put_scanned_line, scan_mark, with_resources, write_page,
 };
 use crate::document::{Pdf, Resolve, num_of};
 use crate::font::Style;
@@ -392,13 +392,15 @@ fn write_lines<'a>(
         };
         names.entry(object).or_insert_with(new).clone()
     };
-    for line in lines {
+    let used = scene.runs.iter().chain(&scene.scanned).filter_map(|r| r.scan_line).max().unwrap_or(0);
+    let mut numbers = used + 1..;
+    for (line, number) in lines.iter().zip(&mut numbers) {
         let of_word = |w: &TracedWord| {
             let (face, font) = fonts[&(w.font.clone(), w.style)];
             (face, name_of(pdf, font, &mut added))
         };
         let of_words: Vec<(fontdb::ID, Vec<u8>)> = line.words.iter().map(of_word).collect();
-        put_line(&mut data, pdf, line, &of_words, &to_page);
+        put_line(&mut data, pdf, line, number, &of_words, &to_page);
     }
     if let Some(((face, font), lines)) = hidden.filter(|(_, lines)| !lines.is_empty()) {
         let name = name_of(pdf, font, &mut added);
@@ -406,8 +408,8 @@ fn write_lines<'a>(
         put_name(&mut data, &name);
         put(&mut data, &[1.0], "Tf");
         put(&mut data, &[3.0], "Tr");
-        for line in lines {
-            put_scanned_line(&mut data, pdf, face, line, &to_page);
+        for (line, number) in lines.iter().zip(numbers) {
+            put_scanned_line(&mut data, pdf, face, line, number, &to_page);
         }
         data.extend_from_slice(b"ET\nQ\n");
     }
@@ -419,8 +421,9 @@ fn write_lines<'a>(
     write_page(pdf, scene, data, resources)
 }
 
-/// `fonts` are those of the words, with their names on the page.
-fn put_line(out: &mut Vec<u8>, pdf: &mut Pdf, line: &TracedLine, fonts: &[(fontdb::ID, Vec<u8>)], to_page: &Affine) {
+/// `fonts` are those of the words, with their names on the page. `number` is that of the
+/// line, see [`crate::scene::SCAN_MARK`].
+fn put_line(out: &mut Vec<u8>, pdf: &mut Pdf, line: &TracedLine, number: u32, fonts: &[(fontdb::ID, Vec<u8>)], to_page: &Affine) {
     out.extend_from_slice(b"q\nBT\n");
     if line.spacing != 0.0 {
         put(out, &[line.spacing], "Tc");
@@ -434,7 +437,8 @@ fn put_line(out: &mut Vec<u8>, pdf: &mut Pdf, line: &TracedLine, fonts: &[(fontd
         if last != Some(font) {
             put_name(out, &font.1);
             put(out, &[line.size], "Tf");
-            out.push(b'[');
+            put_name(out, &scan_mark(number));
+            out.extend_from_slice(b"MP\n[");
         }
         last = Some(font);
         // Each word starts where it does in the scan.
