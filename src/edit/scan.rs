@@ -5,7 +5,8 @@
 //! shadows and grain go on, and lines, stamps and pictures stay. Everything is
 //! measured in pixels of the scan, with y down.
 
-use super::redact::without;
+use super::backdrop::{self, Backdrop, Piece};
+use super::redact::{only_used, without};
 use super::{
     Category, Content, NewResource, Replacement, StreamEdits, assemble, free_name, from_view, put, put_matrix, put_name,
     put_scanned_line, with_resources, write_page,
@@ -134,6 +135,19 @@ impl TracedLine {
         let letters: usize = self.words.iter().map(|w| w.text.chars().count()).sum();
         if letters > SHORT { MAX_ERROR } else { MAX_ERROR_SHORT }
     }
+
+    /// Put its patch on the picture of the page.
+    pub(super) fn hide(&self, pixels: &mut [[u8; 3]], width: usize, height: usize, scale: f64) {
+        let Some(patch) = self.patch.to_pixels() else { return };
+        let left = (self.patch_place.e * scale).round() as usize;
+        let top = (self.patch_place.f * scale).round() as usize - patch.height() as usize;
+        for (x, y, color) in patch.enumerate_pixels().filter(|(.., p)| p[3] > 0) {
+            let (x, y) = (left + x as usize, top + y as usize);
+            if x < width && y < height {
+                pixels[y * width + x] = [color[0], color[1], color[2]];
+            }
+        }
+    }
 }
 
 /// The text of a page that was a picture.
@@ -142,20 +156,23 @@ pub struct TracedPage {
     pub lines: Vec<TracedLine>,
     /// What looks different from what was read. It can only be found.
     pub unsure: Vec<ocr::Line>,
+    /// What stays of the scan if its background goes.
+    pub rest: Option<Vec<Piece>>,
 }
 
 /// The page as a picture, or the part of it that starts at `left` and `top`.
 pub struct Shown {
-    image: Image,
+    pub(super) image: Image,
     left: usize,
     top: usize,
     /// Pixels per point.
-    scale: f64,
+    pub(super) scale: f64,
 }
 
 /// Make text of all lines that were read on a page. They get the same font and
-/// size if they are about the same, as they would be in any document.
-pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, fonts: &mut SystemFonts) -> TracedPage {
+/// size if they are about the same, as they would be in any document. With a
+/// `backdrop`, that goes, if possible.
+pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop>, fonts: &mut SystemFonts) -> TracedPage {
     let faces = Face::load(fonts);
     let lines: Vec<Option<Rough>> = read.iter().map(Rough::of_read).collect();
     let tilt = tilt_of(lines.iter().flatten());
@@ -171,6 +188,7 @@ pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, fonts: &mut SystemFonts) 
         }
     }
     use_normal_spaces(&mut out.lines);
+    out.rest = backdrop.and_then(|b| backdrop::pieces(shown, &out.lines, b));
     out
 }
 
@@ -285,7 +303,7 @@ pub fn sharpness(pdf: &Pdf, scene: &Scene, at: Option<Point>) -> f64 {
 pub fn put_traced(pdf: &mut Pdf, scene: &Scene, replaced: usize, line: &TracedLine) -> Result<()> {
     let fonts = embed_fonts(pdf, [line])?;
     let gone = scene.scanned_lines[replaced].runs.iter().map(|r| &scene.scanned[*r]);
-    write_lines(pdf, scene, gone, std::slice::from_ref(line), &fonts, None)
+    write_lines(pdf, scene, gone, std::slice::from_ref(line), None, &fonts, None)
 }
 
 /// Put what was recognized on some pages in place of the invisible text there.
@@ -295,7 +313,7 @@ pub fn add_traced(pdf: &mut Pdf, std: &StdWidths, pages: &[(ObjectId, TracedPage
     for (page, traced) in pages {
         let scene = Scene::build(pdf, *page, std);
         let hidden = unsure.map(|font| (font, &traced.unsure[..]));
-        write_lines(pdf, &scene, &scene.scanned, &traced.lines, &fonts, hidden)?;
+        write_lines(pdf, &scene, &scene.scanned, &traced.lines, traced.rest.as_deref(), &fonts, hidden)?;
     }
     Ok(())
 }
@@ -323,12 +341,13 @@ fn embed_fonts<'a>(pdf: &mut Pdf, lines: impl IntoIterator<Item = &'a TracedLine
 }
 
 /// `gone` is the invisible text that is replaced, and `hidden` what is only added
-/// as such, with its font.
+/// as such, with its font. If there is a `rest`, it takes the place of the scan.
 fn write_lines<'a>(
     pdf: &mut Pdf,
     scene: &Scene,
     gone: impl IntoIterator<Item = &'a Run>,
     lines: &[TracedLine],
+    rest: Option<&[Piece]>,
     fonts: &Fonts,
     hidden: Option<((fontdb::ID, ObjectId), &[ocr::Line])>,
 ) -> Result<()> {
@@ -337,12 +356,17 @@ fn write_lines<'a>(
         let bytes = without(scene, run, &vec![true; run.items.len()]);
         edits.entry(run.stream).or_default().ops.push(Replacement { op: run.op, bytes });
     }
+    if let Some(rest) = rest {
+        backdrop::replace(pdf, scene, rest, &mut edits)?;
+    }
     let (mut data, resources) = assemble(pdf, scene, edits, Content::Whole)?;
     let to_page = from_view(scene)?;
     let mut added: Vec<NewResource> = vec![];
 
     // All of the patches come first. One must not hide a new letter of the line above.
-    for (i, line) in lines.iter().enumerate() {
+    // Without the scan, there is nothing to hide.
+    let hiding = if rest.is_none() { lines } else { &[] };
+    for (i, line) in hiding.iter().enumerate() {
         let object = line.patch.clone().store(pdf);
         if let Some(Object::Stream(patch)) = pdf.doc.objects.get(&object) {
             let mut patch = patch.clone();
@@ -385,7 +409,11 @@ fn write_lines<'a>(
         }
         data.extend_from_slice(b"ET\nQ\n");
     }
-    let resources = with_resources(pdf, &resources, &added);
+    let mut resources = with_resources(pdf, &resources, &added);
+    if rest.is_some() {
+        // Or the scan would still be in the file.
+        resources = only_used(pdf, &data, &resources);
+    }
     write_page(pdf, scene, data, resources)
 }
 

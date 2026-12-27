@@ -1,6 +1,7 @@
 //! Editing by surgery: replaces the operators that draw the selected element
 //! and restores the graphics state behind them, leaving all other bytes alone.
 
+mod backdrop;
 mod draw;
 mod excerpt;
 mod redact;
@@ -21,6 +22,7 @@ use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, Scene, Selection, StreamCtx, TextBox, Unit};
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
+pub use backdrop::Backdrop;
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
 pub use excerpt::{Excerpt, new_lines};
 pub(crate) use redact::forget_pages;

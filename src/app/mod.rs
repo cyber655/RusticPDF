@@ -146,6 +146,8 @@ pub struct App {
     recognition: Option<recognize::Recognition>,
     /// The numbers typed for that, such as "2-6".
     pages_to_scan: String,
+    /// Whether the background of scans goes when their text is recognized.
+    removes_background: bool,
     pub granularity: Granularity,
     canvas: CanvasState,
     sidebar: SidebarState,
@@ -282,6 +284,7 @@ impl App {
             search: None,
             recognition: None,
             pages_to_scan: String::new(),
+            removes_background: false,
             granularity: settings.granularity,
             canvas: CanvasState::default(),
             sidebar: SidebarState::default(),

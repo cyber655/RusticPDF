@@ -201,7 +201,7 @@ fn remove_content(pdf: &mut Pdf, scene: &Scene, area: &Bounds, engine: &Engine) 
     data.extend_from_slice(b"q\n0 g\n");
     put(&mut data, &[area.x0, area.y0, area.x1 - area.x0, area.y1 - area.y0], "re");
     data.extend_from_slice(b"f\nQ\n");
-    let resources = Pruner { copies: HashMap::new() }.resources(pdf, &data, &resources, 0);
+    let resources = only_used(pdf, &data, &resources);
     write_page(pdf, scene, data, resources)?;
     Ok(true)
 }
@@ -580,6 +580,11 @@ fn become_picture(pdf: &mut Pdf, scene: &Scene, area: &Bounds, engine: &Engine) 
 }
 
 // ---- what is left behind -------------------------------------------------
+
+/// The resources of a page without the pictures and forms that its content does not use.
+pub(super) fn only_used(pdf: &mut Pdf, data: &[u8], resources: &Dictionary) -> Dictionary {
+    Pruner { copies: HashMap::new() }.resources(pdf, data, resources, 0)
+}
 
 /// Resources are only a list of what could be used. The pictures and forms from
 /// before would stay in the file, just because they are still on it.

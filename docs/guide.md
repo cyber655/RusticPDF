@@ -151,15 +151,25 @@ is folded away, “List” beside the number of places opens it. <kbd>Esc</kbd> 
 **Turning scans into text.** “OCR” in the toolbar reads scanned pages and makes real text of them, which can be edited, searched
 and copied like any other. Choose this page, all pages, or type the first and last one with a minus, such as `2-6`, or several of
 these, such as `1-3, 5-5`. An empty field stands for the page in view and all after it. If several pages are selected in the
-list, they are already filled in. “Recognize Text in Scans” in the menu “Edit” reads all pages.
+list, they are already filled in. “Recognize Text in Scans” in the menu “Edit” reads all pages and keeps their background.
+
+At the top of the menu, choose what happens to the background of the scan:
+
+- **Keep** leaves the scan as it is behind the new text. The page looks as before, and the file gets a bit larger.
+- **Remove** makes white paper of it. Whatever is no recognized text stays as small pictures in the same place, such as photos,
+  stamps, signatures, lines and unclear text. Most files get smaller, but black and white scans can get larger. It also works
+  after the text was recognized with “Keep”. Pages with dark paper, a photo behind the text or something hidden behind the scan
+  keep their background, and so do those without any clear text.
+
+Good to know:
 
 - What is real text already stays as it is, also next to a scan on the same page. Only the pictures there are read. That includes
   logos and photos with clear letters.
 - The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. It looks
-  sharper than before. The paper, lines, stamps and pictures stay.
+  sharper than before. Lines, stamps and pictures stay.
 - Check numbers and names: a letter that was misread is now in the text.
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
-- The old letters are only covered, so they are still in the file. To remove something for good, black it out.
+- With “Keep”, the old letters are only covered, so they are still in the file. To remove something for good, black it out.
 - Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
 - It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting.
 

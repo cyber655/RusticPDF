@@ -6,13 +6,13 @@
 use super::sidebar::page_numbers;
 use super::{App, theme};
 use crate::document::Pdf;
-use crate::edit::{self, Shown, TracedPage};
+use crate::edit::{self, Backdrop, Shown, TracedPage};
 use crate::ocr::{Reader, Scan};
 use crate::pdfium::Engine;
 use crate::scene::Scene;
 use crate::sysfont::SystemFonts;
 use anyhow::{Context, Result, anyhow, ensure};
-use eframe::egui::{self, Align2, Color32, Key, PopupCloseBehavior, RichText, Sense, TextEdit, Ui, WidgetInfo, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Key, Layout, PopupCloseBehavior, RichText, Sense, TextEdit, Ui, WidgetInfo, vec2};
 use lopdf::ObjectId;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::rc::Rc;
@@ -31,6 +31,8 @@ pub(super) struct Recognition {
     done: Vec<Page>,
     /// Whether there is real text on any of the pages already.
     had_text: bool,
+    /// Whether the background of the scans is to go.
+    removes_background: bool,
     failed: Option<anyhow::Error>,
     /// To the thread that reads. It ends when this is gone.
     scans: Sender<Job>,
@@ -44,21 +46,31 @@ struct Job {
     /// Of the page, in points.
     size: (f64, f64),
     sharpness: f64,
+    /// The background that is to go. `None` if it stays, or cannot be taken away.
+    backdrop: Option<Backdrop>,
+    /// Whether there is real text on the page already.
+    has_text: bool,
 }
 
 impl Job {
-    fn of(pdf: &Pdf, scene: &Scene) -> Option<Job> {
+    fn of(pdf: &Pdf, scene: &Scene, removes_background: bool) -> Option<Job> {
         let scan = Scan::of(pdf, scene)?;
-        Some(Job { scan, size: scene.page_box.size(), sharpness: edit::sharpness(pdf, scene, None) })
+        let backdrop = if removes_background { Backdrop::of(pdf, scene) } else { None };
+        let (size, sharpness) = (scene.page_box.size(), edit::sharpness(pdf, scene, None));
+        Some(Job { scan, size, sharpness, backdrop, has_text: !scene.lines.is_empty() })
     }
 
     fn run(self, engine: &Engine, reader: &Reader, fonts: &mut SystemFonts) -> Result<TracedPage> {
         let lines = self.scan.read(engine, reader)?;
-        if lines.is_empty() {
+        // The text may have been recognized before, when the background was to stay.
+        if lines.is_empty() && !(self.has_text && self.backdrop.is_some()) {
             return Ok(TracedPage::default());
         }
         let shown = Shown::page(self.scan.page, self.size, self.sharpness, engine)?;
-        Ok(edit::trace_page(&shown, lines, fonts))
+        let mut page = edit::trace_page(&shown, lines, self.backdrop, fonts);
+        // Without any text, the page is only a picture.
+        page.rest.take_if(|_| page.lines.is_empty() && !self.has_text);
+        Ok(page)
     }
 }
 
@@ -127,9 +139,22 @@ impl App {
         let current = self.current_index().min(pages.len() - 1);
         let mut chosen = None;
         let mut wrong = None;
+        let mut removes_background = self.removes_background;
         // From here to the end, unless something else is typed.
         let rest = format!("{}-{}", current + 1, pages.len());
         ui.set_width(236.0);
+        ui.weak("Background of the scan");
+        ui.add_space(2.0);
+        if let Some(i) = theme::segments(ui, &["Keep", "Remove"], Some(usize::from(removes_background))) {
+            removes_background = i == 1;
+        }
+        if removes_background {
+            // Without the wide gaps that menus make to fill the line.
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.weak("White paper, and mostly a smaller file. Pictures, stamps and unclear text stay.");
+            });
+        }
+        ui.separator();
         ui.weak("Turn scans into text");
         ui.add_space(2.0);
         if ui.button(format!("This page ({})", current + 1)).clicked() {
@@ -162,22 +187,24 @@ impl App {
                 }
             }
         });
+        self.removes_background = removes_background;
         if let Some(e) = wrong {
             self.error(e);
         }
         if let Some(pages) = chosen {
             ui.close();
-            self.recognize_text(pages);
+            self.recognize_text(pages, removes_background);
         }
     }
 
     pub(super) fn recognize_all(&mut self) {
         let pages = self.open.as_ref().map(|o| o.pdf.pages().to_vec());
-        self.recognize_text(pages.unwrap_or_default());
+        // The menu does not tell what happens to the background, so nothing does.
+        self.recognize_text(pages.unwrap_or_default(), false);
     }
 
     /// Read everything on some pages that is not real text yet.
-    fn recognize_text(&mut self, pages: Vec<ObjectId>) {
+    fn recognize_text(&mut self, pages: Vec<ObjectId>, removes_background: bool) {
         self.finish_edits();
         let waiting = VecDeque::from(pages);
         let reader = match Reader::load() {
@@ -198,7 +225,7 @@ impl App {
         });
         let total = waiting.len();
         let (reading, done, had_text, failed) = (None, vec![], false, None);
-        self.recognition = Some(Recognition { waiting, total, reading, done, had_text, failed, scans, results });
+        self.recognition = Some(Recognition { waiting, total, reading, done, had_text, removes_background, failed, scans, results });
     }
 
     /// Take what was read, and go on with the next page.
@@ -250,7 +277,7 @@ impl App {
                 None => Rc::new(Scene::build(&open.pdf, id, &self.engine.std_widths)),
             };
             work.had_text |= !scene.lines.is_empty();
-            if let Some(job) = Job::of(&open.pdf, &scene) {
+            if let Some(job) = Job::of(&open.pdf, &scene, work.removes_background) {
                 // If the thread has ended, the missing result tells.
                 let _ = work.scans.send(job);
                 work.reading = Some((id, version));
@@ -269,7 +296,7 @@ impl App {
     fn add_recognized(&mut self, work: Recognition) {
         let Some(open) = &mut self.open else { return };
         let was_read = !work.done.is_empty();
-        let has_text = |p: &Page| !p.text.lines.is_empty() || !p.text.unsure.is_empty();
+        let has_text = |p: &Page| !p.text.lines.is_empty() || !p.text.unsure.is_empty() || p.text.rest.is_some();
         let pages: Vec<(ObjectId, TracedPage)> = work.done.into_iter().filter(has_text).map(|p| (p.id, p.text)).collect();
         if let Err(e) = edit::add_traced(&mut open.pdf, &self.engine.std_widths, &pages) {
             open.pdf.rollback();
@@ -283,6 +310,13 @@ impl App {
         self.selected = None;
         let lines = pages.iter().map(|(_, p)| p.lines.len()).sum::<usize>();
         let unsure = pages.iter().map(|(_, p)| p.unsure.len()).sum::<usize>();
+        let kept = if work.removes_background { pages.iter().filter(|(_, p)| p.rest.is_none()).count() } else { 0 };
+        let background = match kept {
+            0 => String::new(),
+            _ if pages.len() == 1 => " The background had to stay.".into(),
+            1 => " The background of 1 page had to stay.".into(),
+            n => format!(" The background of {n} pages had to stay."),
+        };
         let read = if pages.len() == 1 { "the text of 1 page".into() } else { format!("the text of {} pages", pages.len()) };
         match work.failed {
             Some(e) => self.error(e),
@@ -290,14 +324,15 @@ impl App {
             None if pages.is_empty() && was_read => self.notify("No text was found"),
             None if pages.is_empty() && work.total == 1 => self.notify("This page already has text"),
             None if pages.is_empty() => self.notify("These pages already have text"),
-            None if lines == 0 => self.notify(format!("Recognized {read}. It is too unclear to be edited, but can be searched.")),
-            None if unsure == 0 => self.confirm_success(format!("Recognized {read}. Now it can be edited.")),
+            None if lines + unsure == 0 => self.confirm_success("Removed the background of the scan"),
+            None if lines == 0 => self.notify(format!("Recognized {read}. It is too unclear to be edited, but can be searched.{background}")),
+            None if unsure == 0 => self.confirm_success(format!("Recognized {read}. Now it can be edited.{background}")),
             None => {
                 let unsure = match unsure {
                     1 => "1 unclear line stays as it was".into(),
                     n => format!("{n} unclear lines stay as they were"),
                 };
-                self.confirm_success(format!("Recognized {read}. Now it can be edited, but {unsure}."));
+                self.confirm_success(format!("Recognized {read}. Now it can be edited, but {unsure}.{background}"));
             }
         }
     }

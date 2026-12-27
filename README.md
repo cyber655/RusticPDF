@@ -36,7 +36,8 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Edit text**: double-click and type. What is below moves down when the text gets longer.
 - **Lists**: a new line gets its bullet or the next number by itself.
 - **Style text**: change its font, size and color, or move it.
-- **Scans (OCR)**: turn them into real text that can be edited and searched. Nothing leaves your computer.
+- **Scans (OCR)**: turn them into real text that can be edited and searched, on request without the background of the scan.
+  Nothing leaves your computer.
 - **Mark text**: highlight it in four colors, or strike it through.
 - **Pictures**: add, move and resize them. Copy one in Word or another program and paste it right onto the page.
 - **Select an area**: hold Shift and drag over the page. Text, pictures and shapes in there can be moved, turned, resized,

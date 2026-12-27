@@ -5906,6 +5906,83 @@ fn scans_become_text_that_can_be_found_and_edited() {
     assert!(lines(&mut h, 0).is_empty());
 }
 
+/// Choose in the menu of the scanner that the background goes, and close it again.
+fn remove_background(h: &mut Ui) {
+    h.get_by_label("OCR").click();
+    settle(h);
+    click_button(h, "Remove");
+    shot(h, "remove_background");
+    h.key_press(Key::Escape);
+    settle(h);
+}
+
+/// Whether the scan of [`open_scan`] would be in the saved file.
+fn has_scan(h: &mut Ui) -> bool {
+    let saved = Pdf::open(&app(h).open.as_ref().unwrap().pdf.to_bytes().unwrap(), &ENGINE).unwrap();
+    let is_scan = |s: &lopdf::Stream| s.dict.get(b"Width").and_then(lopdf::Object::as_i64).is_ok_and(|w| w == 1224);
+    saved.doc.objects.values().filter_map(|o| o.as_stream().ok()).any(is_scan)
+}
+
+#[test]
+fn the_background_of_a_scan_can_go() {
+    let mut h = open_scan("background");
+    assert!(has_scan(&mut h));
+    remove_background(&mut h);
+    recognize(&mut h, "This page (1)");
+    let message = app(&mut h).message_text().unwrap().to_string();
+    assert!(message.starts_with("Recognized the text of 1 page.") && !message.contains("background"), "{message}");
+    shot(&mut h, "background_gone");
+    assert!(lines(&mut h, 0).iter().any(|l| l.contains("Quarterly report")));
+    let read = scene(&mut h, 0);
+    // The colored box is still there, but nothing as large as the page.
+    assert!(!read.pictures.is_empty());
+    assert!(read.pictures.iter().all(|p| !p.is_patch && p.matrix.det().abs() < 0.5 * 612.0 * 792.0));
+    assert!(!has_scan(&mut h));
+    // It is a single change, too.
+    app(&mut h).undo();
+    settle(&mut h);
+    assert!(lines(&mut h, 0).is_empty() && has_scan(&mut h));
+}
+
+#[test]
+fn the_background_can_go_after_the_text_was_recognized() {
+    let mut h = open_scan("background_later");
+    recognize(&mut h, "This page (1)");
+    let with_scan = lines(&mut h, 0);
+    assert!(scene(&mut h, 0).pictures.iter().any(|p| p.is_patch));
+    remove_background(&mut h);
+    recognize(&mut h, "This page (1)");
+    let read = scene(&mut h, 0);
+    assert!(read.pictures.iter().all(|p| !p.is_patch && p.matrix.det().abs() < 0.5 * 612.0 * 792.0));
+    let now = lines(&mut h, 0);
+    assert!(with_scan.iter().all(|l| now.iter().filter(|n| *n == l).count() == 1), "{with_scan:?} {now:?}");
+}
+
+#[test]
+fn a_scan_keeps_its_background_if_something_is_behind_it() {
+    let mut h = open_scan("behind");
+    let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+    let page = pdf.pages()[0];
+    let contents = pdf.page_dict(page).get(b"Contents").unwrap().clone();
+    let box_behind = lopdf::Stream::new(Default::default(), b"q 1 0 0 rg 100 100 200 200 re f Q\n".to_vec());
+    let first = pdf.add(box_behind);
+    let mut all = match contents {
+        lopdf::Object::Array(all) => all,
+        one => vec![one],
+    };
+    all.insert(0, first.into());
+    let mut dict = pdf.page_dict(page).clone();
+    dict.set("Contents", all);
+    pdf.set(page, dict);
+    pdf.commit("Box");
+    settle(&mut h);
+    remove_background(&mut h);
+    recognize(&mut h, "This page (1)");
+    let message = app(&mut h).message_text().unwrap().to_string();
+    assert!(message.ends_with("The background had to stay."), "{message}");
+    assert!(scene(&mut h, 0).pictures.iter().any(|p| p.matrix.det().abs() > 0.9 * 612.0 * 792.0));
+}
+
 #[test]
 fn a_scan_is_read_next_to_text_on_the_same_page() {
     let mut h = open_scan("scan_and_text");

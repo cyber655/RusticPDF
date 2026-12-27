@@ -23,6 +23,8 @@ pub struct NewPicture {
     data: Vec<u8>,
     /// `data` is a JPEG file and not plain pixels.
     jpeg: bool,
+    /// `data` has one bit for each pixel.
+    bilevel: bool,
     alpha: Option<Vec<u8>>,
     /// Color profile; without it, colors of modern photos look pale.
     profile: Option<Vec<u8>>,
@@ -42,7 +44,7 @@ impl NewPicture {
         // A photo that needs no change goes into the PDF as it is.
         if is_jpeg && turned == Orientation::NoTransforms && (gray || original == ExtendedColorType::Rgb8) {
             drop(decoder);
-            return Ok(NewPicture { width, height, gray, data: bytes, jpeg: true, alpha: None, profile });
+            return Ok(NewPicture { width, height, gray, data: bytes, jpeg: true, bilevel: false, alpha: None, profile });
         }
         let mut image = DynamicImage::from_decoder(decoder).context(unreadable)?;
         image.apply_orientation(turned);
@@ -50,7 +52,7 @@ impl NewPicture {
         if is_jpeg {
             let mut data = vec![];
             JpegEncoder::new_with_quality(&mut data, QUALITY).encode_image(&image.to_rgb8())?;
-            return Ok(NewPicture { width, height, gray: false, data, jpeg: true, alpha: None, profile });
+            return Ok(NewPicture { width, height, gray: false, data, jpeg: true, bilevel: false, alpha: None, profile });
         }
         Ok(NewPicture::from_pixels(&image, profile))
     }
@@ -74,7 +76,7 @@ impl NewPicture {
 
     /// As a photo, if that is much smaller. Text and drawings are not, and stay sharp.
     pub(crate) fn packed(self, quality: u8) -> NewPicture {
-        if self.jpeg {
+        if self.jpeg || self.bilevel {
             return self;
         }
         let mut exact = Stream::new(Dictionary::new(), self.data.clone());
@@ -85,21 +87,48 @@ impl NewPicture {
         if packed.is_ok() && 2 * data.len() < exact.content.len() { NewPicture { data, jpeg: true, ..self } } else { self }
     }
 
+    /// With only black and white pixels, if it has no colors. That is much smaller, but only
+    /// looks good if there were no others before.
+    pub(crate) fn in_black_and_white(self) -> NewPicture {
+        if !self.gray || self.jpeg || self.bilevel {
+            return self;
+        }
+        let byte = |bits: &[u8]| bits.iter().enumerate().fold(0, |byte, (i, v)| byte | (u8::from(*v > 127) << (7 - i)));
+        let data = self.data.chunks(self.width as usize).flat_map(|row| row.chunks(8).map(byte)).collect();
+        NewPicture { data, bilevel: true, ..self }
+    }
+
+    /// Its pixels, and which of them can be seen.
+    pub(crate) fn to_pixels(&self) -> Option<image::RgbaImage> {
+        let (width, height) = (self.width, self.height);
+        let image: DynamicImage = match (self.jpeg, self.gray) {
+            _ if self.bilevel => return None,
+            (true, _) => image::load_from_memory_with_format(&self.data, ImageFormat::Jpeg).ok()?,
+            (_, true) => image::GrayImage::from_raw(width, height, self.data.clone())?.into(),
+            _ => image::RgbImage::from_raw(width, height, self.data.clone())?.into(),
+        };
+        let mut pixels = image.to_rgba8();
+        if let Some(alpha) = &self.alpha {
+            pixels.pixels_mut().zip(alpha).for_each(|(p, a)| p[3] = *a);
+        }
+        Some(pixels)
+    }
+
     pub(crate) fn from_pixels(image: &DynamicImage, profile: Option<Vec<u8>>) -> NewPicture {
         let (width, height) = (image.width(), image.height());
         let alpha = image.color().has_alpha().then(|| image.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<u8>>());
         let alpha = alpha.filter(|a| a.iter().any(|v| *v < 255));
         let gray = !image.color().has_color();
         let data = if gray { image.to_luma8().into_raw() } else { image.to_rgb8().into_raw() };
-        NewPicture { width, height, gray, data, jpeg: false, alpha, profile }
+        NewPicture { width, height, gray, data, jpeg: false, bilevel: false, alpha, profile }
     }
 
     pub(crate) fn store(self, pdf: &mut Pdf) -> ObjectId {
         let (width, height) = (self.width as i64, self.height as i64);
-        let dict = |space: Object| {
+        let dict = |space: Object, bits: i64| {
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Image", "Width" => width, "Height" => height,
-                "BitsPerComponent" => 8, "ColorSpace" => space,
+                "BitsPerComponent" => bits, "ColorSpace" => space,
             }
         };
         let pack = |dict: Dictionary, data: Vec<u8>| {
@@ -115,9 +144,9 @@ impl NewPicture {
             }
             None => "DeviceRGB".into(),
         };
-        let mut main = dict(space);
+        let mut main = dict(space, if self.bilevel { 1 } else { 8 });
         if let Some(a) = self.alpha {
-            main.set("SMask", pdf.add(pack(dict("DeviceGray".into()), a)));
+            main.set("SMask", pdf.add(pack(dict("DeviceGray".into(), 8), a)));
         }
         if self.jpeg {
             main.set("Filter", "DCTDecode");
