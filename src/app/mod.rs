@@ -32,6 +32,7 @@ mod toolbar_number;
 pub mod updates;
 mod website;
 mod window;
+mod window_frame;
 
 use crate::document::Pdf;
 use crate::edit;
@@ -1040,10 +1041,17 @@ impl App {
         }
         self.shortcuts();
 
+        // Nothing is above the title bar, not even the menus.
+        let tabs_first = self.has_tabs_in_title_bar();
+        if tabs_first {
+            self.tab_bar(ui);
+        }
         if self.menus_in_window {
             self.menu_bar(ui);
         }
-        self.tab_bar(ui);
+        if !tabs_first {
+            self.tab_bar(ui);
+        }
         let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin::symmetric(8, 8));
         egui::Panel::top("toolbar").frame(frame).show(ui, |ui| website::beside(ui, |ui| self.toolbar(ui)));
         self.update_bar(ui);
@@ -1075,6 +1083,7 @@ impl App {
         self.page_size_window();
         self.default_app_window();
         self.show_message(ui);
+        self.show_window_frame();
         self.update_title();
         self.update_menu();
     }
@@ -1162,6 +1171,7 @@ fn welcome_picture(ui: &mut Ui) {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         self.end_window_drag(input);
+        self.resize_at_edges(input);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

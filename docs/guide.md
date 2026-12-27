@@ -31,8 +31,9 @@ On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <
 
 ## Functions
 
-**Tabs.** Every PDF you open gets a tab of its own at the top of the window, on a Mac in the title bar. Each one
-keeps its own changes, zoom and place. A dot marks unsaved changes. The cross, a middle click or <kbd>⌘</kbd> <kbd>W</kbd> closes a tab.
+**Tabs.** Every PDF you open gets a tab of its own at the top of the window, on a Mac and on Windows in the title bar.
+Each one keeps its own changes, zoom and place. A dot marks unsaved changes. The cross, a middle click or <kbd>⌘</kbd> <kbd>W</kbd>
+closes a tab.
 Several files can be chosen at once under “Open…”, or dropped on the tabs.
 
 The plus opens a new tab with the start page. The next file you open or create there takes its place.

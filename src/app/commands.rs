@@ -221,7 +221,9 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let state = self.menu_state();
         let mut chosen = None;
-        egui::Panel::top("menus").show(ui, |ui| {
+        // No line below the tabs: the one in view, the menus and the toolbar are one surface.
+        let panel = egui::Panel::top("menus").show_separator_line(!self.has_tabs_in_title_bar());
+        panel.show(ui, |ui| {
             let entries = egui::menu::MenuConfig::new().style(theme::menu_style);
             egui::MenuBar::new().style(theme::menu_style).config(entries).ui(ui, |ui| {
                 for (title, items) in menus(false) {

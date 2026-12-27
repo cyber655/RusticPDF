@@ -28,7 +28,9 @@ fn main() -> eframe::Result {
             // On a Mac, the tabs are in the title bar. Other systems ignore this.
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
-            .with_title_shown(false),
+            .with_title_shown(false)
+            // On Windows, that takes a window without a frame. The app draws its own.
+            .with_decorations(!cfg!(windows)),
         ..Default::default()
     };
     #[cfg(target_os = "macos")]
