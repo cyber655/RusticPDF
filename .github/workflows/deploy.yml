@@ -65,20 +65,6 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           rustc -vV
-      - name: Fonts and a graphics driver for the tests
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers fontconfig fonts-liberation fonts-dejavu-core
-          # The Vulkan loader crashes when several tests start it at the same time.
-          echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
-      - name: PDFium and the models for scans
-        if: runner.os != 'Windows'
-        run: ./fetch-pdfium.sh && ./fetch-ocr.sh
-      - name: PDFium and the models for scans (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell # The version that every Windows has.
-        run: ./fetch-windows.ps1
       # Compiling takes far longer than the tests themselves, so they use crates that
       # are less optimized than Cargo.toml asks for. Only the ones that recognize text
       # stay fast. The package is not affected: it uses the release profile.
@@ -96,6 +82,31 @@ jobs:
           rten-tensor = { opt-level = 3 }
           rten-vecmath = { opt-level = 3 }
           TOML
+      # Keeps the compiled crates, but never the editor itself. GitHub shares the cache
+      # of main with all tags, but not the one of a tag with other tags, so only main
+      # saves it. Without a cache that fits, everything is compiled as usual. To renew
+      # it, start this workflow on main: after a change of the crates or a new version
+      # of Rust, or when nothing has used it for a week and GitHub has deleted it.
+      - name: Cache of the compiled crates
+        uses: Swatinem/rust-cache@v2
+        with:
+          # What is built on the newest Ubuntu does not run on the oldest one.
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fonts and a graphics driver for the tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers fontconfig fonts-liberation fonts-dejavu-core
+          # The Vulkan loader crashes when several tests start it at the same time.
+          echo RUST_TEST_THREADS=1 >> "$GITHUB_ENV"
+      - name: PDFium and the models for scans
+        if: runner.os != 'Windows'
+        run: ./fetch-pdfium.sh && ./fetch-ocr.sh
+      - name: PDFium and the models for scans (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell # The version that every Windows has.
+        run: ./fetch-windows.ps1
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | perl .github/progress.pl
       - name: Tests
