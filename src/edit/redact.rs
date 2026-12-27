@@ -218,7 +218,7 @@ pub(super) fn without(scene: &Scene, run: &Run, covered: &[bool]) -> Vec<u8> {
     let mut out = vec![];
     // These operators do more than showing text.
     if ctx.ops[run.op].name == b"\"" {
-        put_spacing(&mut out, run);
+        put_spacing(&mut out, run.spacing_in_file.unwrap_or(run.spacing()));
     }
     if matches!(&ctx.ops[run.op].name[..], b"'" | b"\"") {
         out.extend_from_slice(b"T*\n");
@@ -247,8 +247,15 @@ pub(super) fn without(scene: &Scene, run: &Run, covered: &[bool]) -> Vec<u8> {
 }
 
 fn put_pieces_if_any(out: &mut Vec<u8>, run: &Run, pieces: &[Piece]) {
-    if !pieces.is_empty() {
-        put_pieces(out, run, pieces, &HashMap::new());
+    if pieces.is_empty() {
+        return;
+    }
+    if run.spacing_in_file.is_some() {
+        put_spacing(out, run.spacing());
+    }
+    put_pieces(out, run, pieces, &HashMap::new());
+    if let Some(spacing) = run.spacing_in_file {
+        put_spacing(out, spacing);
     }
 }
 

@@ -1201,6 +1201,32 @@ fn other_columns_stay_when_a_word_is_changed() {
 }
 
 #[test]
+fn spacing_that_is_taken_back_behind_every_letter_does_not_count() {
+    use rusticpdf::flow::Flow;
+    // The spacing is four times as wide as the letters are high. The second text needs it.
+    let spaced = "BT /F 10 Tf 40 Tc -40 Tw 20 200 Td [(H)4000(i)4000(g)4000(h)4000( g)4000(o)-3000(4)4000(2)] TJ 0 -20 Td (AB) Tj ET";
+    let plain = "BT /F 10 Tf 20 200 Td [(High go)-7000(42)] TJ 0 -20 Td [(A)-4000(B)] TJ ET";
+    let edited = |content: &str| {
+        let mut pdf = open(&build(helvetica(), None, &[content]));
+        let s = scene(&pdf, 0);
+        let end = s.quad(&find(&s, "42"))[1].0;
+        let flow = Flow::of(&s, 0).with_columns(&s);
+        let mut segments = flow.segments(&s);
+        assert_eq!(segments[0].text, "High go\t42");
+        segments[0].text = "Higher goes\t421".into();
+        edit::retype(&mut pdf, &s, &flow, &segments, &edit::Format::default(), None).unwrap();
+        assert!(pdf.commit("text"));
+        let now = scene(&pdf, 0);
+        let ends = ["Higher", "goes", "421", "A", "B"].map(|t| now.quad(&find(&now, t))[1].0);
+        (end, ends, shot(&pdf, 0), pdf)
+    };
+    let ((end, ends, image, pdf), (wanted, all_wanted, same, _)) = (edited(spaced), edited(plain));
+    assert!((end - wanted).abs() < 0.01, "{end}, not {wanted}");
+    assert!(ends.iter().zip(all_wanted).all(|(a, b)| (a - b).abs() < 0.01), "{ends:?}, not {all_wanted:?}");
+    assert_eq!(diff(&pdf, 0, &image, &same, &[]), 0);
+}
+
+#[test]
 fn a_password_protects_the_saved_file() {
     let path = std::env::temp_dir().join(format!("rusticpdf-password-{}.pdf", std::process::id()));
     let mut pdf = open(CHROME);

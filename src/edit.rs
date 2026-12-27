@@ -1812,7 +1812,7 @@ impl TextWriter<'_> {
         let mut out = vec![];
         // These operators also set the spacing for what follows.
         if ctx.ops[run.op].name == b"\"" {
-            put_spacing(&mut out, run);
+            put_spacing(&mut out, run.spacing_in_file.unwrap_or(run.spacing()));
         }
         let escape = if clips == Clips::Keep { None } else { state.outermost_clip() };
         if let Some(level) = escape {
@@ -1822,7 +1822,14 @@ impl TextWriter<'_> {
             state.replay(&mut out, ctx, level.., Replay::WithoutClips);
             out.extend_from_slice(b"BT\n");
         }
+        if run.spacing_in_file.is_some() {
+            put_spacing(&mut out, run.spacing());
+        }
         self.put_parts(&mut out)?;
+        // What follows still needs it.
+        if let Some(spacing) = run.spacing_in_file {
+            put_spacing(&mut out, spacing);
+        }
         if let Some(level) = escape {
             out.extend_from_slice(b"ET\nQ\n");
             state.reenter(&mut out, ctx, level);
@@ -1845,7 +1852,7 @@ impl TextWriter<'_> {
         let mut out = b"q\n".to_vec();
         self.state.replay(&mut out, self.ctx, 0.., Replay::WithoutClips);
         out.extend_from_slice(b"BT\n");
-        put_spacing(&mut out, self.run);
+        put_spacing(&mut out, self.run.spacing());
         self.put_parts(&mut out)?;
         out.extend_from_slice(b"ET\nQ\n");
         Ok(out)
@@ -1888,9 +1895,10 @@ fn scan_mark(line: u32) -> Vec<u8> {
     [SCAN_MARK, line.to_string().as_bytes()].concat()
 }
 
-fn put_spacing(out: &mut Vec<u8>, run: &Run) {
-    put(out, &[run.word_space], "Tw");
-    put(out, &[run.char_space], "Tc");
+/// See [`Run::spacing`].
+fn put_spacing(out: &mut Vec<u8>, (letters, words): (f64, f64)) {
+    put(out, &[words], "Tw");
+    put(out, &[letters], "Tc");
 }
 
 // ---- pictures and shapes -------------------------------------------------

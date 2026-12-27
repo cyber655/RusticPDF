@@ -118,6 +118,9 @@ pub struct Run {
     /// Distance from the line matrix origin to this run, in text space.
     pub x_before: f64,
     pub items: Vec<Item>,
+    /// The spacing (letters, words) that is set in the file, if it was so wide that it
+    /// became a part of the `items`, see [`with_gaps`].
+    pub spacing_in_file: Option<(f64, f64)>,
     pub width: f64,
     pub ctm: Affine,
     pub color: Option<Rgb>,
@@ -132,6 +135,11 @@ impl Run {
             }
             Item::Adjust(a) => -a / 1000.0 * self.size * self.h_scale,
         }
+    }
+
+    /// Between the letters, and what is added to that for a space.
+    pub fn spacing(&self) -> (f64, f64) {
+        (self.char_space, self.word_space)
     }
 
     /// Width up to the end of the last letter. Some programs jump to the end of
@@ -835,6 +843,25 @@ impl Line {
     }
 }
 
+/// The same with the spacing as a gap behind every letter. Some programs set the gap
+/// between two columns as the spacing and take it back behind all other letters. The
+/// last one would be that much wider, and so would everything that is typed.
+fn with_gaps(items: Vec<Item>, t: &TextState) -> Vec<Item> {
+    let mut out: Vec<Item> = vec![];
+    for item in items {
+        match (item, out.last_mut()) {
+            // A gap is always a single item.
+            (Item::Adjust(more), Some(Item::Adjust(gap))) => *gap += more,
+            (Item::Adjust(_), _) => out.push(item),
+            (Item::Glyph(c), _) => {
+                let word = if c.len == 1 && c.code == 32 { t.word_space } else { 0.0 };
+                out.extend([item, Item::Adjust(-1000.0 * (t.char_space + word) / t.size)]);
+            }
+        }
+    }
+    out
+}
+
 impl Builder<'_> {
     fn font(&mut self, stream: usize, name: &[u8]) -> Option<usize> {
         let doc = self.doc;
@@ -1059,6 +1086,9 @@ impl Builder<'_> {
             Some(t) => push(&mut self.scene, t),
             None => {}
         }
+        let is_too_wide = t.char_space.abs() > t.size.abs() && t.size.abs() > 1e-9;
+        let (char_space, word_space) = if is_too_wide { (0.0, 0.0) } else { (t.char_space, t.word_space) };
+        let items = if is_too_wide { with_gaps(items, t) } else { items };
         let mut run = Run {
             stream: me,
             op: oi,
@@ -1069,13 +1099,14 @@ impl Builder<'_> {
             font,
             font_name,
             size: t.size,
-            char_space: t.char_space,
-            word_space: t.word_space,
+            char_space,
+            word_space,
             h_scale: t.h_scale,
             rise: t.rise,
             line_matrix: tlm,
             x_before: x,
             items,
+            spacing_in_file: is_too_wide.then_some((t.char_space, t.word_space)),
             width: 0.0,
             ctm: g.ctm,
             color: g.fill.color,
