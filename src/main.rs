@@ -25,12 +25,10 @@ fn main() -> eframe::Result {
             .with_inner_size([1240.0, 860.0])
             .with_min_inner_size(MIN_SIZE)
             .with_drag_and_drop(true)
-            // On a Mac, the tabs are in the title bar. Other systems ignore this.
+            // On a Mac, this gets the tabs into the title bar. Other systems ignore it.
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
-            .with_title_shown(false)
-            // On Windows, that takes a window without a frame. The app draws its own.
-            .with_decorations(!cfg!(windows)),
+            .with_title_shown(false),
         ..Default::default()
     };
     #[cfg(target_os = "macos")]

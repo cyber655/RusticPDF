@@ -130,7 +130,12 @@ fn put(window: &Window, place: WindowPlace) {
     // Windows needs the right screen first to get the size right, and macOS
     // moves the top edge when the size changes.
     go();
-    let _ = window.request_inner_size(LogicalSize::new(place.size.x, place.size.y));
+    // winit does not know that the title bar belongs to the content there.
+    #[cfg(windows)]
+    let surplus = super::window_frame::surplus_height(window);
+    #[cfg(not(windows))]
+    let surplus = 0.0;
+    let _ = window.request_inner_size(LogicalSize::new(place.size.x, place.size.y - surplus));
     go();
     if place.maximized {
         egui_winit::set_maximized(window, true);
@@ -141,6 +146,8 @@ impl App {
     /// Call this before the window is shown. It stays as it is if its last
     /// place is unknown or no longer good.
     pub fn place_window(&mut self, window: Arc<Window>) {
+        #[cfg(windows)]
+        super::window_frame::install(&window, &self.ctx);
         if let Some(place) = self.settings.window.filter(|p| p.fits(&screens(&window))) {
             if cfg!(target_os = "linux") {
                 // Linux desktops ignore most of this for hidden windows, so

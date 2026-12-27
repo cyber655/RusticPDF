@@ -11,7 +11,7 @@ use super::sidebar::SidebarState;
 use super::text_box::KnownSides;
 use super::textures::Textures;
 use super::theme::{self, icons};
-use super::{App, NEW_TAB, Next, OpenFile, Selected, platform, window_frame};
+use super::{App, NEW_TAB, Next, OpenFile, Selected, platform};
 use crate::pdfium::Engine;
 use crate::scene::Scene;
 use eframe::egui::{
@@ -20,7 +20,6 @@ use eframe::egui::{
     text::{LayoutJob, TextWrapping},
     vec2,
 };
-use egui_winit::winit::dpi::PhysicalPosition;
 use lopdf::ObjectId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,8 +37,10 @@ const CURVE: f32 = 7.0;
 /// Stays empty behind the tabs, so that the window can always be dragged there.
 const HANDLE: f32 = 48.0;
 /// The room for the three buttons of a window on a Mac, and what is left of them.
-const WINDOW_BUTTONS: i8 = 88;
+const MAC_BUTTONS: i8 = 88;
 const BEFORE_BUTTONS: f32 = 14.0;
+/// The width of each of the three buttons on Windows, as in other windows.
+pub(super) const WINDOWS_BUTTON: f32 = 46.0;
 /// With ⌘ or Ctrl, they lead to the first nine tabs.
 const NUMBERS: [Key; 9] =
     [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -261,20 +262,22 @@ impl App {
             // First, so that the tabs are above it and get their clicks.
             self.title_bar(ui);
         }
-        let left = if in_title_bar && !self.draws_window_frame() { WINDOW_BUTTONS } else { 8 };
+        let left = if in_title_bar && cfg!(target_os = "macos") { MAC_BUTTONS } else { 8 };
         let margin = egui::Margin { left, right: 8, top: ABOVE, bottom: 0 };
         let frame = egui::Frame::new().fill(palette.desk).inner_margin(margin);
         // No line below: the tab in view and the toolbar are one surface.
         let panel = egui::Panel::top("tabs").frame(frame).show_separator_line(false);
         let bar = panel.show(ui, |ui| {
             ui.spacing_mut().interact_size.y = HEIGHT;
-            ui.horizontal(|ui| self.tab_row(ui)).inner
+            ui.horizontal(|ui| self.tab_row(ui))
         });
         self.tabs_area = bar.response.rect;
+        #[cfg(windows)]
+        self.show_window_buttons(ui, bar.inner.response.rect.right());
         if self.ctx.input(|i| !i.raw.hovered_files.is_empty()) && self.is_drop_on_tabs() {
             ui.painter().rect_stroke(self.tabs_area.shrink(1.0), 4, (2.0, palette.primary), StrokeKind::Inside);
         }
-        match bar.inner {
+        match bar.inner.inner {
             Some(Choice::Show(tab)) => self.go_to_tab(tab),
             Some(Choice::Close(tab)) => self.start(Next::Close(tab)),
             Some(Choice::New) => self.new_tab(),
@@ -286,7 +289,8 @@ impl App {
         ui.spacing_mut().item_spacing.x = GAP;
         // The more there are, the narrower they get, so that all of them and the
         // button behind them stay visible.
-        let buttons = if self.draws_window_frame() { window_frame::BUTTONS } else { 0.0 };
+        let has_buttons = cfg!(windows) && self.has_tabs_in_title_bar();
+        let buttons = if has_buttons { 3.0 * WINDOWS_BUTTON } else { 0.0 };
         let room = ui.available_width() - theme::HEIGHT - GAP - HANDLE - buttons;
         let width = (room / self.tabs.len() as f32 - GAP).floor().clamp(1.0, WIDEST);
         let mut choice = None;
@@ -317,20 +321,14 @@ impl App {
         is_possible && self.window.as_ref().is_some_and(|w| w.fullscreen().is_none())
     }
 
-    /// Where no tab is, the row does what a title bar does.
+    /// Where no tab is, the row does what a title bar does. On Windows, that is only
+    /// needed between the tabs, see `window_frame`.
     fn title_bar(&mut self, ui: &Ui) {
         let bar = ui.interact(self.tabs_area, ui.scope_id().with("title_bar"), Sense::CLICK | Sense::DRAG);
         if bar.double_clicked()
             && let Some(window) = &self.window
         {
             self.ctx.send_viewport_cmd(ViewportCommand::Maximized(!window.is_maximized()));
-        }
-        // The menu with "Move" and "Size". Only Windows has it.
-        if bar.secondary_clicked()
-            && let (Some(window), Some(at)) = (&self.window, bar.interact_pointer_pos())
-        {
-            let at = at * self.ctx.pixels_per_point();
-            window.show_window_menu(PhysicalPosition::new(at.x, at.y));
         }
         if bar.drag_started_by(PointerButton::Primary) {
             self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);

@@ -278,10 +278,6 @@ pub enum Sketch {
     Frame,
     BlackOut,
     Scan,
-    /// The buttons of a window.
-    Minimize,
-    Maximize,
-    Restore,
 }
 
 impl Sketch {
@@ -307,27 +303,18 @@ impl Sketch {
                 vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0), line(-0.2, 0.4), line(0.2, 0.15)]
             }
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
-            Sketch::Minimize => vec![vec![(-0.55, 0.0), (0.55, 0.0)]],
-            Sketch::Maximize => vec![vec![(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5)]],
-            // A window, and the corner of another one behind it.
-            Sketch::Restore => {
-                let front = vec![(-0.55, -0.25), (0.25, -0.25), (0.25, 0.55), (-0.55, 0.55), (-0.55, -0.25)];
-                vec![front, vec![(-0.25, -0.55), (0.55, -0.55), (0.55, 0.25)]]
-            }
         }
     }
 }
 
 pub fn sketch<'a>(sketch: Sketch) -> Atom<'a> {
-    Atom::paint(Vec2::splat(ICON), move |ui, args| paint_sketch(ui, args.rect, sketch, args.fallback_text_color))
-}
-
-pub fn paint_sketch(ui: &Ui, rect: Rect, sketch: Sketch, color: Color32) {
-    let place = |(x, y): (f32, f32)| rect.center() + vec2(x, y) * (ICON / 2.0);
-    for line in sketch.lines() {
-        let points = line.into_iter().map(place).collect();
-        ui.painter().line(points, Stroke::new(1.4, color));
-    }
+    Atom::paint(Vec2::splat(ICON), move |ui, args| {
+        let place = |(x, y): (f32, f32)| args.rect.center() + vec2(x, y) * (ICON / 2.0);
+        for line in sketch.lines() {
+            let points = line.into_iter().map(place).collect();
+            ui.painter().line(points, Stroke::new(1.4, args.fallback_text_color));
+        }
+    })
 }
 
 /// A quiet button with only a sketch. Screen readers get the name.
