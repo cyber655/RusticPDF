@@ -2155,6 +2155,7 @@ dependencies = [
  "md-5",
  "nom",
  "rangemap",
+ "rayon",
  "sha2",
  "stringprep",
  "thiserror 2.0.21",

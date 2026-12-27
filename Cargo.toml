@@ -17,7 +17,7 @@ fontdb = "0.24.0"
 getrandom = "0.4.4"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 libloading = "0.9.1"
-lopdf = { version = "0.48", default-features = false }
+lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 rfd = "0.18"
 rten = "0.28"
 rten-tensor = "0.28"
