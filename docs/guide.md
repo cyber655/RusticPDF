@@ -48,8 +48,9 @@ You choose its name and folder when you save it. Pages of other sizes can be add
 <kbd>V</kbd>. Pages: do the same after clicking them in the list on the left, several with <kbd>⌘</kbd> or <kbd>⇧</kbd>. They go
 after the pages selected there, or else after the one in view. A right-click in the list has both, too.
 
-**Typing.** A box shows the width of the text: a line that gets too long continues on the next one. Selected by paragraph
-(the default), the whole paragraph is one text box, and words also move up again when there is room.
+**Typing.** The box around a text gets wider while you type, up to the margin or the next column. After that, the text
+continues on the next line. Selected by paragraph (the default), the whole paragraph is one text box, and words also move
+up again when there is room.
 Selected by word or letter, the other columns of a table stay where they are. Only text that needs the whole gap pushes the
 next column along.
 

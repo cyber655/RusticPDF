@@ -487,11 +487,15 @@ impl TextEditor {
         self.rows().into_iter().filter(here).map(quad).collect()
     }
 
-    /// The text box: as wide as the column, as high as the text. One for each
-    /// page the text is on.
+    /// The text box, one for each page the text is on. It gets wider with the text
+    /// until a line is full.
     fn outlines(&self, zoom: f32) -> Vec<(ObjectId, Quad)> {
+        self.outlines_between(self.box_sides(), zoom)
+    }
+
+    /// From one side to the other, or as wide as the text, and as high as that.
+    fn outlines_between(&self, (left, right): (f64, f64), zoom: f32) -> Vec<(ObjectId, Quad)> {
         let l = self.text_line();
-        let (left, right) = self.sides();
         let (mut x0, mut x1) = (left, right);
         let mut heights: Vec<(ObjectId, f64, f64, f64)> = vec![];
         for (x, y) in &self.carets {
@@ -511,9 +515,22 @@ impl TextEditor {
         heights.into_iter().map(outline).collect()
     }
 
-    /// Left and right side of the box, along the baseline.
+    /// Between these, lines are broken: left and right along the baseline.
     fn sides(&self) -> (f64, f64) {
         self.format.sides.unwrap_or(self.flow.sides())
+    }
+
+    /// Left and right side of the box that is shown. As long as no line is full and
+    /// nobody chose a width, it ends right behind the text.
+    fn box_sides(&self) -> (f64, f64) {
+        let (sides, size) = (self.sides(), self.text_line().size);
+        let is_chosen = self.format.sides.is_some() && !self.format.has_guessed_sides;
+        let has_width = is_chosen || self.scene.box_width(self.line).is_some();
+        if has_width || flow::is_wrapped(&self.text, &self.carets, size) {
+            return sides;
+        }
+        let end = self.carets.iter().map(|c| c.0).fold(sides.0, f64::max);
+        (sides.0, text_box::right_behind(end, sides, size))
     }
 
     /// The box on the first page on the screen, if its sides can be pulled. They
@@ -539,7 +556,7 @@ impl TextEditor {
     fn start_pull(&mut self, grip: Grip, view: &View, pos: Pos2, ends_typing: bool) {
         (self.edges, self.lined_up) = (None, None);
         let pulled = match grip {
-            Grip::Side(side) => self.along(view, pos).map(|from| Pulled::Side { side, from, sides: self.sides() }),
+            Grip::Side(side) => self.along(view, pos).map(|from| Pulled::Side { side, from, sides: self.box_sides() }),
             Grip::Corner(corner) => self.grab_corner(corner, view, pos),
         };
         self.pull = pulled.map(|pulled| Pull { grip, pulled, ends_typing });
@@ -583,6 +600,7 @@ impl TextEditor {
                 if chosen.is_none() && self.scene.box_width(self.line).is_none() {
                     let right = text_box::right_after(sides.1, widest, &before, &self.frame());
                     self.format.sides = (right < sides.1 - 0.01).then_some((sides.0, right));
+                    self.format.has_guessed_sides = self.format.sides.is_some();
                 }
             }
         }
@@ -604,8 +622,9 @@ impl TextEditor {
             by = (x - to_view.e) / to_view.a - at;
         }
         let (first, last) = Flow::sides_on_page(&self.scene, &self.frame());
-        let least = 2.0 * self.text_line().size;
+        let least = text_box::LEAST_WIDTH * self.text_line().size;
         let (left, right) = sides;
+        self.format.has_guessed_sides = false;
         self.format.sides = Some(match side {
             Side::Left => ((left + by).max(first).min(right - least), right),
             Side::Right => (left, (right + by).min(last).max(left + least)),
@@ -729,9 +748,10 @@ impl TextEditor {
         Cursor { anchor, head }
     }
 
-    /// The point of the text that is at a screen position.
+    /// The point of the text that is at a screen position. That can also be where the
+    /// text could go on.
     fn hit(&self, visible: &[PlacedPage], zoom: f32, pos: Pos2) -> Option<(ObjectId, Point)> {
-        self.outlines(zoom).into_iter().find_map(|(page, outline)| {
+        self.outlines_between(self.sides(), zoom).into_iter().find_map(|(page, outline)| {
             let place = visible.iter().find(|p| p.id == page)?;
             let p = to_page(&self.scene, place.rect, zoom, pos)?;
             quad_contains(&outline, p, 0.0).then_some((page, p))
@@ -745,11 +765,20 @@ impl TextEditor {
         });
         if let Some(pull) = self.pull {
             if let (true, Some(pos)) = (down, pointer) {
-                self.pull_to(pull, view, pos, ui.input(|i| i.modifiers.shift || i.modifiers.alt));
+                // A click that shakes a little must not give the box a width.
+                if ui.input(|i| i.pointer.is_decidedly_dragging()) {
+                    self.pull_to(pull, view, pos, ui.input(|i| i.modifiers.shift || i.modifiers.alt));
+                }
                 self.box_on_screen(view).inspect(|c| ui.ctx().set_cursor_icon(text_box::grip_cursor(c, pull.grip)));
                 return MouseUse::Text;
             }
             (self.pull, self.lined_up) = (None, None);
+            // The grips are close to the last letter, so a click there is for the cursor.
+            if ui.input(|i| i.pointer.primary_clicked())
+                && let Some(at) = pointer.and_then(|pos| self.closest_index(view, pos))
+            {
+                self.set_cursor = Some(Cursor::at(at));
+            }
             return if pull.ends_typing { MouseUse::Released } else { MouseUse::Text };
         }
         if bg.contains_pointer()

@@ -2563,9 +2563,8 @@ fn lines_that_are_added_to_a_box_belong_to_it() {
     let at = on_page(&mut h, 0, 100.0, 300.0);
     click(&mut h, at);
     type_slowly(&mut h, "Some new text");
-    // Pulling a grip while typing gives it a width.
-    let c = frame_corners(&mut h);
-    drag(&mut h, c[1], &[c[1] + vec2(6.0, 3.0), c[1] + vec2(12.0, 6.0)]);
+    // Pulling a side while typing gives it a width.
+    pull_right_side_to(&mut h, 400.0);
     keys(&mut h, Key::Enter, 1);
     // More text, some time later.
     type_at_end(&mut h, "text", " that goes on. And on 12 times, Until it needs a second line and after that Even a third one, because it is so long that Two are not enough.");
@@ -2601,11 +2600,7 @@ fn a_corner_resizes_while_typing() {
     let at = on_page(&mut h, 0, 100.0, 300.0);
     click(&mut h, at);
     type_slowly(&mut h, "Some new text");
-    // The box goes to the margin, and the frame is 10 points of the screen beside it.
-    let line = (0..2).find(|l| trimmed(&mut h)[*l] == "Some new text").unwrap();
-    let base = start_of_line(&mut h, 0, line).1;
-    let low = scene(&mut h, 0).lines[line].descent * 12.0;
-    let from = on_page(&mut h, 0, 523.0, base - low) + vec2(10.0, 6.0);
+    let from = frame_corners(&mut h)[1];
     drag(&mut h, from, &[from + vec2(30.0, 15.0), from + vec2(60.0, 30.0)]);
     shot(&mut h, "34_corner_typing");
     type_slowly(&mut h, " here");
@@ -2628,6 +2623,16 @@ fn a_click_on_a_grip_keeps_the_selection() {
     let elsewhere = on_page(&mut h, 0, 300.0, 400.0);
     click(&mut h, elsewhere);
     assert!(app(&mut h).selected.is_none());
+}
+
+/// Pull the right side of the frame until the text can go as far as `x`.
+fn pull_right_side_to(h: &mut Ui, x: f64) {
+    let [_, low, high, _] = frame_corners(h);
+    let from = low + (high - low) / 2.0;
+    let zoom = (on_page(h, 0, 1.0, 0.0) - on_page(h, 0, 0.0, 0.0)).x;
+    let to = Pos2::new(on_page(h, 0, x, 0.0).x + 10.0_f32.max(0.3 * 12.0 * zoom), from.y);
+    drag(h, from, &[from + (to - from) / 2.0, to]);
+    settle(h);
 }
 
 /// Drag from a place on the page by some points to the right.
@@ -2673,14 +2678,13 @@ fn a_text_box_keeps_its_width_after_saving() {
     let mut h = open_paragraph("box_saved", 0, &[(72.0, 700.0, 12.0, "One two three")]);
     let p = word(&mut h, "One");
     click(&mut h, p);
-    // Clicking beside the text selects it as well, and the frame is wide.
+    // Clicking beside the text selects it as well.
     let empty = on_page(&mut h, 0, 300.0, 138.0);
     keys(&mut h, Key::Escape, 1);
     assert!(app(&mut h).selected.is_none());
     click(&mut h, empty);
     assert_eq!(selected_text(&mut h), ["One two three"]);
-    // It goes as far as the margin on the left: 595 - 72 = 523.
-    pull(&mut h, 523.0 + 8.0, 138.0, -363.0);
+    pull_right_side_to(&mut h, 160.0);
     assert_eq!(trimmed(&mut h), ["One two three"], "160 is wide enough");
     let bytes = app(&mut h).open.as_ref().unwrap().pdf.to_bytes().unwrap();
     let path = std::env::temp_dir().join(format!("rusticpdf-box_again-{}.pdf", std::process::id()));
@@ -2708,7 +2712,7 @@ fn a_box_can_be_pulled_while_typing() {
     click(&mut h, at);
     type_slowly(&mut h, "Some new text in a box");
     shot(&mut h, "30_typing_box");
-    pull(&mut h, 523.0 + 8.0, 300.0, -335.0);
+    pull_right_side_to(&mut h, 188.0);
     shot(&mut h, "31_typing_narrow_box");
     let now = trimmed(&mut h);
     assert!(now.len() > 2 && now[1].starts_with("Some new"), "{now:#?}");
@@ -2721,6 +2725,48 @@ fn a_box_can_be_pulled_while_typing() {
 }
 
 #[test]
+fn a_box_gets_wider_with_its_text_until_a_line_is_full() {
+    let mut h = open_paragraph("box_grows", 0, &[(72.0, 700.0, 12.0, "One two")]);
+    let p = word(&mut h, "One");
+    click(&mut h, p);
+    // Between the end of the text and the right side of the frame, on the screen.
+    let beside = |h: &mut Ui, text: &str| {
+        let end = extent(h, text).1;
+        frame_corners(h)[1].x - on_page(h, 0, end, 0.0).x
+    };
+    let is_close = |by: f32| (5.0..16.0).contains(&by);
+    let by = beside(&mut h, "One two");
+    assert!(is_close(by), "selected: {by}");
+    type_at_end(&mut h, "two", " three four");
+    let by = beside(&mut h, "One two three four");
+    assert!(is_close(by), "typing: {by}");
+    // A click on the grip right behind the last letter is for the cursor.
+    keys(&mut h, Key::Home, 1);
+    let [_, low, high, _] = frame_corners(&mut h);
+    click(&mut h, low + (high - low) / 2.0);
+    type_slowly(&mut h, " five");
+    assert_eq!(trimmed(&mut h), ["One two three four five"]);
+    // It ends at the margin, 595 - 72 = 523, and stays there.
+    type_slowly(&mut h, &" and many more words".repeat(5));
+    let now = trimmed(&mut h);
+    assert_eq!(now.len(), 2, "{now:#?}");
+    let by = frame_corners(&mut h)[1].x - on_page(&mut h, 0, 523.0, 0.0).x;
+    assert!(is_close(by), "full: {by}");
+}
+
+#[test]
+fn larger_letters_do_not_make_the_box_wider_than_the_text() {
+    let mut h = open_paragraph("box_larger", 0, &[(72.0, 700.0, 12.0, "One two three")]);
+    let p = word(&mut h, "One");
+    click_twice(&mut h, p);
+    let from = frame_corners(&mut h)[1];
+    drag(&mut h, from, &[from + vec2(30.0, 15.0), from + vec2(60.0, 30.0)]);
+    keys(&mut h, Key::Enter, 1);
+    let s = scene(&mut h, 0);
+    assert!(s.lines[0].size > 13.0 && s.box_width(0).is_none(), "{} {:?}", s.lines[0].size, s.box_width(0));
+}
+
+#[test]
 fn a_list_can_be_made_narrower() {
     let texts = [
         (72.0, 700.0, 12.0, "1. Apples and pears from the garden"),
@@ -2729,7 +2775,7 @@ fn a_list_can_be_made_narrower() {
     let mut h = open_paragraph("box_list", 0, &texts);
     assert_eq!(clicked(&mut h, "Apples").len(), 2);
     let right = app(&mut h).placement().unwrap().quad[1].0;
-    pull(&mut h, 523.0 + 8.0, 142.0, (right - 60.0 - 523.0) as f32);
+    pull_right_side_to(&mut h, right - 60.0);
     let now = trimmed(&mut h);
     assert!(now.len() > 2 && now[0].starts_with("1. Apples") && now.iter().any(|l| l.starts_with("2. Bread")), "{now:#?}");
     assert_eq!(clicked(&mut h, "Bread"), now, "still one list");
@@ -2745,8 +2791,7 @@ fn a_box_grows_with_its_letters_and_works_on_turned_pages() {
         let mut h = open_pages("box_turned", rotate, &[content], None);
         let p = on_page(&mut h, 0, 105.0, 196.0);
         click(&mut h, p);
-        let margin = if rotate == 0 { 595.0 } else { 842.0 } - 72.0;
-        pull(&mut h, margin + 8.0, 196.0, (160.0 - margin) as f32);
+        pull_right_side_to(&mut h, 160.0);
         assert_eq!(trimmed(&mut h), ["One two", "three four"], "turned by {rotate}");
         app(&mut h).apply("Resize", rusticpdf::geom::Affine::scale(2.0, 2.0).around(start));
         app(&mut h).finish_adjust();

@@ -9,8 +9,8 @@ mod scan;
 
 use crate::document::{PageBox, PageSize, Pdf, Resolve, num_of};
 use crate::flow::{
-    Flow, Joint, OUTER, Segment, Shift, TextLook, Word, WordAt, is_break, last_line, look_of, spread, unit_text,
-    usual_text, visible_units, word_of,
+    Flow, Joint, OUTER, Segment, Shift, TextLook, Word, WordAt, is_break, is_wrapped, joined, last_line, look_of, spread,
+    unit_text, usual_text, visible_units, word_of,
 };
 use crate::font::{Code, Font, Style, UNKNOWN};
 use crate::geom::{Affine, Point, Quad, quad_of};
@@ -317,6 +317,8 @@ pub struct Format {
     /// Left and right side of the text box, if that was changed. Like the
     /// carets, from the start of the first line as it was.
     pub sides: Option<(f64, f64)>,
+    /// Nobody chose these sides. They only keep larger letters on the page.
+    pub has_guessed_sides: bool,
     pub color: Choice<Rgb>,
     /// Families of fonts on this computer.
     pub font: Choice<String>,
@@ -328,6 +330,7 @@ impl Default for Format {
             transform: Affine::IDENTITY,
             spacing: 1.0,
             sides: None,
+            has_guessed_sides: false,
             color: Choice::default(),
             font: Choice::default(),
         }
@@ -677,7 +680,9 @@ impl<'a> FlowText<'a> {
         let new_id = || scene.runs.iter().filter_map(|r| r.text_box).map(|b| b.id).max().unwrap_or(0) + 1;
         let id = scene.text_box(self.flow.lines[0]).map_or_else(new_id, |b| b.id);
         let width = scene.box_width(self.flow.lines[0]);
-        let width = format.sides.map(|(left, right)| right - left).or(width);
+        // A guess says nothing about the text as long as no line is full.
+        let sides = format.sides.filter(|_| !format.has_guessed_sides || self.is_wrapped());
+        let width = sides.map(|(left, right)| right - left).or(width);
         let mut out = PageEdit::default();
         // Place of the first character of a line in the text.
         let mut first = 0;
@@ -749,6 +754,12 @@ impl<'a> FlowText<'a> {
             first += self.segments[nth].chars();
         }
         out
+    }
+
+    /// Whether edited lines were broken only because they were full.
+    fn is_wrapped(&self) -> bool {
+        let text = if self.flow.whole { joined(self.segments) } else { self.segments[0].text.clone() };
+        is_wrapped(&text, &self.carets(), self.scene.lines[self.flow.lines[0]].size)
     }
 
     /// Where the cursor goes, and how far above the first baseline that is.

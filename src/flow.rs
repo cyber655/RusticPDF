@@ -3,7 +3,7 @@
 //! the text is laid out.
 
 use crate::font::UNKNOWN;
-use crate::geom::Affine;
+use crate::geom::{Affine, Point};
 use crate::scene::{Line, Place, Rgb, Scene, Unit};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -252,6 +252,13 @@ impl Segment {
 /// The text of a paragraph as one piece.
 pub fn joined(segments: &[Segment]) -> String {
     segments.iter().flat_map(|s| s.text.chars().chain(s.unseen())).collect()
+}
+
+/// Whether lines of a text were broken only because they were full. `carets` are the
+/// places of its characters, along the baseline and above it.
+pub fn is_wrapped(text: &str, carets: &[Point], size: f64) -> bool {
+    let breaks = text.chars().filter(|c| is_break(*c)).count();
+    carets.windows(2).filter(|w| w[0].1 - w[1].1 > 0.5 * size).count() > breaks
 }
 
 /// What was replaced in a text (characters), and what is there now.
@@ -1332,6 +1339,12 @@ impl Flow {
     /// Left and right edge of the column.
     pub fn sides(&self) -> (f64, f64) {
         (self.starts.iter().copied().fold(self.left, f64::min), self.limit)
+    }
+
+    /// Whether lines end only because they are full, as the page is now.
+    pub fn is_wrapped(&self) -> bool {
+        let is_full = |(nth, join): (usize, &Join)| !matches!(join, Join::Broken(_) | Join::Outer(_)) && !self.is_mark(nth);
+        self.joins.iter().enumerate().any(is_full)
     }
 
     /// What is in front of the first word of a line. `hyphens` are the widths of

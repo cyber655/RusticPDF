@@ -15,6 +15,8 @@ const PAD: (f64, f64) = (10.0, 6.0);
 /// A side can be grabbed this close to it (screen points).
 const REACH: f32 = 6.0;
 const CORNER_REACH: f32 = 10.0;
+/// A box is at least this wide if there is room, in parts of the size of the letters.
+pub(super) const LEAST_WIDTH: f64 = 2.0;
 /// Pulling a corner by less never makes the letters twice as large (screen points).
 const LEAST_DOUBLING: f64 = 120.0;
 
@@ -43,7 +45,21 @@ pub(super) fn whole_lines(scene: &Scene, sel: &Selection) -> Option<Vec<usize>> 
     }
 }
 
-/// The sides of the boxes that are shown. Finding them takes long on pages with
+/// Where the lines of a text can be.
+#[derive(Clone, Copy)]
+struct Column {
+    sides: (f64, f64),
+    /// Some line is full, or the width was chosen.
+    is_filled: bool,
+}
+
+/// Where a box ends whose text has not filled a line yet: right behind the text, which
+/// ends at `end`. Its lines can go from one of the `sides` to the other.
+pub(super) fn right_behind(end: f64, sides: (f64, f64), size: f64) -> f64 {
+    end.max(sides.1.min(sides.0 + LEAST_WIDTH * size))
+}
+
+/// The columns of the boxes that are shown. Finding them takes long on pages with
 /// very much text, and they are needed in every frame.
 #[derive(Default)]
 pub(super) struct KnownSides(Vec<KnownBox>);
@@ -51,19 +67,21 @@ pub(super) struct KnownSides(Vec<KnownBox>);
 struct KnownBox {
     scene: Rc<Scene>,
     lines: Vec<usize>,
-    sides: (f64, f64),
+    column: Column,
 }
 
 impl KnownSides {
-    fn of(&mut self, scene: &Rc<Scene>, lines: &[usize]) -> (f64, f64) {
+    fn of(&mut self, scene: &Rc<Scene>, lines: &[usize]) -> Column {
         if let Some(known) = self.0.iter().find(|b| Rc::ptr_eq(&b.scene, scene) && b.lines == lines) {
-            return known.sides;
+            return known.column;
         }
-        let sides = Flow::whole(scene, lines).sides();
+        let flow = Flow::whole(scene, lines);
+        let is_filled = scene.box_width(lines[0]).is_some() || flow.is_wrapped();
+        let column = Column { sides: flow.sides(), is_filled };
         // What is selected and what is under the mouse, with some to spare.
         self.0.truncate(5);
-        self.0.insert(0, KnownBox { scene: scene.clone(), lines: lines.to_vec(), sides });
-        sides
+        self.0.insert(0, KnownBox { scene: scene.clone(), lines: lines.to_vec(), column });
+        column
     }
 }
 
@@ -179,15 +197,19 @@ pub(super) fn paint_grips(ui: &Ui, c: &[Pos2; 4]) {
 
 impl App {
     /// The frame of some lines that were changed by `m`. `letters` is where these
-    /// are now.
-    fn frame(&mut self, scene: &Rc<Scene>, lines: &[usize], letters: &Quad, m: &Affine) -> Option<Quad> {
+    /// are now. It ends behind the text until a line is full, unless it has to have
+    /// the `whole_width` that the text can fill.
+    fn frame(&mut self, scene: &Rc<Scene>, lines: &[usize], letters: &Quad, m: &Affine, whole_width: bool) -> Option<Quad> {
         let line = &scene.lines[lines[0]];
         let to_page = line.frame.then(m);
         let inverse = to_page.invert()?;
         let mut b = Bounds::EMPTY;
         b.add(&letters.map(|p| inverse.apply(p)));
-        let (left, mut right) = self.known_sides.of(scene, lines);
-        if scene.box_width(lines[0]).is_none() && (m.det().abs() - 1.0).abs() > 1e-6 {
+        let column = self.known_sides.of(scene, lines);
+        let (left, mut right) = column.sides;
+        if !column.is_filled && !whole_width {
+            right = right_behind(b.x1, column.sides, line.size);
+        } else if scene.box_width(lines[0]).is_none() && (m.det().abs() - 1.0).abs() > 1e-6 {
             right = right_after(right, b.x1, &line.frame, &to_page);
         }
         let (x, y) = pad(line.size, self.canvas.zoom * m.det().abs().sqrt() as f32);
@@ -200,7 +222,7 @@ impl App {
         let scene = self.selection_scene()?;
         let lines = whole_lines(&scene, &sel)?;
         let m = self.adjust.as_ref().map_or(Affine::IDENTITY, |a| a.m);
-        self.frame(&scene, &lines, letters, &m)
+        self.frame(&scene, &lines, letters, &m, false)
     }
 
     /// The frame around the selected or edited text, in page space.
@@ -214,13 +236,17 @@ impl App {
 
     /// The outline of something that could be selected.
     pub(super) fn outline_of(&mut self, scene: &Rc<Scene>, sel: &Selection) -> Quad {
-        let quad = scene.quad(sel);
-        let lines = whole_lines(scene, sel);
-        lines.and_then(|l| self.frame(scene, &l, &quad, &Affine::IDENTITY)).unwrap_or(quad)
+        self.area_of(scene, sel, false)
     }
 
-    /// What a click selects: what is there or, on an empty place, the text whose
-    /// box that is in.
+    fn area_of(&mut self, scene: &Rc<Scene>, sel: &Selection, whole_width: bool) -> Quad {
+        let quad = scene.quad(sel);
+        let lines = whole_lines(scene, sel);
+        lines.and_then(|l| self.frame(scene, &l, &quad, &Affine::IDENTITY, whole_width)).unwrap_or(quad)
+    }
+
+    /// What a click selects: what is there or, on an empty place, the text that could
+    /// go on there.
     pub(super) fn pick_or_box(&mut self, pos: Pos2, page: Option<PlacedPage>) -> Option<Selected> {
         self.pick(pos, page).or_else(|| self.pick_box(pos, page?))
     }
@@ -247,7 +273,7 @@ impl App {
                 Granularity::Paragraph => Selection::Paragraph(scene.paragraph(i)),
                 _ => Selection::Text { line: i, units: 0..scene.lines[i].units.len() },
             };
-            quad_contains(&self.outline_of(&scene, &sel), p, 0.0).then_some(Selected { page: page.id, sel })
+            quad_contains(&self.area_of(&scene, &sel, true), p, 0.0).then_some(Selected { page: page.id, sel })
         })
     }
 }
