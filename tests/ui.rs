@@ -17,6 +17,7 @@ use rusticpdf::picture::NewPicture;
 use rusticpdf::scene::{Granularity, Line, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
 use rusticpdf::shrink::Quality;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -5914,7 +5915,7 @@ fn recognize(h: &mut Ui, choice: &str) {
     settle(h);
     h.get_by_label(choice).click();
     // Slow computers need longer than for drawing.
-    for _ in 0..20 {
+    for _ in 0..40 {
         settle(h);
         if app(h).is_idle() {
             break;
@@ -5939,6 +5940,27 @@ fn scans_become_text_that_can_be_found_and_edited() {
     settle(&mut h);
     assert!(h.query_by_label("1 of 1").is_none());
     assert!(lines(&mut h, 0).is_empty());
+}
+
+#[test]
+fn scans_on_their_side_and_upside_down_are_read_too() {
+    for degrees in [90, 180, 270] {
+        let mut h = open_scan(&format!("turned_{degrees}"));
+        let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+        let page = pdf.pages()[0];
+        pdf.rotate_pages(&HashSet::from([page]), degrees);
+        pdf.commit("Turn");
+        settle(&mut h);
+        recognize(&mut h, "This page (1)");
+        shot(&mut h, &format!("recognized_turned_{degrees}"));
+        let read = scene(&mut h, 0);
+        assert_eq!(read.page_box.rotate, degrees, "the page stays as it is");
+        let says = |l: &&Line| l.units.iter().map(|u| &u.text[..]).collect::<String>().contains("Quarterly report");
+        let title = read.lines.iter().find(says).unwrap_or_else(|| panic!("nothing was read at {degrees}°"));
+        // In the direction of the scan, and at the top of it.
+        let (_, y) = quad_center(&title.quad());
+        assert!(title.frame.angle_deg().abs() < 0.5 && y > 600.0, "{degrees}°: {:?}", title.frame);
+    }
 }
 
 /// Choose in the menu of the scanner that the background goes, and close it again.

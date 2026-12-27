@@ -700,7 +700,10 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64) -> Vec<Option<L
         .map(|(face, size)| (face, usual_near(size / scale) * scale))
         .collect();
     let usual_size = middle_of(pairs().map(|(line, look)| (look.size, line.weight())).collect());
-    let angle = middle_of(pairs().filter(|(line, _)| line.is_long).map(|(line, _)| (line.angle(), line.weight())).collect());
+    // Compared to one of them, because 180° and -180° are the same on a page that is upside down.
+    let angles: Vec<(f64, f64)> = pairs().filter(|(line, _)| line.is_long).map(|(line, _)| (line.angle(), line.weight())).collect();
+    let first = angles.first().map_or(0.0, |a| a.0);
+    let angle = first + middle_of(angles.iter().map(|(angle, weight)| (between(first, *angle), *weight)).collect());
     let color_of = |line: &Measured, look: &Look| with_strength(line.color, line.paper, strength(look.ink));
     let colors: Vec<(Rgb, f64)> = pairs().map(|(line, look)| (color_of(line, look), line.weight())).collect();
     let color: Rgb = std::array::from_fn(|c| middle_of(colors.iter().map(|(rgb, w)| (f64::from(rgb[c]), *w)).collect()) as f32);

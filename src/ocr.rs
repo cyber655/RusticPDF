@@ -3,7 +3,8 @@
 //! Uses two small models of Pleias-OCR (<https://huggingface.co/PleIAs/Pleias-OCR>,
 //! MIT license): one finds the lines, the other reads them. The steps around them
 //! follow the Python code published there, for printed Latin, Greek and Cyrillic
-//! text that is upright.
+//! text. The models only know upright text, so pages that lie on their side or upside
+//! down are turned for them. Nobody else gets to see that.
 
 use crate::document::Pdf;
 use crate::edit;
@@ -32,6 +33,14 @@ const MAX_WIDTH: usize = 8192;
 const BATCH_WIDTH: usize = 8192;
 /// Below this, it is more likely a part of a photo than text.
 const MIN_CONFIDENCE: f32 = 0.5;
+/// So many clear letters are enough to know that a page is upright, if there are not
+/// many unclear ones: they are at least this part of all.
+const MANY_LETTERS: f64 = 50.0;
+const MOSTLY_CLEAR: f64 = 0.6;
+/// Fewer can be seen in any picture, however it is turned.
+const SOME_LETTERS: f64 = 10.0;
+/// A page is only turned if that many times more letters are clear then.
+const CLEARLY_MORE: f64 = 1.5;
 
 /// A gray picture, 0 is black.
 pub struct Gray {
@@ -77,8 +86,36 @@ impl Reader {
         })
     }
 
-    /// All lines of a picture, in the order in which they are read.
+    /// All lines of a picture, in the order in which they are read. It can also lie on
+    /// its side or be upside down, and then the lines do so, too.
     pub fn read(&self, page: &Gray) -> Result<Vec<Line>> {
+        let mut best = self.read_upright(page)?;
+        if is_clear(&best) {
+            return Ok(best);
+        }
+        let size = (page.width as f64, page.height as f64);
+        let mut most = (CLEARLY_MORE * clear_letters(&best)).max(SOME_LETTERS);
+        // Scans are rarely upside down, so that comes last.
+        for quarters in [1, 3, 2] {
+            let mut lines = self.read_upright(&page.turned(quarters))?;
+            let clear = clear_letters(&lines);
+            if clear < most {
+                continue;
+            }
+            let is_done = is_clear(&lines);
+            for word in lines.iter_mut().flat_map(|l| &mut l.words) {
+                word.start = before_turn(quarters, size, word.start);
+                word.end = before_turn(quarters, size, word.end);
+            }
+            (best, most) = (lines, clear);
+            if is_done {
+                break;
+            }
+        }
+        Ok(best)
+    }
+
+    fn read_upright(&self, page: &Gray) -> Result<Vec<Line>> {
         let mut strips: Vec<Strip> = self.find_lines(page)?.iter().filter_map(|q| Strip::cut(page, q)).collect();
         // Similar lengths together, because all of a batch are as long as the longest.
         strips.sort_by_key(|s| s.width);
@@ -191,6 +228,30 @@ fn ink(value: f32) -> f32 {
     1.0 - value / 255.0
 }
 
+/// How many letters were read. The less certain they are, the less they count: in a
+/// page that is not upright, the model also sees letters, but it is rarely sure.
+fn clear_letters(lines: &[Line]) -> f64 {
+    let certainty = |l: &Line| (2.0 * f64::from(l.confidence) - 1.0).max(0.0).powi(2);
+    lines.iter().map(|l| l.letters() * certainty(l)).sum()
+}
+
+/// Whether there is no doubt that these lines were upright.
+fn is_clear(lines: &[Line]) -> bool {
+    let all: f64 = lines.iter().map(Line::letters).sum();
+    clear_letters(lines) >= MANY_LETTERS.max(MOSTLY_CLEAR * all)
+}
+
+/// Where a place was before a picture of this size was turned to the right by some
+/// quarters.
+fn before_turn(quarters: usize, (width, height): (f64, f64), (x, y): Point) -> Point {
+    match quarters {
+        1 => (y, height - x),
+        2 => (width - x, height - y),
+        3 => (width - y, x),
+        _ => (x, y),
+    }
+}
+
 struct Letter {
     text: &'static str,
     steps: Range<usize>,
@@ -228,8 +289,19 @@ fn sort_for_reading(mut lines: Vec<Line>) -> Vec<Line> {
 }
 
 impl Line {
+    fn letters(&self) -> f64 {
+        self.words.iter().map(|w| w.text.chars().count()).sum::<usize>() as f64
+    }
+
     fn ends(&self) -> [Point; 2] {
         [self.words[0].start, self.words[self.words.len() - 1].end]
+    }
+
+    /// The direction from the lower edge to the upper one, with y down.
+    fn up(&self) -> Point {
+        let [a, b] = self.ends();
+        let length = (b.0 - a.0).hypot(b.1 - a.1).max(1e-9);
+        ((b.1 - a.1) / length, (a.0 - b.0) / length)
     }
 
     fn middle(&self) -> Point {
@@ -299,7 +371,7 @@ impl LineMap {
         let above = mean(&|x, y| f64::from(self.reach[[0, 0, y, x]]));
         let below = mean(&|x, y| f64::from(self.reach[[0, 1, y, x]]));
         let height = (above + below) / slope.hypot(1.0);
-        // Text from bottom to top is not read yet.
+        // Text from bottom to top can only be read when the page is turned.
         if above + below >= 2.5 * (x1 - x0) / 0.4 {
             return None;
         }
@@ -390,6 +462,21 @@ impl Gray {
         Gray { width, height, pixels: rgba.as_chunks::<4>().0.iter().map(gray).collect() }
     }
 
+    /// Turned to the right by some quarters.
+    fn turned(&self, quarters: usize) -> Gray {
+        let size = (self.width as f64, self.height as f64);
+        let (width, height) = match quarters {
+            1 | 3 => (self.height, self.width),
+            _ => (self.width, self.height),
+        };
+        let pixel = |i: usize| {
+            let middle = ((i % width) as f64 + 0.5, (i / width) as f64 + 0.5);
+            let (x, y) = before_turn(quarters, size, middle);
+            self.pixels[y as usize * self.width + x as usize]
+        };
+        Gray { width, height, pixels: (0..width * height).map(pixel).collect() }
+    }
+
     /// The color between pixels. The edge goes on outside of the picture.
     fn sample(&self, x: f64, y: f64) -> f32 {
         let (x, y) = (x.clamp(0.0, self.width as f64 - 1.0), y.clamp(0.0, self.height as f64 - 1.0));
@@ -472,7 +559,8 @@ impl Scan {
         Some(Scan { page: edit::page_without_text(pdf, scene).ok()?, size, scale, texts })
     }
 
-    /// Everything the page says that is not real text yet. This may take a second.
+    /// Everything the page says that is not real text yet. This may take a second, or
+    /// some more if the page is not upright.
     pub fn read(&self, engine: &Engine, reader: &Reader) -> Result<Vec<Line>> {
         let Scan { page, size, scale, .. } = self;
         let (page, size) = (page.clone(), *size);
@@ -493,12 +581,30 @@ impl Scan {
     /// Whether most of a line is real text already. Some files have that behind the
     /// picture of the page, where nobody sees it.
     fn has_text_at(&self, line: &Line) -> bool {
+        let (up, half) = (line.up(), line.height / 2.0);
         let is_text = |word: &&Word| {
-            let (x, bottom) = ((word.start.0 + word.end.0) / 2.0, (word.start.1 + word.end.1) / 2.0);
-            let middle = (x, bottom - line.height / 2.0);
+            let (x, y) = ((word.start.0 + word.end.0) / 2.0, (word.start.1 + word.end.1) / 2.0);
+            let middle = (x + up.0 * half, y + up.1 * half);
             // Much larger text is a stamp across the page.
             self.texts.iter().any(|(quad, size)| *size < 2.0 * line.height && quad_contains(quad, middle, 0.0))
         };
         2 * line.words.iter().filter(is_text).count() > line.words.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Gray;
+
+    #[test]
+    fn pictures_are_turned_to_the_right() {
+        let page = Gray { width: 3, height: 2, pixels: vec![1, 2, 3, 4, 5, 6] };
+        let turned = |quarters: usize| {
+            let Gray { width, height, pixels } = page.turned(quarters);
+            (width, height, pixels)
+        };
+        assert_eq!(turned(1), (2, 3, vec![4, 1, 5, 2, 6, 3]));
+        assert_eq!(turned(2), (3, 2, vec![6, 5, 4, 3, 2, 1]));
+        assert_eq!(turned(3), (2, 3, vec![3, 6, 2, 5, 1, 4]));
     }
 }

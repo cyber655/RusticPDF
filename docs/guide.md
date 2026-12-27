@@ -173,7 +173,9 @@ Good to know:
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
 - With “Keep”, the old letters are only covered, so they are still in the file. To remove something for good, black it out.
 - Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
-- It is made for upright, printed text in Latin, Greek and Cyrillic letters, not for handwriting.
+- It is made for printed text in Latin, Greek and Cyrillic letters, not for handwriting.
+- Scans may also lie on their side or upside down. The page stays as it is, and so does the direction of its text. If there is
+  text in several directions, only one of them is read.
 
 **Side panels.** « and » fold them away. The app remembers that for the right one; the page list comes back with the next file.
 
