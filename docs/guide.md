@@ -184,7 +184,8 @@ they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where yo
 Everything but pictures is packed without any loss, unless the file has a password.
 
 **Smaller files.** If a file has pictures that could be smaller, “Save as” asks how small. It tells how sharp they are in the open
-file and at which quality they are stored, and starts with what you chose the last time.
+file and at which quality they are stored, and starts with what you chose the last time. Use the buttons, or the slider below
+them for anything in between.
 
 | Choice   | Pictures have at most | Quality | Good for              |
 | -------- | --------------------- | ------- | --------------------- |

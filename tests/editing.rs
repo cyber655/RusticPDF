@@ -1303,7 +1303,7 @@ fn pictures_are_only_smaller_in_the_saved_file() {
     let original = std::fs::read(&path).unwrap();
     assert_eq!((widths(&open(&original)), pdf.packed_size()), (vec![1200], None));
     let mut last = original.len();
-    for (quality, width) in [(Quality::High, 880), (Quality::Medium, 600), (Quality::Small, 400)] {
+    for (quality, width) in [(Quality::HIGH, 880), (Quality::MEDIUM, 600), (Quality::SMALL, 400)] {
         pdf.set_quality(quality, Default::default());
         pdf.save(&path, &ENGINE).unwrap();
         let bytes = std::fs::read(&path).unwrap();
@@ -1326,7 +1326,7 @@ fn pictures_are_only_smaller_in_the_saved_file() {
     pdf.commit("Picture");
     pdf.save(&path, &ENGINE).unwrap();
     assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [200, 400]);
-    pdf.set_quality(Quality::Original, Default::default());
+    pdf.set_quality(Quality::ORIGINAL, Default::default());
     pdf.save(&path, &ENGINE).unwrap();
     assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [1000, 1200]);
     std::fs::remove_file(&path).unwrap();
@@ -1343,7 +1343,7 @@ fn gray_pictures_look_the_same_when_they_get_smaller() {
     let s = scene(&pdf, 0);
     edit::add_picture(&mut pdf, &s, NewPicture::read(file).unwrap(), (6.0, 6.0), (288.0, 192.0)).unwrap();
     pdf.commit("Picture");
-    pdf.set_quality(Quality::Medium, Default::default());
+    pdf.set_quality(Quality::MEDIUM, Default::default());
     pdf.save(&path, &ENGINE).unwrap();
     let saved = Pdf::open_path(&path, &ENGINE).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -1367,7 +1367,7 @@ fn transparent_pictures_keep_their_edges_when_they_get_smaller() {
     let s = scene(&pdf, 0);
     edit::add_picture(&mut pdf, &s, picture, (0.0, 0.0), (288.0, 288.0)).unwrap();
     pdf.commit("Picture");
-    pdf.set_quality(Quality::Medium, Default::default());
+    pdf.set_quality(Quality::MEDIUM, Default::default());
     pdf.save(&path, &ENGINE).unwrap();
     let saved = Pdf::open_path(&path, &ENGINE).unwrap();
     std::fs::remove_file(&path).unwrap();

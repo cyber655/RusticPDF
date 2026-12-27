@@ -372,7 +372,7 @@ impl Pdf {
             was_restricted,
             password: None,
             saved_password: None,
-            quality: Quality::Original,
+            quality: Quality::ORIGINAL,
             smaller: Smaller::new(),
             saved_size: (0, 0),
         };
@@ -925,7 +925,7 @@ impl Pdf {
 
     /// Pack the pictures that were added since, or all if there was no time for it before.
     fn pack_pictures(&mut self, std: &StdWidths) {
-        if self.quality == Quality::Original {
+        if self.quality == Quality::ORIGINAL {
             return;
         }
         let is_known = |c: &Candidate| self.smaller.get(&c.id).is_some_and(|(length, _)| *length == c.length());

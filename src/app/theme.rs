@@ -431,6 +431,26 @@ pub fn segments(ui: &mut Ui, names: &[&str], selected: Option<usize>) -> Option<
     clicked
 }
 
+/// A slider right below some [`segments`], for what is between them. Its handle is below the
+/// first one at 0, and below the next one after so many `steps`.
+pub fn slider_below(ui: &mut Ui, segments: u8, steps: u8, value: &mut u8) -> Response {
+    const THICKNESS: f32 = 18.0;
+    // The middle of the handle stops this far from the ends, see `SliderGeometry::handle_radius`.
+    const END: f32 = THICKNESS / 2.5;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), THICKNESS), Sense::hover());
+    let segment = rect.width() / f32::from(segments);
+    let rail = rect.shrink2(vec2(segment / 2.0 - END, 0.0));
+    let mut inside = ui.new_child(egui::UiBuilder::new().id_salt("slider").max_rect(rail));
+    let spacing = inside.spacing_mut();
+    spacing.interact_size.y = THICKNESS;
+    spacing.slider_width = rail.width();
+    spacing.slider_rail_height = 4.0;
+    // The rail has the same color as the handle.
+    inside.visuals_mut().widgets.inactive.bg_fill = palette(ui).field_pressed;
+    let slider = egui::Slider::new(value, 0..=(segments - 1) * steps);
+    inside.add(slider.show_value(false).handle_shape(egui::style::HandleShape::Circle))
+}
+
 /// Background of a field, and its outline while it has the keyboard focus.
 pub fn paint_field(ui: &Ui, rect: Rect) {
     let p = palette(ui);

@@ -16,6 +16,7 @@ use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::picture::NewPicture;
 use rusticpdf::scene::{Granularity, Line, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
+use rusticpdf::shrink::Quality;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -6114,6 +6115,16 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     click_button(&mut h, "Small");
     h.run_steps(3);
     assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
+    // The slider sets what is between the buttons. Its handle is right below them.
+    let rail = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let end = rail.height() / 2.5;
+    let at = |step: f32| Pos2::new(rail.left() + end + step / 60.0 * (rail.width() - 2.0 * end), rail.center().y);
+    for (name, step) in [("Original", 0.0), ("High", 20.0), ("Small", 60.0)] {
+        assert!((h.get_by_label(name).rect().center().x - at(step).x).abs() < 1.0, "{name}");
+    }
+    drag(&mut h, at(60.0), &[at(40.0), at(30.0)]);
+    h.run_steps(3);
+    assert!(h.query_by_label("Good for reading on a screen: at most 185 dpi, quality 78 %.").is_some());
     shot(&mut h, "save_as");
     // Nothing is saved or remembered yet.
     click_button(&mut h, "Cancel");
@@ -6138,6 +6149,10 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     settle(&mut h);
     save_as(&mut h);
     assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
+    let mut between = Settings::load_from(settings.clone());
+    between.picture_quality = Quality::new(30);
+    between.save();
+    assert_eq!(Settings::load_from(settings.clone()).picture_quality, Quality::new(30));
     std::fs::remove_file(smaller_file()).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }

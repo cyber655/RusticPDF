@@ -37,7 +37,7 @@ impl Default for Settings {
             show_recent: true,
             updates_checked: String::new(),
             default_app_asked: String::new(),
-            picture_quality: Quality::Original,
+            picture_quality: Quality::ORIGINAL,
             window: None,
         }
     }
@@ -57,11 +57,13 @@ const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Letter, "select=letter"),
 ];
 const QUALITY: [(Quality, &str); 4] = [
-    (Quality::Original, "pictures=original"),
-    (Quality::High, "pictures=high"),
-    (Quality::Medium, "pictures=medium"),
-    (Quality::Small, "pictures=small"),
+    (Quality::ORIGINAL, "pictures=original"),
+    (Quality::HIGH, "pictures=high"),
+    (Quality::MEDIUM, "pictures=medium"),
+    (Quality::SMALL, "pictures=small"),
 ];
+/// Before the step of a quality without a name.
+const QUALITY_STEP: &str = "pictures=";
 
 impl Settings {
     /// The settings of the current user.
@@ -74,12 +76,13 @@ impl Settings {
         let has = |setting: &str| text.lines().any(|l| l.trim() == setting);
         let value = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name));
         let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
-        let quality = QUALITY.iter().find(|(_, name)| has(name));
+        let quality = QUALITY.iter().find(|(_, name)| has(name)).map(|(q, _)| *q);
+        let step = || value(QUALITY_STEP)?.parse::<u8>().ok();
         Self {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
-            picture_quality: quality.map_or(Quality::Original, |(q, _)| *q),
+            picture_quality: quality.or_else(|| step().map(Quality::new)).unwrap_or_default(),
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
             show_recent: !has(NO_RECENT),
@@ -103,7 +106,9 @@ impl Settings {
         }
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
-        let pictures = QUALITY.iter().find(|(q, _)| *q == self.picture_quality).map_or("", |(_, name)| name);
+        let quality = self.picture_quality;
+        let named = QUALITY.iter().find(|(q, _)| *q == quality);
+        let pictures = named.map_or_else(|| format!("{QUALITY_STEP}{}", quality.step()), |(_, name)| (*name).into());
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };

@@ -16,37 +16,45 @@ use std::io::Cursor;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// How much smaller the pictures of a saved file are.
+/// How much smaller the pictures of a saved file are, in steps from exactly as they are
+/// to small ones with visible losses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Quality {
-    /// Every picture stays exactly as it is.
-    #[default]
-    Original,
-    High,
-    Medium,
-    Small,
-}
+pub struct Quality(u8);
 
 impl Quality {
-    pub const ALL: [Quality; 4] = [Quality::Original, Quality::High, Quality::Medium, Quality::Small];
+    /// From one with a name to the next.
+    pub const STEPS: u8 = 20;
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Quality::Original => "Original",
-            Quality::High => "High",
-            Quality::Medium => "Medium",
-            Quality::Small => "Small",
-        }
+    /// Every picture stays exactly as it is.
+    pub const ORIGINAL: Quality = Quality(0);
+    pub const HIGH: Quality = Quality(Self::STEPS);
+    pub const MEDIUM: Quality = Quality(2 * Self::STEPS);
+    pub const SMALL: Quality = Quality(3 * Self::STEPS);
+
+    pub const NAMED: [(Quality, &'static str); 4] = [
+        (Quality::ORIGINAL, "Original"),
+        (Quality::HIGH, "High"),
+        (Quality::MEDIUM, "Medium"),
+        (Quality::SMALL, "Small"),
+    ];
+
+    pub fn new(step: u8) -> Quality {
+        Quality(step.min(Self::SMALL.0))
+    }
+
+    pub fn step(self) -> u8 {
+        self.0
     }
 
     /// The most pixels per inch, and the quality of photos in percent.
     pub fn limits(self) -> Option<(f64, u8)> {
-        match self {
-            Quality::Original => None,
-            Quality::High => Some((220.0, 85)),
-            Quality::Medium => Some((150.0, 70)),
-            Quality::Small => Some((100.0, 50)),
-        }
+        /// Of those with a name. The steps right after the original start from the first ones.
+        const LIMITS: [(f64, f64); 4] = [(300.0, 95.0), (220.0, 85.0), (150.0, 70.0), (100.0, 50.0)];
+        let before = usize::from(self.0.checked_sub(1)? / Self::STEPS);
+        let part = f64::from(self.0) / f64::from(Self::STEPS) - before as f64;
+        let between = |from: f64, to: f64| (from + part * (to - from)).round();
+        let (from, to) = (LIMITS[before], LIMITS[before + 1]);
+        Some((between(from.0, to.0), between(from.1, to.1) as u8))
     }
 }
 
@@ -424,6 +432,18 @@ mod tests {
         }
         assert_eq!(jpeg_quality(b"no picture"), None);
         assert_eq!(jpeg_quality(&[0xFF, 0xD8, 0xFF, 0xDB, 0, 80, 0]), None, "the file ends too early");
+    }
+
+    #[test]
+    fn every_step_makes_pictures_smaller() {
+        assert_eq!(Quality::ORIGINAL.limits(), None);
+        assert_eq!(Quality::HIGH.limits(), Some((220.0, 85)));
+        assert_eq!(Quality::new(30).limits(), Some((185.0, 78)));
+        assert_eq!(Quality::MEDIUM.limits(), Some((150.0, 70)));
+        assert_eq!(Quality::SMALL.limits(), Some((100.0, 50)));
+        assert_eq!(Quality::new(255), Quality::SMALL);
+        let all: Vec<(f64, u8)> = (1..=Quality::SMALL.step()).filter_map(|s| Quality::new(s).limits()).collect();
+        assert!(all.windows(2).all(|w| w[1].0 < w[0].0 && w[1].1 <= w[0].1), "{all:?}");
     }
 
     #[test]

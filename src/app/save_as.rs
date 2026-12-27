@@ -80,7 +80,7 @@ impl App {
     /// Save with smaller pictures. That can take a while, so it goes on in the background.
     fn save_smaller(&mut self, path: &Path, quality: Quality, pictures: Vec<Candidate>) {
         let Some(open) = &mut self.open else { return };
-        if quality == Quality::Original {
+        if quality == Quality::ORIGINAL {
             open.pdf.set_quality(quality, Smaller::new());
             self.save_to(path);
             return;
@@ -149,16 +149,21 @@ impl App {
 impl SaveWindow {
     fn show(&mut self, ui: &mut Ui) -> Option<Choice> {
         ui.heading("Save as");
-        ui.weak("Smaller pictures and scans make the file smaller. Text and drawings always stay sharp.");
+        let about = ui.weak("Smaller pictures and scans make the file smaller. Text and drawings always stay sharp.");
         ui.add_space(10.0);
-        let chosen = Quality::ALL.iter().position(|q| *q == self.quality);
-        if let Some(i) = theme::segments(ui, &Quality::ALL.map(Quality::name), chosen) {
-            self.quality = Quality::ALL[i];
+        let chosen = Quality::NAMED.iter().position(|(q, _)| *q == self.quality);
+        if let Some(i) = theme::segments(ui, &Quality::NAMED.map(|(_, name)| name), chosen) {
+            self.quality = Quality::NAMED[i].0;
+        }
+        let mut step = self.quality.step();
+        let slider = theme::slider_below(ui, Quality::NAMED.len() as u8, Quality::STEPS, &mut step);
+        if slider.labelled_by(about.id).changed() {
+            self.quality = Quality::new(step);
         }
         ui.add_space(6.0);
         ui.label(explained(self.quality));
         ui.weak(stored(&self.now));
-        if self.quality != Quality::Original && self.now.is_within(self.quality) {
+        if self.quality != Quality::ORIGINAL && self.now.is_within(self.quality) {
             ui.weak("They are that small already, so hardly anything changes.");
         }
         ui.add_space(14.0);
@@ -183,9 +188,9 @@ fn explained(quality: Quality) -> String {
     let Some((sharpness, percent)) = quality.limits() else {
         return "Pictures stay exactly as they are in the open file.".into();
     };
-    let used = match quality {
-        Quality::High => "Good for printing",
-        Quality::Medium => "Good for reading on a screen",
+    let used = match sharpness {
+        200.0.. => "Good for printing",
+        130.0.. => "Good for reading on a screen",
         _ => "For sending, with visible losses",
     };
     format!("{used}: at most {sharpness:.0} dpi, quality {percent} %.")
@@ -208,9 +213,9 @@ mod tests {
     fn the_window_tells_how_pictures_are_stored() {
         let photo = Packing { sharpness: 199.6, quality: Some(75) };
         assert_eq!(stored(&photo), "In the open file: about 200 dpi, quality 75 %.");
-        assert!(!photo.is_within(Quality::Medium) && photo.is_within(Quality::High));
+        assert!(!photo.is_within(Quality::MEDIUM) && photo.is_within(Quality::HIGH));
         let exact = Packing { sharpness: 96.0, quality: None };
         assert_eq!(stored(&exact), "In the open file: about 96 dpi, stored without loss.");
-        assert!(!exact.is_within(Quality::High));
+        assert!(!exact.is_within(Quality::HIGH));
     }
 }
