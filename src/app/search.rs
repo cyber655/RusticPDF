@@ -2,6 +2,7 @@
 
 use super::canvas::PlacedPage;
 use super::theme::{self, Sketch};
+use super::toolbar_number::Typed;
 use super::App;
 use crate::geom::{Affine, Quad, quad_of};
 use crate::scene::Scene;
@@ -18,6 +19,8 @@ use std::time::{Duration, Instant};
 /// Reading pages may take this long in each frame, so that the window stays responsive.
 const BUDGET: Duration = Duration::from_millis(8);
 const FIELD_WIDTH: f32 = 200.0;
+/// As wide as most results, so that the buttons stay in their place.
+const RESULT_WIDTH: f32 = 90.0;
 /// Height of a row in the list of all places.
 const ROW: f32 = 26.0;
 /// How many letters the list shows before and after a place. What does not fit is cut off.
@@ -416,6 +419,8 @@ impl App {
 
     /// The field at the top of the pages. Only there while searching.
     pub(super) fn search_bar(&mut self) {
+        // Set again by the field itself if it still has the focus.
+        let typed = self.toolbar_typed.take_if(|t| t.is_place());
         if self.search.is_none() {
             return;
         }
@@ -426,7 +431,7 @@ impl App {
             .sense(Sense::click())
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(self.page_area().right_top() + vec2(-16.0, below));
-        let (mut step, mut close, mut open_list) = (0, false, false);
+        let (mut step, mut close, mut open_list, mut entered) = (0, false, false, None);
         area.show(&self.ctx.clone(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -435,7 +440,7 @@ impl App {
                         step = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
                     }
                     ui.add_space(6.0);
-                    self.search_result(ui, &all);
+                    entered = self.search_result(ui, &all, typed.as_ref());
                     if !self.settings.panel_open {
                         let list = ui.add_enabled(!all.is_empty(), theme::quiet("List"));
                         open_list = list.on_hover_text("Show all places in a list").clicked();
@@ -458,6 +463,8 @@ impl App {
             self.open_found_list();
         } else if step != 0 {
             self.next_place(step);
+        } else if let (Some(i), Some(search)) = (entered, &mut self.search) {
+            search.go_to(all[i]);
         }
     }
 
@@ -495,23 +502,35 @@ impl App {
         enter
     }
 
-    /// "3 of 12"
-    fn search_result(&self, ui: &mut Ui, all: &[(ObjectId, usize)]) {
-        let Some(search) = &self.search else { return };
+    /// "3 of 12", where the 3 can be typed. Returns the index of the place that was typed.
+    fn search_result(&mut self, ui: &mut Ui, all: &[(ObjectId, usize)], typed: Option<&Typed>) -> Option<usize> {
+        let search = self.search.as_ref()?;
         let more = if search.is_reading { "…" } else { "" };
-        let text = match search.chosen.and_then(|c| all.iter().position(|p| *p == c)) {
+        let text = match all.len() {
             _ if letters_of(&search.query).is_empty() => String::new(),
-            Some(i) => format!("{} of {}{more}", i + 1, all.len()),
-            None if !all.is_empty() => format!("{}{more}", all.len()),
-            None if search.is_reading => "Searching…".into(),
-            None => "Not found".into(),
+            0 if search.is_reading => "Searching…".into(),
+            0 => "Not found".into(),
+            count => format!("of {count}{more}"),
         };
+        let chosen = search.chosen.and_then(|c| all.iter().position(|p| *p == c));
         let color = if text == "Not found" { theme::palette(ui).danger } else { theme::palette(ui).weak };
-        // As wide as most results, so that the buttons stay in their place.
-        ui.allocate_ui_with_layout(vec2(74.0, theme::HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(74.0);
-            ui.label(RichText::new(text).color(color));
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let result = ui.allocate_ui_with_layout(vec2(RESULT_WIDTH, theme::HEIGHT), layout, |ui| {
+            ui.set_min_width(RESULT_WIDTH);
+            if all.is_empty() || text.is_empty() {
+                ui.label(RichText::new(text).color(color));
+                return None;
+            }
+            let entered = self.place_number(ui, chosen, all.len(), typed);
+            ui.add_space(4.0);
+            let label = ui.label(RichText::new(&text).color(color));
+            if let Some(i) = chosen {
+                // Screen readers get both numbers together.
+                label.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} {text}", i + 1)));
+            }
+            entered
         });
+        result.inner
     }
 }
 

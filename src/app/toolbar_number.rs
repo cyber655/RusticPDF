@@ -1,4 +1,4 @@
-//! Numbers in the toolbar that can be typed: the page in view and the zoom.
+//! Numbers that can be typed: the page in view and the zoom in the toolbar, and the chosen place in the search.
 
 use super::canvas::{MAX_ZOOM, MIN_ZOOM};
 use super::{App, theme};
@@ -13,12 +13,20 @@ const ZOOM_WIDTH: f32 = 60.0;
 enum Field {
     Page,
     Zoom,
+    Place,
 }
 
 /// The field with the keyboard focus, and what is typed in it.
 pub struct Typed {
     field: Field,
     text: String,
+}
+
+impl Typed {
+    /// It belongs to the search, and not to the toolbar.
+    pub fn is_place(&self) -> bool {
+        self.field == Field::Place
+    }
 }
 
 /// Digits in the longest page number. Two at least, so that small files look alike.
@@ -32,9 +40,14 @@ pub fn extra_width(count: usize) -> f32 {
     (digits(count) - 2) as f32 * 2.0 * DIGIT
 }
 
-/// The page index for what was typed. Numbers outside of the document lead to
-/// its first or last page.
-fn page_index(typed: &str, count: usize) -> Option<usize> {
+/// As wide as the longest number, so that nothing moves while the number changes.
+fn field_width(count: usize) -> f32 {
+    digits(count) as f32 * DIGIT + 2.0 * PADDING
+}
+
+/// The index of a page or a place for what was typed. Numbers that are too small
+/// or too large lead to the first or last one.
+fn typed_index(typed: &str, count: usize) -> Option<usize> {
     let is_number = !typed.is_empty() && typed.bytes().all(|b| b.is_ascii_digit());
     // Only a number that is far too large cannot be read.
     is_number.then(|| typed.parse().unwrap_or(usize::MAX).clamp(1, count) - 1)
@@ -63,15 +76,13 @@ impl App {
             ui.weak(format!("of {count}"));
             ui.add_space(4.0);
         }
-        // As wide as the longest number, so that nothing moves while scrolling.
-        let width = digits(count) as f32 * DIGIT + 2.0 * PADDING;
         let tip = format!("Page {number} of {count}. Type another number and press Enter to go there");
-        let entered = self.toolbar_number(ui, Field::Page, width, &number, &tip, typed);
+        let entered = self.toolbar_number(ui, Field::Page, field_width(count), &number, &tip, typed);
         if with_name {
             ui.add_space(4.0);
             ui.weak("Page");
         }
-        let page = entered.and_then(|text| page_index(&text, count));
+        let page = entered.and_then(|text| typed_index(&text, count));
         if let (Some(i), Some(open)) = (page, &self.open) {
             self.canvas.go_to = open.pdf.pages().get(i).copied();
         }
@@ -87,12 +98,21 @@ impl App {
         }
     }
 
+    /// Which of the found places is chosen. Returns the index of the one that was typed instead.
+    pub(super) fn place_number(&mut self, ui: &mut Ui, chosen: Option<usize>, count: usize, typed: Option<&Typed>) -> Option<usize> {
+        let number = chosen.map_or_else(String::new, |i| (i + 1).to_string());
+        let tip = "Type another number and press Enter to go there";
+        let entered = self.toolbar_number(ui, Field::Place, field_width(count), &number, tip, typed)?;
+        typed_index(&entered, count)
+    }
+
     /// A field that shows `number` until something else is typed. Returns that
     /// after Enter. Esc or a click elsewhere changes nothing.
     fn toolbar_number(&mut self, ui: &mut Ui, field: Field, width: f32, number: &str, tip: &str, typed: Option<&Typed>) -> Option<String> {
         let name = match field {
             Field::Page => "Page number",
             Field::Zoom => "Zoom",
+            Field::Place => "Found place",
         };
         let shown = if field == Field::Zoom { format!("{number} %") } else { number.into() };
         let typed = typed.filter(|t| t.field == field);
@@ -137,15 +157,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_index, zoom_factor};
+    use super::{typed_index, zoom_factor};
 
     #[test]
     fn typed_page_numbers_stay_inside_the_document() {
-        assert_eq!(page_index("20", 249), Some(19));
-        assert_eq!(page_index("0", 249), Some(0));
-        assert_eq!(page_index("250", 249), Some(248));
-        assert_eq!(page_index("99999999999999999999999", 249), Some(248));
-        assert_eq!(page_index("", 249), None);
+        assert_eq!(typed_index("20", 249), Some(19));
+        assert_eq!(typed_index("0", 249), Some(0));
+        assert_eq!(typed_index("250", 249), Some(248));
+        assert_eq!(typed_index("99999999999999999999999", 249), Some(248));
+        assert_eq!(typed_index("", 249), None);
     }
 
     #[test]

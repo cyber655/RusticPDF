@@ -190,7 +190,7 @@ pub struct App {
     copied_picture: Option<clipboard::CopiedPicture>,
     /// The number field being typed in.
     typing: Option<panel::Typing>,
-    /// The same for the page number and the zoom in the toolbar.
+    /// The same for the page number and the zoom in the toolbar, and for the place in the search.
     toolbar_typed: Option<toolbar_number::Typed>,
     /// What the list of fonts is searched for.
     font_search: String,
@@ -881,7 +881,7 @@ impl App {
         let dirty = self.open.as_ref().is_some_and(|o| o.is_new || o.pdf.is_dirty()) || self.adjust.is_some() || self.has_handwriting();
         let dirty = dirty || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
         // Set again by the field itself if it still has the focus.
-        let typed = self.toolbar_typed.take();
+        let typed = self.toolbar_typed.take_if(|t| !t.is_place());
         // The smaller the window, the more names give way to icons, the least important ones first.
         let pages = self.open.as_ref().map_or(0, |o| o.pdf.pages().len());
         let width = ui.available_width() - toolbar_number::extra_width(pages);

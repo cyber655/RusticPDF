@@ -5829,6 +5829,16 @@ fn all_places_are_in_a_list() {
     assert!(h.query_by_label("3 of 4").is_some());
     let at = on_page(&mut h, 2, 100.0, 742.0);
     assert!(app(&mut h).page_area().contains(at));
+    // The number of a place can be typed.
+    type_in_toolbar(&mut h, "Found place", "2", Key::Enter);
+    assert!(h.query_by_label("2 of 4").is_some());
+    let at = on_page(&mut h, 1, 100.0, 742.0);
+    assert!(app(&mut h).page_area().contains(at));
+    // Esc only cancels the number, and too large ones lead to the last place.
+    type_in_toolbar(&mut h, "Found place", "3", Key::Escape);
+    assert!(h.query_by_label("2 of 4").is_some());
+    type_in_toolbar(&mut h, "Found place", "99", Key::Enter);
+    assert!(h.query_by_label("4 of 4").is_some());
     // The panel with the list can be folded away.
     h.get_by_label("Hide this panel").click();
     settle(&mut h);
