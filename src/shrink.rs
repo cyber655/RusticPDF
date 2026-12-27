@@ -4,7 +4,7 @@
 //! The open document keeps the original pictures. Only the saved file has the smaller
 //! ones, so saving again never makes them worse than once.
 
-use crate::document::{Pdf, Resolve, name_of, num_of};
+use crate::document::{Pdf, Resolve, name_of, num_of, unpacked};
 use crate::pdfium::StdWidths;
 use crate::scene::{PATCH, Scene};
 use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
@@ -75,8 +75,9 @@ enum Colors {
 pub struct Candidate {
     pub id: ObjectId,
     picture: Stream,
-    /// The unpacked pixels, unless it is a JPEG file.
-    data: Option<Vec<u8>>,
+    /// How the pixels are packed, unless it is a JPEG file. They are only unpacked when it is
+    /// the turn of this picture: those of a whole file may need several gigabytes.
+    filters: Option<Dictionary>,
     colors: Colors,
     size: (u32, u32),
     /// The largest size it has on a page, in points.
@@ -226,33 +227,26 @@ impl Candidate {
         if size.0 < 8 || size.1 < 8 || !(shown.0 > 0.0 && shown.1 > 0.0) {
             return None;
         }
-        let filter = pdf.doc.look(dict, b"Filter").map(|f| pdf.doc.without_references(f));
-        let filters: Vec<String> = match &filter {
+        let filters = pdf.doc.filters(dict);
+        let names: Vec<String> = match filters.get(b"Filter").ok() {
             Some(Object::Array(all)) => all.iter().filter_map(|f| name_of(Some(f))).collect(),
-            one => name_of(one.as_ref()).into_iter().collect(),
+            one => name_of(one).into_iter().collect(),
         };
-        let filters: Vec<&str> = filters.iter().map(String::as_str).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let colors = colors_of(pdf, pdf.doc.look(dict, b"ColorSpace")?)?;
-        let data = match filters[..] {
+        let filters = match names[..] {
             ["DCTDecode"] if !has(b"DecodeParms") && !is_mask && !matches!(colors, Colors::List { .. }) => None,
             _ if number(b"BitsPerComponent") != Some(8.0) => return None,
-            _ if filters.iter().all(|f| {
+            _ if names.iter().all(|f| {
                 matches!(*f, "FlateDecode" | "LZWDecode" | "ASCII85Decode" | "ASCIIHexDecode" | "RunLengthDecode")
             }) =>
             {
-                let data = pdf.doc.stream_data(&Object::Reference(id))?;
-                let channels = if matches!(colors, Colors::Rgb) { 3 } else { 1 };
-                let length = size.0 as usize * size.1 as usize * channels;
-                // Some files have a line break behind the pixels.
-                if data.len() < length || data.len() > length + 2 {
-                    return None;
-                }
-                Some(data[..length].to_vec())
+                Some(filters)
             }
             _ => return None,
         };
         let picture = Stream { start_position: None, ..picture.clone() };
-        Some(Candidate { id, picture, data, colors, size, shown, is_mask })
+        Some(Candidate { id, picture, filters, colors, size, shown, is_mask })
     }
 
     /// In pixels per inch, in the direction in which that is less.
@@ -268,7 +262,7 @@ impl Candidate {
     pub fn smaller(&self, quality: Quality) -> Option<Stream> {
         let (sharpness, percent) = quality.limits()?;
         let has_too_many = self.sharpness() > TOO_MANY * sharpness;
-        let own = jpeg_quality(&self.picture.content).filter(|_| self.data.is_none());
+        let own = jpeg_quality(&self.picture.content).filter(|_| self.filters.is_none());
         // Packing the same pixels again would only add noise.
         if !has_too_many && own.is_some_and(|q| q <= percent) {
             return None;
@@ -297,7 +291,7 @@ impl Candidate {
         let encoder = &mut JpegEncoder::new_with_quality(&mut photo, percent);
         let packed = encoder.encode(image.as_bytes(), image.width(), image.height(), image.color().into()).is_ok()
             && !self.is_mask;
-        let new = if packed && self.data.is_none() {
+        let new = if packed && self.filters.is_none() {
             as_photo(dict, photo)
         } else {
             let pixels = if is_gray { image.into_luma8().into_raw() } else { image.into_rgb8().into_raw() };
@@ -314,7 +308,7 @@ impl Candidate {
         let (width, height) = self.size;
         let gray = |data| Some(GrayImage::from_raw(width, height, data)?.into());
         let rgb = |data| Some(RgbImage::from_raw(width, height, data)?.into());
-        let Some(data) = &self.data else {
+        let Some(filters) = &self.filters else {
             let decoder = JpegDecoder::new(Cursor::new(&self.picture.content)).ok()?;
             let wanted =
                 if matches!(self.colors, Colors::Gray) { ExtendedColorType::L8 } else { ExtendedColorType::Rgb8 };
@@ -324,9 +318,17 @@ impl Candidate {
             }
             return DynamicImage::from_decoder(decoder).ok();
         };
+        let mut data = unpacked(filters.clone(), &self.picture.content)?;
+        let channels = if matches!(self.colors, Colors::Rgb) { 3 } else { 1 };
+        let length = width as usize * height as usize * channels;
+        // Some files have a line break behind the pixels.
+        if data.len() < length || data.len() > length + 2 {
+            return None;
+        }
+        data.truncate(length);
         match &self.colors {
-            Colors::Gray => gray(data.clone()),
-            Colors::Rgb => rgb(data.clone()),
+            Colors::Gray => gray(data),
+            Colors::Rgb => rgb(data),
             Colors::List { colors, is_gray, .. } => {
                 let channels = if *is_gray { 1 } else { 3 };
                 let color = |i: &u8| {
@@ -451,7 +453,7 @@ mod tests {
         let photo = Candidate {
             id: (1, 0),
             picture: as_photo(Dictionary::new(), file),
-            data: None,
+            filters: None,
             colors: Colors::Rgb,
             size: (600, 600),
             shown: (144.0, 144.0),
@@ -461,6 +463,26 @@ mod tests {
         assert_eq!(smaller.dict.get(b"Width").unwrap().as_i64().unwrap(), 440);
         let quality = jpeg_quality(&smaller.content).unwrap();
         assert!(quality.abs_diff(60) <= 2, "{quality}");
+    }
+
+    #[test]
+    fn a_picture_without_all_of_its_pixels_stays_as_it_is() {
+        let pixels: Vec<u8> = (0..600 * 600).map(|i| (i % 600 / 3) as u8).collect();
+        let width = |pixels: Vec<u8>| {
+            let picture = Candidate {
+                id: (1, 0),
+                picture: Stream::new(Dictionary::new(), pixels),
+                filters: Some(Dictionary::new()),
+                colors: Colors::Gray,
+                size: (600, 600),
+                shown: (144.0, 144.0),
+                is_mask: false,
+            };
+            picture.smaller(Quality::HIGHEST).map(|s| s.dict.get(b"Width").unwrap().as_i64().unwrap())
+        };
+        assert_eq!(width(pixels.clone()), Some(440));
+        assert_eq!(width([&pixels[..], b"\n"].concat()), Some(440), "a line break belongs to no pixel");
+        assert_eq!(width(pixels[1..].to_vec()), None);
     }
 
     #[test]

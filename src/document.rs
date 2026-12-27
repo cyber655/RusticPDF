@@ -28,6 +28,8 @@ pub trait Resolve {
     fn look<'a>(&'a self, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object>;
     fn dict<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary>;
     fn stream_data(&self, o: &Object) -> Option<Vec<u8>>;
+    /// How a stream with this dictionary is packed, for [`unpacked`].
+    fn filters(&self, d: &Dictionary) -> Dictionary;
     /// A filter or its parameters with everything in place.
     fn without_references(&self, o: &Object) -> Object;
     fn flat(&self, o: &Object) -> Object;
@@ -53,22 +55,18 @@ impl Resolve for Document {
     /// `None` if it is no stream or cannot be unpacked.
     fn stream_data(&self, o: &Object) -> Option<Vec<u8>> {
         let Object::Stream(s) = self.deref(o) else { return None };
-        match self.look(&s.dict, b"Filter") {
-            None => return Some(s.content.clone()),
-            Some(Object::Array(a)) if a.is_empty() => return Some(s.content.clone()),
-            _ => {}
-        }
+        unpacked(self.filters(&s.dict), &s.content)
+    }
+
+    fn filters(&self, d: &Dictionary) -> Dictionary {
         // The unpacker does not follow references.
-        let mut dict = Dictionary::new();
+        let mut out = Dictionary::new();
         for key in [&b"Filter"[..], b"DecodeParms"] {
-            if let Some(o) = self.look(&s.dict, key) {
-                dict.set(key, self.without_references(o));
+            if let Some(o) = self.look(d, key) {
+                out.set(key, self.without_references(o));
             }
         }
-        let data = Stream::new(dict, s.content.clone()).decompressed_content_with_limit(MAX_STREAM).ok()?;
-        // Damaged data comes back as nothing at all, without an error.
-        let lost = data.is_empty() && s.content.len() > 32;
-        (!lost).then_some(data)
+        out
     }
 
     fn without_references(&self, o: &Object) -> Object {
@@ -86,6 +84,21 @@ impl Resolve for Document {
             o => o.clone(),
         }
     }
+}
+
+/// The data of a stream, without the document it is in. `None` if it cannot be unpacked.
+pub fn unpacked(filters: Dictionary, content: &[u8]) -> Option<Vec<u8>> {
+    let is_packed = match filters.get(b"Filter") {
+        Ok(Object::Array(all)) => !all.is_empty(),
+        found => found.is_ok(),
+    };
+    if !is_packed {
+        return Some(content.to_vec());
+    }
+    let data = Stream::new(filters, content.to_vec()).decompressed_content_with_limit(MAX_STREAM).ok()?;
+    // Damaged data comes back as nothing at all, without an error.
+    let lost = data.is_empty() && content.len() > 32;
+    (!lost).then_some(data)
 }
 
 pub fn num_of(o: Option<&Object>) -> Option<f64> {
