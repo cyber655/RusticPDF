@@ -1,4 +1,4 @@
-//! Gives the .exe its icon. On macOS, `bundle-macos.sh` does that for the app.
+//! Gives the .exe its icon and its name. On macOS, `bundle-macos.sh` does that for the app.
 
 fn main() {
     let has_models = ["lines", "letters"].iter().all(|m| std::path::Path::new(&format!("assets/ocr/{m}.onnx")).exists());
@@ -8,6 +8,9 @@ fn main() {
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("assets/icon.ico")
+        // Shown under "Open with" and in the Task Manager. Otherwise it is the name of the package, in lowercase.
+        .set("FileDescription", "RusticPDF")
+        .set("ProductName", "RusticPDF")
         .compile()
-        .expect("the icon can be put into the .exe");
+        .expect("the icon and the name can be put into the .exe");
 }
