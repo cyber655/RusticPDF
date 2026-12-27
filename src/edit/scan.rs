@@ -1292,6 +1292,10 @@ impl Raster {
 /// Where the words are, if there are gaps for all of them. `widths` are those they
 /// have in a font, in parts of its size.
 fn find_words(pieces: &[(f64, f64)], widths: &[f64]) -> Option<Vec<(f64, f64)>> {
+    // Very faint letters are not found at all.
+    if pieces.is_empty() {
+        return None;
+    }
     let mut gaps: Vec<usize> = (1..pieces.len()).collect();
     gaps.sort_by(|a, b| (pieces[*a].0 - pieces[a - 1].1).total_cmp(&(pieces[*b].0 - pieces[b - 1].1)));
     // The largest ones. Each is the number of the first piece of a word.
