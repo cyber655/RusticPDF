@@ -58,6 +58,10 @@ pub const BOX_MARK: &[u8] = b"EdBox";
 /// table can be so close to each other that they would look like a single line.
 pub const SCAN_MARK: &[u8] = b"EdScan";
 
+/// Marks text that goes on with the word at the end of the line above. It was too long
+/// for one line, and without this, nobody could tell that no space is between them.
+pub const WORD_MARK: &[u8] = b"EdWord";
+
 /// In pictures of paper on top of letters in a scan that have become real text.
 /// They belong to the scan, so they cannot be selected and never move.
 pub const PATCH: &[u8] = b"PdfEditor_Patch";
@@ -89,6 +93,7 @@ impl TextBox {
 struct Marks {
     ops: Vec<usize>,
     breaks: usize,
+    continues_word: bool,
     text_box: Option<TextBox>,
     scan_line: Option<u32>,
 }
@@ -100,6 +105,8 @@ pub struct Run {
     pub op: usize,
     /// Number of typed line breaks in front.
     pub breaks: usize,
+    /// See [`WORD_MARK`].
+    pub continues_word: bool,
     pub text_box: Option<TextBox>,
     /// See [`SCAN_MARK`].
     pub scan_line: Option<u32>,
@@ -469,6 +476,11 @@ impl Scene {
     /// known.
     pub fn breaks(&self, line: usize) -> usize {
         self.lines[line].runs.iter().map(|r| self.runs[*r].breaks).max().unwrap_or(0)
+    }
+
+    /// Whether a line begins in the middle of a word that was too long for the one above.
+    pub fn continues_word(&self, line: usize) -> bool {
+        self.lines[line].runs.first().is_some_and(|r| self.runs[*r].continues_word)
     }
 
     /// The box a line is in, if its width was chosen.
@@ -1020,7 +1032,7 @@ impl Builder<'_> {
                     let marks = std::mem::take(&mut marks);
                     if let Some(run) = self.scene.runs.get_mut(runs).or(self.scene.scanned.get_mut(scanned)) {
                         (run.marks, run.breaks, run.text_box) = (marks.ops, marks.breaks, marks.text_box);
-                        run.scan_line = marks.scan_line;
+                        (run.continues_word, run.scan_line) = (marks.continues_word, marks.scan_line);
                     }
                 }
                 b"MP" => {
@@ -1037,6 +1049,9 @@ impl Builder<'_> {
                     } else if let Some(line) = scan_line {
                         marks.ops.push(oi);
                         marks.scan_line = Some(line as u32);
+                    } else if name == WORD_MARK {
+                        marks.ops.push(oi);
+                        marks.continues_word = true;
                     }
                 }
                 b"w" => g.line_width = op.nums::<1>().map_or(1.0, |n| n[0]),
@@ -1093,6 +1108,7 @@ impl Builder<'_> {
             stream: me,
             op: oi,
             breaks: 0,
+            continues_word: false,
             text_box: None,
             scan_line: None,
             marks: vec![],

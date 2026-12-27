@@ -72,7 +72,7 @@ impl Excerpt {
         if let Some((first, _)) = group.text.first() {
             // There is nothing above the first line any more.
             let own = edit.runs.iter_mut().filter(|(run, _)| scene.lines[*first].runs.contains(run));
-            own.flat_map(|(_, parts)| parts).for_each(|p| p.breaks = Some(0));
+            own.flat_map(|(_, parts)| parts).for_each(|p| (p.breaks, p.continues_word) = (Some(0), Some(false)));
         }
         let mut page = pdf.page_alone(scene.page)?;
         let edits = edit.streams(&page, scene, 1)?;

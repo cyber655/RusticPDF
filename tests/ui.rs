@@ -4718,6 +4718,41 @@ fn every_row_of_a_table_is_a_text_of_its_own() {
 }
 
 #[test]
+fn long_text_in_a_cell_goes_on_below_itself() {
+    let rows = "BT /F1 12 Tf 15 TL 72 700 Td [(Sales)-18000(21)-3000(34)] TJ T* [(Costs)-17945(56)-3000(78)] TJ ET";
+    let long_word = format!("Sales{}", "s".repeat(50));
+    for (i, typed) in [&long_word[..], "Sales of all the shops in the north and in the south"].into_iter().enumerate() {
+        let mut h = open_page(content_page("long_cell", 0, rows));
+        let places = |h: &mut Ui| ["21", "34"].map(|text| word(h, text));
+        let before = places(&mut h);
+        let p = word(&mut h, "Sales");
+        double_click(&mut h, p);
+        type_slowly(&mut h, typed);
+        shot(&mut h, &format!("41_long_cell_{i}"));
+        let now = places(&mut h);
+        assert!(before.iter().zip(now).all(|(a, b)| (*a - b).length() < 0.1), "{typed}: {before:?} {now:?}");
+        // Both lines end in front of the next column, and the next row has moved down.
+        let all = lines(&mut h, 0);
+        let cell: Vec<&String> = all.iter().filter(|l| !l.contains("21") && !l.contains("Costs")).collect();
+        assert_eq!(cell.len(), 2, "{all:#?}");
+        for (line, wanted) in cell.iter().zip([700.0, 685.0]) {
+            let (left, right, y) = extent(&mut h, line.trim());
+            assert!(near(left, 72.0) && right < 318.0 && near(y, wanted), "{line}: {left} {right} {y}");
+        }
+        assert!(near(height(&mut h, 0, "Costs"), 670.0), "{typed}: {}", height(&mut h, 0, "Costs"));
+        if i == 0 {
+            assert_eq!(clicked(&mut h, "Sales").concat(), typed);
+        }
+    }
+    // In the last column, not even a number leaves the page.
+    let mut h = open_page(content_page("long_number", 0, rows));
+    let p = word(&mut h, "34");
+    double_click(&mut h, p);
+    type_slowly(&mut h, &"34".repeat(25));
+    assert!(scene(&mut h, 0).lines.iter().all(|l| l.quad()[1].0 < 560.0), "{:#?}", lines(&mut h, 0));
+}
+
+#[test]
 fn an_address_stays_one_text() {
     let mut h = open_paragraph("address", 0, &PARAGRAPH);
     click_button(&mut h, "Add");

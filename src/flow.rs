@@ -156,6 +156,9 @@ pub const SINGLE: f64 = 1.2;
 /// Lines this far apart belong together if nothing speaks against it, in parts
 /// of the font size.
 const CLOSE: f64 = 1.9;
+/// The cell of a table is at least this wide, in parts of the font size, even if text in
+/// front of it has pushed it along.
+const LEAST_CELL: f64 = 2.0;
 /// Up to here they do if the text clearly goes on.
 const FAR: f64 = 3.2;
 /// And items of a list if they were typed, or got wider gaps, in this app.
@@ -176,11 +179,19 @@ pub struct Word {
     pub joint: Joint,
 }
 
+impl Word {
+    /// Where it was before anything was typed in front of its column.
+    fn place(&self) -> f64 {
+        if let Joint::Column(x) = self.joint { x } else { self.x0 }
+    }
+}
+
 /// What is between a word and the one before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Joint {
     Space,
-    /// Nothing: both are parts of one word and stay together.
+    /// Nothing: both are parts of one word and stay together, unless that is longer than
+    /// a whole line.
     Glued,
     /// The word was divided here. The hyphen has this width and disappears if
     /// both parts get into one line; it is 0.0 for one that always stays.
@@ -208,7 +219,7 @@ enum Join {
     Space,
     /// "para-" and "graph"
     Divided,
-    /// "well-" and "known"
+    /// "well-" and "known", or a word that was too long for one line
     Compound,
     /// The line ends early on purpose. So many line breaks are here.
     Broken(usize),
@@ -458,9 +469,13 @@ fn gaps_of(line: &Line) -> Vec<(usize, f64)> {
     word_ranges(line).windows(2).map(gap).collect()
 }
 
-/// Whether a gap is that of a tab or between columns.
+/// The narrowest gap that is that of a tab or between columns.
+fn least_gap(space: f64, size: f64) -> f64 {
+    3.0 * space.max(0.2 * size)
+}
+
 fn is_wide(gap: f64, space: f64, size: f64) -> bool {
-    gap >= 3.0 * space.max(0.2 * size)
+    gap >= least_gap(space, size)
 }
 
 /// Whether a line with these `gaps` is the row of a table, and not justified. Rows
@@ -499,6 +514,9 @@ fn is_bullet(word: &str) -> bool {
 const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
 
 fn join(scene: &Scene, upper: usize, lower: usize) -> Join {
+    if scene.continues_word(lower) {
+        return Join::Compound;
+    }
     let text = |i: usize| scene.text(i, 0..scene.lines[i].units.len());
     let (upper, lower) = (text(upper), text(lower));
     let Some(start) = upper.strip_suffix(HYPHENS) else { return Join::Space };
@@ -1190,7 +1208,8 @@ impl Flow {
                 (a, b) if a != b => return false,
                 _ => b.bullet.is_none(),
             };
-            b.breaks > 0 || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b)) || is_stacked(a, b)
+            let is_same_word = !is_row(a) && scene.continues_word(b.line);
+            b.breaks > 0 || is_same_word || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b)) || is_stacked(a, b)
         };
         let at = block.iter().position(|i| *i == me).unwrap();
         let mut right = own.right;
@@ -1200,7 +1219,9 @@ impl Flow {
             flow.rows.push(below.y);
             flow.starts.push(below.left);
             flow.joins.push(match below.breaks {
-                0 if below.text_box.is_some() || !ends_early(&seen[w[0]], below) => join(scene, seen[w[0]].line, below.line),
+                0 if below.text_box.is_some() || scene.continues_word(below.line) || !ends_early(&seen[w[0]], below) => {
+                    join(scene, seen[w[0]].line, below.line)
+                }
                 n => Join::Broken(n.max(1)),
             });
             flow.left = below.left;
@@ -1386,6 +1407,7 @@ impl Flow {
         match self.joins.get(above) {
             Some(Join::Divided) if s.text.ends_with(HYPHENS) => Joint::Hyphen(hyphens[above]),
             Some(Join::Compound) if s.text.ends_with(HYPHENS) => Joint::Hyphen(0.0),
+            Some(Join::Compound) => Joint::Glued,
             _ if self.whole => Joint::Glued,
             _ => Joint::Space,
         }
@@ -1579,6 +1601,95 @@ impl Flow {
         out
     }
 
+    /// Whether a word may have to be broken between any two letters, because it is longer
+    /// than a line or could be longer than its cell. Numbers in a cell stay whole as long
+    /// as nothing is too far right.
+    pub fn is_long(&self, nth: usize, word: &Word, has_letters: bool) -> bool {
+        let starts = self.starts.iter().chain(self.blocks.iter().map(|b| &b.text));
+        let left = starts.copied().fold(self.left, f64::max);
+        let is_too_far = word.x1 + self.shift > self.limit;
+        !self.columns_of(nth).is_empty() && (has_letters || is_too_far) || word.x1 - word.x0 > self.limit - left
+    }
+
+    /// The words that fit between `start` and `limit`: where each of them goes, and whether
+    /// the gap in front may be stretched. Also returns where they end.
+    fn fill_row(&self, words: &[Vec<Word>], all: &[WordAt], start: f64, limit: f64) -> (Vec<(f64, bool)>, f64) {
+        let mut row: Vec<(f64, bool)> = vec![];
+        let mut end = start;
+        // Where the line could be broken last: number of words and their end.
+        let mut fits = (0, start);
+        for &(s, w) in all {
+            let word = words[s][w];
+            let joint = if row.is_empty() { Joint::Glued } else { word.joint };
+            let gap = match joint {
+                Joint::Break | Joint::Item | Joint::Outer | Joint::Column(_) => break,
+                Joint::Glued => 0.0,
+                Joint::Hyphen(width) => -width,
+                Joint::Space if w == 0 => self.space,
+                Joint::Space => word.x0 - words[s][w - 1].x1,
+            };
+            // Wider gaps are tabs or columns. The place of a text behind a
+            // bullet is fixed as well.
+            let is_place = word.x1 <= word.x0;
+            let normal = joint == Joint::Space && !is_place && !self.is_wide(gap);
+            let gap = if self.justified && normal { self.space } else { gap };
+            if joint != Joint::Glued {
+                fits = (row.len(), end);
+            }
+            let x = end + gap;
+            if x + word.x1 - word.x0 > limit {
+                if fits.0 > 0 {
+                    row.truncate(fits.0);
+                    end = fits.1;
+                    break;
+                }
+                // The line has nothing but the start of a very long word.
+                if joint == Joint::Glued && !row.is_empty() {
+                    break;
+                }
+            }
+            row.push((x, normal));
+            end = x + word.x1 - word.x0;
+        }
+        (row, end)
+    }
+
+    /// Break the text in front of the `last` column of a table row. Every cell goes on
+    /// below itself, so that the other columns stay where they are. Only what cannot be
+    /// broken pushes them along. Returns how far the words move, how many lines there are
+    /// below the first one, and where the last column starts.
+    fn arrange_cells(&self, words: &[Vec<Word>], last: usize) -> (Vec<Shift>, usize, f64) {
+        let round = |v: f64| (v * 1e6).round() / 1e6;
+        let start_of = |word: usize, free: f64| (words[0][word].place() + self.shift).max(free);
+        let mut moves: Vec<Shift> = vec![];
+        let (mut below, mut free) = (0, f64::MIN);
+        for to in 1..=last {
+            let Joint::Column(next) = words[0][to].joint else { continue };
+            let from = moves.len();
+            let cell: Vec<WordAt> = (from..to).map(|w| (0, w)).collect();
+            let start = start_of(from, free);
+            let edge = |gap: f64| (next + self.shift - gap).max(start + LEAST_CELL * self.size);
+            // The gap has to stay wide, or nobody could tell any more that it is one.
+            let gap = least_gap(self.space, self.size);
+            let one_line = edge(gap - 0.001 * self.size);
+            let is_one_line = self.fill_row(words, &cell, start, one_line).0.len() == cell.len();
+            // The lines of a cell are a text of their own, so the next column is not close.
+            let edge = if is_one_line { one_line } else { edge(gap.max(1.05 * self.size)) };
+            // The cell can begin with an empty line.
+            for r in words[0][from].joint.is_break() as usize.. {
+                let rest = &cell[moves.len() - from..];
+                if rest.is_empty() {
+                    break;
+                }
+                let (row, end) = self.fill_row(words, rest, start, edge);
+                let down = round(r as f64 * self.leading);
+                moves.extend(row.iter().zip(rest).map(|((x, _), (_, w))| (round(x - words[0][*w].x0), -down)));
+                (below, free) = (below.max(r), free.max(end + self.space));
+            }
+        }
+        (moves, below, start_of(last, free))
+    }
+
     /// Whether these words fit in one line only because of their narrow spaces.
     fn is_squeezed(&self, words: &[Vec<Word>], line: &[WordAt], start: f64) -> bool {
         let line: Vec<Word> = line.iter().map(|&(s, w)| words[s][w]).collect();
@@ -1598,21 +1709,27 @@ impl Flow {
         let slack = 0.05 * self.size;
         let all: Vec<WordAt> =
             words.iter().enumerate().flat_map(|(s, w)| (0..w.len()).map(move |i| (s, i))).collect();
+        // In the row of a table, only the text of the last column goes on in the lines below.
+        let columns = words.first().filter(|_| changed[0]).into_iter().flatten().enumerate();
+        let last_column = columns.filter(|(_, w)| matches!(w.joint, Joint::Column(_))).map(|(i, _)| i).last();
+        let cells = last_column.filter(|i| *i > 0).map(|i| self.arrange_cells(words, i));
+        let drop = cells.as_ref().map_or(0.0, |(_, below, _)| *below as f64 * self.leading);
         // The lines, and the empty ones above them.
         let mut rows: Vec<Row> = vec![];
         let mut row_of: Vec<usize> = vec![];
         for (s, (y, start)) in self.rows.iter().zip(&self.starts).enumerate() {
             let breaks = self.breaks(s).max(1);
+            let drop = if s > 0 { drop } else { 0.0 };
             for k in 1..breaks {
                 let above = self.rows[s - 1];
-                let y = above + (y - above) * k as f64 / breaks as f64;
-                rows.push(Row { y, start: *start, changed: changed[s - 1] || changed[s] });
+                let y = above + (y - above) * k as f64 / breaks as f64 - drop;
+                rows.push(Row { y, start: *start, changed: changed[s - 1] || changed[s] || drop > 0.0 });
             }
             // Empty words in front belong to the empty lines.
             let is_empty = |w: &Word| w.joint.is_break() && w.x1 <= w.x0;
             let empty = words[s].iter().position(|w| !is_empty(w)).unwrap_or(words[s].len());
             row_of.extend((0..words[s].len()).map(|w| rows.len() - empty.saturating_sub(w).min(breaks - 1)));
-            rows.push(Row { y: *y, start: *start, changed: changed[s] });
+            rows.push(Row { y: *y - drop, start: *start, changed: changed[s] || drop > 0.0 });
             // They have no letters, so nothing else says where they are.
             let first = row_of.len() - words[s].len();
             for (m, row) in moves[s].iter_mut().zip(&row_of[first..]).take(empty) {
@@ -1621,13 +1738,17 @@ impl Flow {
         }
         let count = rows.len();
         let mut next = 0;
+        if let Some((shifts, ..)) = &cells {
+            next = shifts.len();
+            moves[0][..next].copy_from_slice(shifts);
+        }
         for r in 0.. {
             if next == all.len() {
                 break;
             }
             let is_break = |i: usize| all.get(i).is_some_and(|&(s, w)| words[s][w].joint.is_break());
             // The text begins with an empty line.
-            if r == 0 && is_break(0) {
+            if r == 0 && next == 0 && is_break(0) {
                 continue;
             }
             let own = row_of.partition_point(|at| *at < r)..row_of.partition_point(|at| *at <= r);
@@ -1643,61 +1764,24 @@ impl Flow {
                 continue;
             }
             let start = rows.get(r).map_or(self.left, |row| row.start);
-            // The cells in front of the first word may be empty now.
-            let place = |w: &Word| if let Joint::Column(x) = w.joint { x } else { w.x0 };
-            let start = if r == 0 { words[0].first().map_or(start, |w| place(w) + self.shift) } else { start };
+            let start = match &cells {
+                Some((.., last)) if r == 0 => *last,
+                // The cells in front of the first word may be empty now.
+                _ if r == 0 => words[0].first().map_or(start, |w| w.place() + self.shift),
+                _ => start,
+            };
             // In justified text, a line can be so full that its spaces got
             // narrower. It stays like that as long as it fits.
             if in_place && self.justified && self.is_squeezed(words, &all[next..own.end], start) {
                 next = own.end;
                 continue;
             }
-            // (position, whether the gap in front may be stretched)
-            let mut row: Vec<(f64, bool)> = vec![];
-            let mut end = start;
-            // Where the line could be broken last: number of words and their end.
-            let mut fits = (0, start);
-            let mut has_columns = false;
-            for &(s, w) in &all[next..stop] {
-                let word = words[s][w];
-                let joint = if row.is_empty() { Joint::Glued } else { word.joint };
-                if joint.is_break() {
-                    break;
-                }
-                let gap = match joint {
-                    Joint::Glued | Joint::Break | Joint::Item | Joint::Outer => 0.0,
-                    Joint::Hyphen(width) => -width,
-                    Joint::Space if w == 0 => self.space,
-                    Joint::Space => word.x0 - words[s][w - 1].x1,
-                    // Text that needs the whole gap pushes the column along.
-                    Joint::Column(x) => (x + self.shift - end).max(self.space),
-                };
-                // Wider gaps are tabs or columns. The place of a text behind a
-                // bullet is fixed as well.
-                let is_place = word.x1 <= word.x0;
-                let normal = joint == Joint::Space && !is_place && !self.is_wide(gap);
-                let gap = if self.justified && normal { self.space } else { gap };
-                if matches!(joint, Joint::Column(_)) {
-                    // The next line is another row of the table, so all columns
-                    // stay in this one.
-                    (fits, has_columns) = ((0, start), true);
-                } else if joint != Joint::Glued {
-                    fits = (row.len(), end);
-                }
-                let x = end + gap;
-                if fits.0 > 0 && x + word.x1 - word.x0 > self.limit + slack {
-                    row.truncate(fits.0);
-                    end = fits.1;
-                    break;
-                }
-                row.push((x, normal));
-                end = x + word.x1 - word.x0;
-            }
+            let (row, end) = self.fill_row(words, &all[next..stop], start, self.limit + slack);
             let from = next;
             next += row.len();
             let is_last = next == all.len();
             let starts_right = (words[all[from].0][all[from].1].x0 - start).abs() < 1e-6;
-            if in_place && next == own.end && starts_right && !has_columns && (is_last || !self.justified) {
+            if in_place && next == own.end && starts_right && drop == 0.0 && (is_last || !self.justified) {
                 continue;
             }
             let gaps = row.iter().filter(|(_, g)| *g).count();
@@ -1706,7 +1790,10 @@ impl Flow {
             let stretch = if self.justified && is_full && (0.0..0.6 * self.size).contains(&extra) { extra } else { 0.0 };
             let y = match rows.get(r) {
                 Some(row) => row.y,
-                None => rows[count - 1].y - (r + 1 - count) as f64 * self.leading,
+                None => {
+                    let above = rows[count - 1].y - if count == 1 { drop } else { 0.0 };
+                    above - (r + 1 - count) as f64 * self.leading
+                }
             };
             let mut along = 0.0;
             for (i, (x, gap)) in row.into_iter().enumerate() {
@@ -1918,7 +2005,7 @@ fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usi
 pub fn word_of(words: &[Word], x: f64) -> usize {
     // A little in front of the word, so that rounding cannot tear it apart.
     let start = |i: usize| match words[i].joint {
-        Joint::Break | Joint::Item | Joint::Outer => words[i].x0 - 0.01,
+        Joint::Break | Joint::Item | Joint::Outer | Joint::Glued => words[i].x0 - 0.01,
         _ => words[i].x0 - ((words[i].x0 - words[i - 1].x1) / 2.0).min(0.01),
     };
     (1..words.len()).rev().find(|i| x >= start(*i)).unwrap_or(0)
@@ -2017,6 +2104,18 @@ mod tests {
     }
 
     #[test]
+    fn a_word_longer_than_a_line_is_broken() {
+        let mut w = words(&[10.0, 20.0]);
+        for i in 0..3 {
+            let x = 33.0 + 10.0 * i as f64;
+            w.push(Word { x0: x, x1: x + 10.0, joint: Joint::Glued });
+        }
+        // It starts in a line of its own, and 20 + 10 fit.
+        let moves = arrange(flow(&[0.0], 35.0, false), &[w]);
+        assert_eq!(moves[0], [(0.0, 0.0), (-13.0, -12.0), (-13.0, -12.0), (-43.0, -24.0), (-43.0, -24.0)]);
+    }
+
+    #[test]
     fn long_lines_push_words_down_until_they_fit() {
         let w = vec![words(&[20.0, 30.0, 10.0]), words(&[40.0, 10.0])];
         let moves = arrange(flow(&[0.0, -12.0], 55.0, false), &w);
@@ -2111,6 +2210,14 @@ mod tests {
         assert_eq!(moves(45.0)[0], [(0.0, 0.0), (-2.0, 0.0), (-10.0, 0.0)]);
         // Nothing gets into the next row, even if the last column is too far right.
         assert_eq!(moves(75.0), [vec![(0.0, 0.0), (28.0, 0.0), (1.0, 0.0)], vec![(0.0, 0.0)]]);
+        // Text that can be broken goes on below, and so does everything under the row.
+        let word = |x0, x1, joint| Word { x0, x1, joint };
+        let mut long = vec![word(0.0, 20.0, Joint::Space), word(20.0, 30.0, Joint::Glued), word(30.0, 40.0, Joint::Glued)];
+        long.extend([word(60.0, 70.0, Joint::Column(40.0)), word(100.0, 110.0, Joint::Column(80.0))]);
+        assert_eq!(
+            arrange(flow(&[0.0, -12.0], 95.0, false), &[long, below.clone()]),
+            [vec![(0.0, 0.0), (-20.0, -12.0), (-20.0, -12.0), (-20.0, 0.0), (-20.0, 0.0)], vec![(0.0, -12.0)]]
+        );
         // The first cell is empty now.
         let rest = row(30.0).split_off(1);
         assert_eq!(arrange(flow(&[0.0], 95.0, false), &[rest])[0], [(-10.0, 0.0), (-10.0, 0.0)]);

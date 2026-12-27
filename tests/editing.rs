@@ -1201,6 +1201,27 @@ fn other_columns_stay_when_a_word_is_changed() {
 }
 
 #[test]
+fn a_word_longer_than_a_line_stays_one_word() {
+    use rusticpdf::flow::{Flow, change, joined, paragraph};
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 10 Tf 20 200 Td (Word) Tj ET"]));
+    // It gets several lines, and fewer again when it is shorter.
+    for (length, count) in [(120, 3), (60, 2), (20, 1)] {
+        let long = "s".repeat(length);
+        let s = scene(&pdf, 0);
+        let flow = Flow::whole(&s, &paragraph(&s, 0));
+        let mut segments = flow.segments(&s);
+        change(&mut segments, &long);
+        edit::retype(&mut pdf, &s, &flow, &segments, &edit::Format::default(), None).unwrap();
+        assert!(pdf.commit("text"));
+        let s = scene(&pdf, 0);
+        assert_eq!(s.lines.len(), count, "{:?}", lines(&s));
+        assert!(s.lines.iter().all(|l| l.quad()[1].0 < 281.0), "{:?}", lines(&s));
+        let flow = Flow::whole(&s, &paragraph(&s, 0));
+        assert_eq!(joined(&flow.segments(&s)), long);
+    }
+}
+
+#[test]
 fn spacing_that_is_taken_back_behind_every_letter_does_not_count() {
     use rusticpdf::flow::Flow;
     // The spacing is four times as wide as the letters are high. The second text needs it.

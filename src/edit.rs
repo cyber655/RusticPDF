@@ -21,6 +21,7 @@ use crate::picture::NewPicture;
 use crate::room::{self, Element, Plan, Room, Sheet};
 use crate::scene::{
     BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, SCAN_MARK, Scene, Selection, StreamCtx, TextBox, Unit,
+    WORD_MARK,
 };
 use crate::shape::{Shape, Style as Look};
 use anyhow::{Context, Result, bail};
@@ -554,7 +555,13 @@ impl<'a> FlowText<'a> {
             let begins = !pending.is_empty() && !flow.starts_block(i);
             let (typed, mut at) = words_between(segment, &x, flow.space(), begins, &|w| flow.is_bullet(i, w));
             let is_same = i > 0 && *segment == before[i] && !has_new_font[i];
-            let mut own = if is_same { flow.words(scene, i) } else { typed };
+            let own = if is_same { flow.words(scene, i) } else { typed };
+            let goes_on = |nth: usize| flow.lines.get(nth).is_some_and(|l| scene.continues_word(*l));
+            let last = own.len().saturating_sub(1);
+            let is_long = |w: usize, word: &Word, has_letters: bool| {
+                w == 0 && goes_on(i) || w == last && goes_on(i + 1) || flow.is_long(i, word, has_letters)
+            };
+            let mut own = divided(&own, &mut at, &segment.text, &x, &is_long);
             let (breaks_before, follows_break) = (all.behind_breaks.len() + pending.len(), !pending.is_empty());
             let mut first_word = 0;
             if !pending.is_empty() && !own.is_empty() {
@@ -676,6 +683,7 @@ impl<'a> FlowText<'a> {
     fn page_edit(&self, runs: Vec<Vec<Planned>>, plan: &Plan, format: &Format, has_changed: bool) -> PageEdit {
         let scene = self.scene;
         let marks = breaks_in_front(&self.words, scene.breaks(self.flow.lines[0]));
+        let continued = self.continued();
         // The box keeps its number when its width changes again.
         let new_id = || scene.runs.iter().filter_map(|r| r.text_box).map(|b| b.id).max().unwrap_or(0) + 1;
         let id = scene.text_box(self.flow.lines[0]).map_or_else(new_id, |b| b.id);
@@ -727,7 +735,8 @@ impl<'a> FlowText<'a> {
                         && is_letter(at)
                         && word_before.replace(word) != Some(word);
                     let breaks = marks[nth].get(word).copied().filter(|_| is_new).unwrap_or(0);
-                    if last.replace((step, color)) == Some((step, color)) && breaks == 0 {
+                    let continues_word = is_new && continued[nth].get(word) == Some(&true);
+                    if last.replace((step, color)) == Some((step, color)) && breaks == 0 && !continues_word {
                         parts.last_mut().unwrap().items.push(p);
                     } else {
                         let (sheet, lift) = plan.sheet_of(y + step.1);
@@ -742,7 +751,8 @@ impl<'a> FlowText<'a> {
                         } else {
                             moved.then(|| by(along, up))
                         };
-                        parts.push(Part { items: vec![p], x, transform, color, sheet, breaks: Some(breaks), text_box });
+                        let (breaks, continues_word) = (Some(breaks), Some(continues_word));
+                        parts.push(Part { items: vec![p], x, transform, color, sheet, breaks, continues_word, text_box });
                     }
                     x += width;
                 }
@@ -750,7 +760,10 @@ impl<'a> FlowText<'a> {
                 let changes = |p: &Part| p.transform.is_some() || p.color.is_some();
                 // Once something changes, nobody could tell any more where a line
                 // ended early.
-                let is_marked = is_edited && has_changed && parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks) != run.breaks;
+                let breaks = parts.iter().filter_map(|p| p.breaks).max().unwrap_or(run.breaks);
+                let continues_word = parts.iter().any(|p| p.continues_word == Some(true));
+                let has_new_marks = (breaks, continues_word) != (run.breaks, run.continues_word);
+                let is_marked = is_edited && has_changed && has_new_marks;
                 if planned.touched || shorter || is_marked || is_edited && format.sides.is_some() || parts.iter().any(changes) {
                     out.runs.push((planned.run, parts));
                 }
@@ -767,6 +780,23 @@ impl<'a> FlowText<'a> {
         let ((dx, dy), (next_dx, next_dy)) = (self.moves[nth][word], self.moves[nth][word + 1]);
         let is_gap = matches!(next.joint, Joint::Column(_)) && x > own.x1 - 0.01 && (dy - next_dy).abs() < 1e-3;
         is_gap.then_some(next.x0 + next_dx - x - dx)
+    }
+
+    /// Which words are the rest of one that was too long for the line above.
+    fn continued(&self) -> Vec<Vec<bool>> {
+        let mut above: Option<f64> = None;
+        let mut is_rest = |nth: usize, w: usize| {
+            let y = self.origin(nth).1 + self.moves[nth][w].1;
+            match above.replace(y) {
+                Some(above) => self.words[nth][w].joint == Joint::Glued && (above - y).abs() > 1e-3,
+                None => self.scene.continues_word(self.flow.lines[0]),
+            }
+        };
+        let mut out = vec![];
+        for (nth, words) in self.words.iter().enumerate() {
+            out.push((0..words.len()).map(|w| is_rest(nth, w)).collect());
+        }
+        out
     }
 
     /// Whether edited lines were broken only because they were full.
@@ -902,6 +932,40 @@ fn words_between(
         w.joint = Joint::Item;
     }
     (out, at)
+}
+
+/// The same words, but the long ones are divided into their letters, so that a line can
+/// end behind each of them. `at` is what [`words_between`] returns, and `is_long` also
+/// gets the number of the word and whether it has any letters.
+fn divided(
+    words: &[Word],
+    at: &mut [Option<usize>],
+    text: &str,
+    carets: &[f64],
+    is_long: &dyn Fn(usize, &Word, bool) -> bool,
+) -> Vec<Word> {
+    let text: Vec<char> = text.chars().collect();
+    let is_letter = |i: usize| text.get(i).is_some_and(|c| !c.is_whitespace());
+    let mut out: Vec<Word> = vec![];
+    let mut next = 0;
+    for (nth, word) in words.iter().enumerate() {
+        out.push(*word);
+        let start = next + at[next..].iter().take_while(|w| **w < Some(nth)).count();
+        next = start + at[start..].iter().take_while(|w| **w == Some(nth)).count();
+        let has_letters = (start..next).any(|i| text.get(i).is_some_and(|c| c.is_alphabetic()));
+        let first = (start..next).find(|i| is_letter(*i)).filter(|_| is_long(nth, word, has_letters));
+        for (i, w) in at.iter_mut().enumerate().take(next).skip(start) {
+            // Accents have no width of their own and stay with their letter.
+            if first.is_some_and(|first| i > first) && is_letter(i) && carets[i + 1] > carets[i] + 1e-3 {
+                if let Some(before) = out.last_mut() {
+                    before.x1 = carets[i];
+                }
+                out.push(Word { x0: carets[i], x1: word.x1, joint: Joint::Glued });
+            }
+            *w = Some(out.len() - 1);
+        }
+    }
+    out
 }
 
 /// A run of an edited line and what becomes of it.
@@ -1315,6 +1379,8 @@ struct Part {
     sheet: usize,
     /// Typed line breaks in front, if that has changed.
     breaks: Option<usize>,
+    /// See [`WORD_MARK`], if that has changed.
+    continues_word: Option<bool>,
     /// The box it is in now, if that has changed.
     text_box: Option<TextBox>,
 }
@@ -1876,6 +1942,7 @@ impl TextWriter<'_> {
         for (i, part) in self.parts.iter().enumerate() {
             let inherited = if i == 0 { run.breaks } else { 0 };
             let breaks = part.breaks.unwrap_or(inherited);
+            let continues_word = part.continues_word.unwrap_or(i == 0 && run.continues_word);
             let start = Affine::translate(run.x_before + part.x, 0.0).then(&run.line_matrix);
             let tm = match &part.transform {
                 Some(m) => start.then(&m.in_space(&run.ctm).context("This text cannot be moved")?),
@@ -1889,7 +1956,8 @@ impl TextWriter<'_> {
                 let breaks = (breaks > 0).then(|| [BREAK_MARK, breaks.to_string().as_bytes()].concat());
                 let text_box = part.text_box.or(run.text_box).map(|b| [BOX_MARK, b.name().as_bytes()].concat());
                 let scan_line = run.scan_line.map(scan_mark);
-                for mark in breaks.into_iter().chain(text_box).chain(scan_line) {
+                let word = continues_word.then(|| WORD_MARK.to_vec());
+                for mark in breaks.into_iter().chain(word).chain(text_box).chain(scan_line) {
                     put_name(out, &mark);
                     out.extend_from_slice(b"MP\n");
                 }

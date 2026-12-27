@@ -526,7 +526,9 @@ impl TextEditor {
         let (sides, size) = (self.sides(), self.text_line().size);
         let is_chosen = self.format.sides.is_some() && !self.format.has_guessed_sides;
         let has_width = is_chosen || self.scene.box_width(self.line).is_some();
-        if has_width || flow::is_wrapped(&self.text, &self.carets, size) {
+        // The rows of a table end behind their last column, also when a cell has more lines.
+        let is_row = !self.flow.columns_of(0).is_empty();
+        if has_width || !is_row && flow::is_wrapped(&self.text, &self.carets, size) {
             return sides;
         }
         let end = self.carets.iter().map(|c| c.0).fold(sides.0, f64::max);
