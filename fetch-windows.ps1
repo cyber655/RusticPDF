@@ -2,6 +2,7 @@
 # PDFium and the models that recognize text in scans. It does the same as
 # fetch-pdfium.sh and fetch-ocr.sh, but without Git Bash:
 #   powershell -ExecutionPolicy Bypass -File fetch-windows.ps1
+# Prints the folder of PDFium, which bundle-windows.ps1 uses.
 #
 # Versions and checksums are only in those two files, so there is nothing to
 # change here for a new one.
@@ -39,7 +40,7 @@ function Get-Pdfium {
         default { throw "No PDFium known for this computer" }
     }
     $to = "vendor/pdfium-$folder"
-    if (Test-Path $to) { return }
+    if (Test-Path $to) { return $to }
     $build = (Find-In "fetch-pdfium.sh" "(?m)^build=(\d+)").Groups[1].Value
     $file = Find-In "fetch-pdfium.sh" "folder=$folder name=(\S+)\s+sum=(\w+)"
     $new = "$to.new"
@@ -51,6 +52,7 @@ function Get-Pdfium {
     if ($LASTEXITCODE -ne 0) { throw "PDFium could not be unpacked" }
     Remove-Item "$new/pdfium.tgz"
     Move-Item $new $to
+    $to
 }
 
 function Get-Models {

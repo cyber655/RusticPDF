@@ -1,5 +1,5 @@
 ; The installer for Windows, made with Inno Setup (https://jrsoftware.org).
-; Called by bundle.sh, which passes these on:
+; Called by bundle-windows.ps1, which passes these on:
 ;   Version    such as 0.1.0
 ;   Processor  x64 or arm64
 ;   App        the folder with the finished app

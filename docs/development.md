@@ -4,8 +4,8 @@ How the editor is built and released. [Back to the overview](../README.md)
 
 ## Build
 
-You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, `bundle.sh` also needs Git Bash, and
-[Inno Setup](https://jrsoftware.org/isdl.php) if you want the installer. Everything else works in PowerShell.
+You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, everything works in PowerShell. If you
+want the installer, you also need [Inno Setup](https://jrsoftware.org/isdl.php) there.
 
 ```sh
 ./fetch-ocr.sh              # downloads the models that recognize text in scans
@@ -14,13 +14,14 @@ cargo run --release         # run it directly
 cargo test                  # core and interface tests
 cargo clippy --all-targets  # linter, rules are in Cargo.toml
 ./bundle-macos.sh           # builds the .app and .dmg into "dist"
-./bundle.sh                 # the same for Windows (.zip, installer) and Linux (.tar.gz, .deb)
+./bundle.sh                 # the same for Linux (.tar.gz, .deb)
 ```
 
-On Windows, run this instead of the first two lines. It works with Intel, AMD and ARM processors:
+On Windows, these replace the scripts. They work with Intel, AMD and ARM processors:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File fetch-windows.ps1
+powershell -ExecutionPolicy Bypass -File fetch-windows.ps1   # downloads PDFium and the models
+powershell -ExecutionPolicy Bypass -File bundle-windows.ps1  # builds the .zip and the installer into "dist"
 ```
 
 `vendor/pdfium` contains PDFium (build 8230, Apple Silicon) from
