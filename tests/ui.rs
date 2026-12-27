@@ -5237,8 +5237,8 @@ fn the_window_has_menus_where_the_screen_has_none() {
     assert_eq!(pdf.page_box(pdf.pages()[1]).size(), (841.89, 595.28));
     choose(&mut h, &["File", "Exit"]);
     assert!(h.query_by_label("Don't save").is_some());
-    choose(&mut h, &["Cancel", "Settings", "Select Text By"]);
-    shot(&mut h, "menu-settings");
+    choose(&mut h, &["Cancel", "Edit", "Select Text By"]);
+    shot(&mut h, "menu-select-by");
     choose(&mut h, &["Word"]);
     assert!(app(&mut h).granularity == Granularity::Word);
     choose(&mut h, &["Help", "About RusticPDF"]);

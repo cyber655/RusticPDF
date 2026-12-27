@@ -80,6 +80,12 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
     let mut sizes = vec![add_page("Same Size as Current Page", SizeEntry::Size(PageSize::Same)), Line];
     sizes.extend(PageSize::PAPER.map(|(name, size)| add_page(name, SizeEntry::Size(size))));
     sizes.extend([Line, add_page("Custom Size…", SizeEntry::Custom)]);
+    let select_by = vec![
+        Entry("Paragraph", None, Command::SelectBy(Granularity::Paragraph)),
+        Entry("Line", None, Command::SelectBy(Granularity::Line)),
+        Entry("Word", None, Command::SelectBy(Granularity::Word)),
+        Entry("Letter", None, Command::SelectBy(Granularity::Letter)),
+    ];
     let edit = vec![
         Entry("Undo", Some(UNDO), Command::Undo),
         Entry("Redo", Some(REDO), Command::Redo),
@@ -96,22 +102,16 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Menu("Add Empty Page", sizes),
         Entry("Rotate Page Left", Some(ROTATE_LEFT), Command::RotateLeft),
         Entry("Rotate Page Right", Some(ROTATE_RIGHT), Command::RotateRight),
+        Line,
+        Menu("Select Text By", select_by),
+        Entry("Move What Is Below Down", None, Command::MakeRoom),
     ];
     let view = vec![
         Entry("Zoom In", Some(cmd(Key::Plus)), Command::ZoomIn),
         Entry("Zoom Out", Some(cmd(Key::Minus)), Command::ZoomOut),
         Entry("Fit Page Width", Some(cmd(Key::Num0)), Command::FitWidth),
     ];
-    let select_by = vec![
-        Entry("Paragraph", None, Command::SelectBy(Granularity::Paragraph)),
-        Entry("Line", None, Command::SelectBy(Granularity::Line)),
-        Entry("Word", None, Command::SelectBy(Granularity::Word)),
-        Entry("Letter", None, Command::SelectBy(Granularity::Letter)),
-    ];
     let settings = vec![
-        Menu("Select Text By", select_by),
-        Entry("Move What Is Below Down", None, Command::MakeRoom),
-        Line,
         Entry("Check for Updates Once a Day", None, Command::DailyUpdates),
         Entry("Make RusticPDF the Default PDF App", None, Command::MakeDefault),
     ];

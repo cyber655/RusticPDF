@@ -63,10 +63,10 @@ mod mac {
         // Without a file, there is nothing to save or edit.
         let start = [Command::New, Command::NewTab, Command::Open];
         assert_eq!(click_all(&menus[1], &commands), start);
-        assert_eq!(click_all(&menus[2], &commands), []);
-        assert_eq!(click_all(&menus[4], &commands), [Command::MakeRoom, Command::DailyUpdates]);
+        assert_eq!(click_all(&menus[2], &commands), [Command::MakeRoom]);
+        assert_eq!(click_all(&menus[4], &commands), [Command::DailyUpdates]);
         assert_eq!(click_all(&menus[5], &commands), [Command::Website, Command::Repository]);
-        let select = menus[4].itemAtIndex(0).unwrap().submenu().unwrap();
+        let select = menus[2].itemWithTitle(ns_string!("Select Text By")).unwrap().submenu().unwrap();
         assert_eq!(click_all(&select, &commands).len(), 4);
         let on = |i| select.itemAtIndex(i).unwrap().state() == NSControlStateValueOn;
         assert_eq!([on(0), on(1), on(2), on(3)], [true, false, false, false]);
@@ -78,7 +78,8 @@ mod mac {
         let file = [Command::Close, Command::Save, Command::SaveAs, Command::SaveWithPassword, Command::Print];
         assert_eq!(click_all(&menus[1], &commands), [&start[..], &file].concat());
         let edit = [Command::Undo, Command::Redo, Command::Cut, Command::Copy, Command::Paste, Command::PasteMatching, Command::Delete, Command::Find];
-        let edit = [&edit[..], &[Command::RecognizeText, Command::RotateLeft, Command::RotateRight]].concat();
+        let pages = [Command::RecognizeText, Command::RotateLeft, Command::RotateRight];
+        let edit = [&edit[..], &pages, &[Command::MakeRoom]].concat();
         assert_eq!(click_all(&menus[2], &commands), edit);
         assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth]);
         select.update();
