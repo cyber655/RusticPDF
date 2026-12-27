@@ -415,6 +415,19 @@ struct Strip {
     line_height: f64,
 }
 
+/// Make the paper of a line white, also in a gray row of a table. Otherwise, the model
+/// often takes the gray behind the last letter for a full stop or a colon.
+fn whiten(pixels: &mut [f32]) {
+    let mut sorted = pixels.to_vec();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let few = sorted.len() / 50;
+    let (dark, paper, bright) = (sorted[few], sorted[sorted.len() / 2], sorted[sorted.len() - 1 - few]);
+    // White letters on a colored box would disappear.
+    if paper - dark > bright - paper {
+        pixels.iter_mut().for_each(|v| *v = (*v * 255.0 / paper).min(255.0));
+    }
+}
+
 impl Strip {
     fn cut(page: &Gray, line: &Quad) -> Option<Strip> {
         let [a, b, _, d] = *line;
@@ -444,6 +457,7 @@ impl Strip {
                 pixels.push(page.sample(top_left.0 + x * step.0, top_left.1 + x * step.1 + y * down));
             }
         }
+        whiten(&mut pixels);
         Some(Strip { width, pixels, lower: [corner(d, -side, 0.0), corner(line[2], side, 0.0)], line_height: h })
     }
 
@@ -594,7 +608,7 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::Gray;
+    use super::{Gray, whiten};
 
     #[test]
     fn pictures_are_turned_to_the_right() {
@@ -606,5 +620,17 @@ mod tests {
         assert_eq!(turned(1), (2, 3, vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(turned(2), (3, 2, vec![6, 5, 4, 3, 2, 1]));
         assert_eq!(turned(3), (2, 3, vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn gray_paper_becomes_white_and_white_letters_stay() {
+        // Each fifth pixel is ink.
+        let line = |paper: f32, ink: f32| (0..200).map(|i| if i % 5 == 0 { ink } else { paper }).collect::<Vec<f32>>();
+        let mut gray = line(204.0, 40.0);
+        whiten(&mut gray);
+        assert_eq!(gray, line(255.0, 50.0));
+        let mut white_on_blue = line(150.0, 255.0);
+        whiten(&mut white_on_blue);
+        assert_eq!(white_on_blue, line(150.0, 255.0));
     }
 }
