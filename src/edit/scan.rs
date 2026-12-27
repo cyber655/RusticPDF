@@ -39,6 +39,8 @@ const HEIGHT: (f64, f64) = (-0.25, 0.94);
 /// Ink that is wider than some letters and covers more than this part of its area is
 /// no text. Even bold letters that touch each other leave more paper between them.
 const BOX: f64 = 0.62;
+/// What is not wider than twice this is a stroke of a letter, in parts of the size.
+const STROKE: f64 = 0.1;
 /// If letters are that much wider than high, compared to a font, they are spaced out.
 const SPACED: f64 = 1.3;
 /// Lines longer than that show how they are tilted, in parts of the size.
@@ -539,19 +541,19 @@ struct Look {
 impl Measured {
     fn new(shown: &Shown, line: &Rough, tilt: Option<f64>, fonts: &SystemFonts, faces: &[Face]) -> Result<Measured> {
         let scale = shown.scale;
-        let (strip, left, top) = Strip::cut(shown, &line.around(scale), line.size * scale).context("This text is not on the page")?;
+        let (mut strip, left, top) = Strip::cut(shown, &line.around(scale), line.size * scale).context("This text is not on the page")?;
         let direction = tilt.filter(|_| !line.is_long()).map_or(line.frame, |tilt| line.turned_to(tilt));
         let frame = Affine::scale(1.0 / scale, 1.0 / scale).then(&direction).then(&Affine::scale(scale, scale));
         let frame = frame.then(&Affine::translate(-(left as f64), -(top as f64)));
         let (length, size) = (line.length * scale, line.size * scale);
         // The size and place are only known well enough after a first look. Without
         // them, letters of the line above would be taken for a part of this one.
-        let rough = Letters::find(&strip, &frame, (0.0, length), size)?;
+        let rough = Letters::find(&mut strip, &frame, (0.0, length), size)?;
         let shape = rough.straight(&strip);
         let fits = for_each(faces, |f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
         let fit = fits.into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).context("No suitable font was found on this computer")?;
         let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
-        let letters = Letters::find(&strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
+        let letters = Letters::find(&mut strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
         let shape = letters.straight(&strip);
         let reserve = letters.reserve(&strip);
         let look = |i: usize| {
@@ -561,6 +563,9 @@ impl Measured {
             Some(Look { face: i, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
         };
         let fits = for_each(faces, look);
+        // Some letters may have been taken for a part of the box, or the other way around.
+        let is_certain = !rough.has_box && !letters.has_box || fits.iter().flatten().any(|l| l.error < MAX_ERROR);
+        ensure!(is_certain, "The letters cannot be told apart from what is behind them");
         let to_page = Affine::translate(left as f64, top as f64);
         let (patch, patch_place) = letters.patch(&strip);
         let (color, paper) = letters.color(&strip);
@@ -745,9 +750,22 @@ struct Strip {
     light: Vec<f32>,
     /// How bright the paper is there.
     paper: Vec<f32>,
+    /// The color of the box the letters are on, if that is the paper. See [`Strip::lie_on`].
+    box_color: Option<[f32; 3]>,
+    /// What is around that box.
+    beyond: Vec<bool>,
 }
 
 impl Strip {
+    /// `size` is that of the letters.
+    fn new(width: usize, rgb: Vec<[f32; 3]>, size: f64) -> Strip {
+        let light: Vec<f32> = rgb.iter().map(|[r, g, b]| 0.3 * r + 0.59 * g + 0.11 * b).collect();
+        let height = light.len() / width;
+        let paper = usual_around(&light, width, height, (2.0 * size) as usize);
+        let beyond = vec![false; light.len()];
+        Strip { width, height, rgb, light, paper, box_color: None, beyond }
+    }
+
     /// Cut it out of the page. Also returns where it starts there.
     fn cut(shown: &Shown, area: &Bounds, size: f64) -> Option<(Strip, usize, usize)> {
         let [columns, rows] = shown.image.size.map(|v| v as usize);
@@ -762,10 +780,38 @@ impl Strip {
         let pixels = shown.image.rgba.as_chunks::<4>().0;
         let row = |y: usize| &pixels[y * columns..][across.clone()];
         let rgb: Vec<[f32; 3]> = down.clone().flat_map(row).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect();
-        let light: Vec<f32> = rgb.iter().map(|[r, g, b]| 0.3 * r + 0.59 * g + 0.11 * b).collect();
-        let (width, height) = (across.len(), down.len());
-        let paper = usual_around(&light, width, height, (2.0 * size) as usize);
-        Some((Strip { width, height, rgb, light, paper }, shown.left + across.start, shown.top + down.start))
+        Some((Strip::new(across.len(), rgb, size), shown.left + across.start, shown.top + down.start))
+    }
+
+    /// Take a piece of ink for the paper: a box with letters on it that is hardly larger
+    /// than they are, so that there is more of something else around it.
+    fn lie_on(&mut self, piece: &[usize], size: f64) {
+        let usual = |of: &dyn Fn(usize) -> f32| {
+            let mut all: Vec<f32> = piece.iter().map(|i| of(*i)).collect();
+            let middle = all.len() / 2;
+            *all.select_nth_unstable_by(middle, f32::total_cmp).1
+        };
+        let light = usual(&|i| self.light[i]);
+        let color: [f32; 3] = std::array::from_fn(|c| usual(&|i| self.rgb[i][c]));
+        // Without its soft edge, and without what has another color.
+        let is_solid = |i: &&usize| (self.light[**i] - light).abs() < 0.25 * (self.paper[**i] - light).abs();
+        let mut solid = vec![false; self.light.len()];
+        piece.iter().filter(is_solid).for_each(|i| solid[*i] = true);
+        // Everything that can be reached from outside, but not through a gap that is as
+        // narrow as a stroke: that is a letter which touches the edge of the box.
+        let stroke = (STROKE * size).ceil() as usize;
+        let closed = self.grown(&solid, stroke);
+        let is_at_edge = |i: usize| self.neighbors(i).count() < 8;
+        let mut beyond = vec![false; solid.len()];
+        let mut next: Vec<usize> = (0..solid.len()).filter(|i| !closed[*i] && is_at_edge(*i)).collect();
+        while let Some(i) = next.pop() {
+            if !std::mem::replace(&mut beyond[i], true) {
+                next.extend(self.neighbors(i).filter(|n| !closed[*n] && !beyond[*n]));
+            }
+        }
+        self.beyond = self.grown(&beyond, stroke);
+        self.paper = vec![light; solid.len()];
+        self.box_color = Some(color);
     }
 
     fn middle(&self, i: usize) -> Point {
@@ -836,33 +882,46 @@ struct Letters {
     /// Where the letters are in that.
     extent: Bounds,
     size: f64,
+    /// Whether there is a box behind the letters or beside them, hardly larger than they are.
+    has_box: bool,
 }
 
 impl Letters {
-    fn find(strip: &Strip, frame: &Affine, (x0, x1): (f64, f64), size: f64) -> Result<Letters> {
+    /// If they are on a box that is hardly larger than they are, it becomes the paper of
+    /// the strip.
+    fn find(strip: &mut Strip, frame: &Affine, (x0, x1): (f64, f64), size: f64) -> Result<Letters> {
         let inverse = frame.invert().context("This text is too flat")?;
         let count = strip.light.len();
         let place = |i: usize| inverse.apply(strip.middle(i));
         let is_inside = |(x, y): Point| {
             (x0 - 0.35 * size..x1 + 0.35 * size).contains(&x) && (HEIGHT.0 * size..HEIGHT.1 * size).contains(&y)
         };
-        let inside: Vec<bool> = (0..count).map(|i| is_inside(place(i))).collect();
+        let inside: Vec<bool> = (0..count).map(|i| !strip.beyond[i] && is_inside(place(i))).collect();
+        // A box behind all letters covers most of what is between them.
+        let is_behind = |area: &Bounds, places: &[Point]| {
+            let is_between = |p: &&Point| (x0..x1).contains(&p.0) && (0.0..0.7 * size).contains(&p.1);
+            let covered = places.iter().filter(is_between).count() as f64 / (0.7 * size * (x1 - x0));
+            area.x0 < x0 + 0.5 * size && area.x1 > x1 - 0.5 * size && covered > 0.4
+        };
 
         // Letters can also be brighter than what is behind them.
-        let differences: Vec<f32> = strip.paper.iter().zip(&strip.light).map(|(p, l)| p - l).collect();
+        let difference = |i: usize| if strip.beyond[i] { 0.0 } else { strip.paper[i] - strip.light[i] };
+        let differences: Vec<f32> = (0..count).map(difference).collect();
         let mut sorted: Vec<f32> = differences.iter().zip(&inside).filter(|(_, is)| **is).map(|(d, _)| *d).collect();
         sorted.sort_by(f32::total_cmp);
         ensure!(sorted.len() > 20, "This text is not on the page");
         let few = sorted.len() * 3 / 100;
         let (bright, dark) = (-sorted[few], sorted[sorted.len() - 1 - few]);
         let (sign, level) = if bright > dark { (-1.0, bright) } else { (1.0, dark) };
-        let mut noise: Vec<f32> = differences.iter().map(|d| d.abs()).collect();
-        let noise = 1.5 * *noise.select_nth_unstable_by(count / 2, f32::total_cmp).1;
+        let mut noise: Vec<f32> = (0..count).filter(|i| !strip.beyond[*i]).map(|i| differences[i].abs()).collect();
+        let middle = noise.len() / 2;
+        let noise = 1.5 * *noise.select_nth_unstable_by(middle, f32::total_cmp).1;
         ensure!(level > 20.0 && level > 4.0 * noise, "The letters are too pale to be edited");
         let ink: Vec<f32> = differences.iter().map(|d| sign * d / level).collect();
 
         // Pieces of ink, which are letters or parts of them.
-        let (mut own, mut other, mut seen) = (vec![false; count], vec![false; count], vec![false; count]);
+        let (mut own, mut other, mut seen) = (vec![false; count], strip.beyond.clone(), vec![false; count]);
+        let mut has_box = strip.box_color.is_some();
         let mut points: Vec<Point> = vec![];
         for first in 0..count {
             if seen[first] || ink[first] <= INK {
@@ -887,9 +946,15 @@ impl Letters {
             let filled = piece.len() as f64 / (wide * high * size * size).max(1.0);
             let is_rule = wide > 3.0 && high < 0.2 || wide < 0.15 && high > 1.3 || wide > 2.0 && filled < 0.18 || high > 1.4;
             let sum = places.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
-            let is_own = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
-            // White letters on a narrow dark box: the box would be taken for the ink, and vanish.
-            ensure!(!is_own || wide < 2.0 || filled < BOX, "Text on such a narrow box cannot be edited");
+            let is_in_line = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
+            let is_box = wide > 2.0 && filled > BOX;
+            // White letters on a narrow dark box: it is their paper, and not the ink.
+            if is_box && strip.box_color.is_none() && is_behind(&area, &places) {
+                strip.lie_on(&piece, size);
+                return Letters::find(strip, frame, (x0, x1), size);
+            }
+            has_box |= is_box && is_in_line;
+            let is_own = is_in_line && !is_box;
             // A letter that touches one of another line.
             if high > 1.4 && (0.2..1.5).contains(&wide) && filled > 0.18 {
                 piece.iter().for_each(|i| if inside[*i] { own[*i] = true } else { other[*i] = true });
@@ -914,7 +979,7 @@ impl Letters {
         let turn = tilt(&points, size);
         let back = turn.invert().context("This text is too flat")?;
         let straight: Vec<Point> = points.iter().map(|p| back.apply(*p)).collect();
-        Ok(Letters { ink, own, other, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size })
+        Ok(Letters { ink, own, other, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size, has_box })
     }
 
     /// The letters as if they were written straight.
@@ -1070,7 +1135,9 @@ impl Paper {
         // How far around each pixel the grain is evened out.
         let reach = (0.06 * size).clamp(2.0, 4.0) as usize;
         let means = Means::new(strip.width, strip.height, |i| (!is_ink[i]).then(|| strip.rgb[i].map(f64::from)));
-        let color = |i: usize| means.around(i, reach).filter(|_| !is_ink[i]).map_or([255.0; 3], |mean| mean.map(|v| v as f32));
+        // A small box may have no place that is far enough from all ink.
+        let unknown = strip.box_color.unwrap_or([255.0; 3]);
+        let color = |i: usize| means.around(i, reach).filter(|_| !is_ink[i]).map_or(unknown, |mean| mean.map(|v| v as f32));
         let mut colors: Vec<[f32; 3]> = (0..is_ink.len()).map(color).collect();
         fill_gaps(&mut colors, is_ink, strip.width);
         continue_lines(&mut colors, is_ink, strip.width, (0.3 * size) as usize);
@@ -1519,7 +1586,48 @@ impl Fit {
 
 #[cfg(test)]
 mod tests {
-    use super::{continue_lines, fill_gaps};
+    use super::{Letters, Strip, continue_lines, fill_gaps};
+    use crate::geom::Affine;
+
+    const DARK: [u8; 3] = [30, 45, 65];
+
+    /// White paper with something dark on it, around a line with letters of 20 pixels that
+    /// starts in column 20 and has its baseline below row 35.
+    fn strip(is_dark: impl Fn(usize, usize) -> bool) -> Strip {
+        let color = |i: usize| if is_dark(i % 160, i / 160) { DARK.map(f32::from) } else { [255.0; 3] };
+        Strip::new(160, (0..160 * 56).map(color).collect(), 20.0)
+    }
+
+    fn find(strip: &mut Strip, length: f64) -> Letters {
+        Letters::find(strip, &Affine::new(1.0, 0.0, 0.0, -1.0, 20.0, 36.0), (0.0, length), 20.0).unwrap()
+    }
+
+    /// Like some letters "l".
+    fn is_stroke(x: usize, y: usize) -> bool {
+        (20..131).contains(&x) && (x - 20) % 12 < 3 && (22..36).contains(&y)
+    }
+
+    #[test]
+    fn a_narrow_box_behind_white_letters_stays() {
+        // One of them touches the upper edge.
+        let is_white = |x: usize, y: usize| is_stroke(x, y) || (68..71).contains(&x) && (19..22).contains(&y);
+        let mut strip = strip(|x, y| (14..146).contains(&x) && (19..41).contains(&y) && !is_white(x, y));
+        let letters = find(&mut strip, 111.0);
+        assert!(letters.has_box);
+        assert!((0..strip.light.len()).all(|i| letters.own[i] == is_white(i % 160, i / 160)));
+        let patch = letters.patch(&strip).0.to_pixels().unwrap();
+        let is_dark = |p: &[u8]| p.iter().zip(DARK).all(|(a, b)| a.abs_diff(b) < 12);
+        assert!(patch.enumerate_pixels().filter(|(.., p)| p[3] > 0).all(|(.., p)| is_dark(&p.0[..3])));
+    }
+
+    #[test]
+    fn a_box_beside_letters_is_none_of_them() {
+        let is_letter = |x: usize, y: usize| x < 80 && is_stroke(x, y);
+        let mut strip = strip(|x, y| is_letter(x, y) || (90..148).contains(&x) && (24..36).contains(&y));
+        let letters = find(&mut strip, 128.0);
+        assert!(letters.has_box && strip.box_color.is_none());
+        assert!((0..strip.light.len()).all(|i| letters.own[i] == is_letter(i % 160, i / 160)));
+    }
 
     #[test]
     fn stripes_of_a_photo_go_on_behind_letters() {
