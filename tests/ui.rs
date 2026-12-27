@@ -40,7 +40,9 @@ fn system_fonts(ctx: &egui::Context) {
 
 fn start_with<'a>(file: Option<&str>, settings: impl Fn() -> Settings + 'a) -> Ui<'a> {
     let file = file.map(fixture);
-    let mut h = Harness::builder().with_size([1240.0, 896.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).with_context_setup(system_fonts).wgpu().build_ui_state(
+    // Without `.wgpu()`, which starts a graphics device for every test: Windows on ARM runs out of memory then.
+    // This way only the tests that call `render` start one.
+    let mut h = Harness::builder().with_size([1240.0, 896.0]).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).with_context_setup(system_fonts).build_ui_state(
         move |ui, app: &mut Option<App>| {
             let app = app.get_or_insert_with(|| {
                 let mut a = App::new(ui.ctx(), ENGINE.clone(), settings());
