@@ -342,24 +342,29 @@ pub struct LineFacts {
     starts_item: bool,
     /// The text is short enough for a bullet.
     is_like_bullet: bool,
+    /// The columns of a table are in it, with wide gaps between them.
+    is_row: bool,
 }
 
 pub fn facts_of(scene: &Scene) -> Vec<LineFacts> {
     let facts = |(i, l): (usize, &Line)| {
         let words = word_ranges(l);
         let text = scene.text(i, 0..l.units.len());
+        let size = text_size(scene, l);
+        let space = space_width(scene, l).unwrap_or(0.26 * size);
         let ends = |first: &Range<usize>, last: &Range<usize>| {
             let (left, right) = l.extent(first);
             (left, right, l.extent(last).1)
         };
         LineFacts {
             words: words.first().zip(words.last()).map(|(first, last)| ends(first, last)),
-            size: text_size(scene, l),
+            size,
             breaks: scene.breaks(i),
             text_box: scene.text_box(i).map(|b| b.id),
             starts_item: looks_like_item(scene, i) && !goes_on_from_above(scene, i),
             // Fonts with symbols can have any letter for it.
             is_like_bullet: is_bullet(text.trim()) || text.trim().chars().count() == 1,
+            is_row: !looks_like_item(scene, i) && is_table_row(l, &gaps_of(l), space, size),
         }
     };
     scene.lines.iter().enumerate().map(facts).collect()
@@ -444,6 +449,31 @@ pub fn word_ranges(line: &Line) -> Vec<Range<usize>> {
         }
     }
     out
+}
+
+/// The gaps between the words of a line: the unit in front of the next word, and how
+/// wide the gap is.
+fn gaps_of(line: &Line) -> Vec<(usize, f64)> {
+    let gap = |w: &[Range<usize>]| (w[1].start - 1, line.units[w[1].start].x0 - line.units[w[0].end - 1].x1);
+    word_ranges(line).windows(2).map(gap).collect()
+}
+
+/// Whether a gap is that of a tab or between columns.
+fn is_wide(gap: f64, space: f64, size: f64) -> bool {
+    gap >= 3.0 * space.max(0.2 * size)
+}
+
+/// Whether a line with these `gaps` is the row of a table, and not justified. Rows
+/// also end at the same edge, and their gaps are wider than a space.
+fn is_table_row(line: &Line, gaps: &[(usize, f64)], space: f64, size: f64) -> bool {
+    // Stretching a line makes all of its gaps wider, and none of them this wide.
+    let smallest = gaps.iter().map(|(_, gap)| *gap).fold(f64::MAX, f64::min);
+    let is_apart = |gap: f64| is_wide(gap, space, size) && (gap > 2.0 * size || gap > 3.0 * smallest);
+    let Some((last, _)) = gaps.iter().rfind(|(_, gap)| is_apart(*gap)) else { return false };
+    // Behind the number of a paragraph there is a wide gap as well, but then
+    // comes most of the line.
+    let (from, to) = line.extent(&visible_units(line));
+    to - line.units[last + 1].x0 < 0.5 * (to - from)
 }
 
 /// Width of a normal space in the font a line begins with, if it has one.
@@ -1090,7 +1120,10 @@ impl Flow {
         // Numbers in a narrow column are cells of a table.
         let is_wide = widest - left > 12.0 * size;
         let has_letters = |l: &Seen| scene.lines[l.line].units.iter().any(|u| u.text.contains(char::is_alphabetic));
-        let can_be_text = |l: &Seen| is_wide || has_letters(l);
+        // Rows end at the same edge without being full.
+        let facts = scene.facts();
+        let is_row = |l: &Seen| facts[l.line].is_row;
+        let can_be_text = |l: &Seen| (is_wide || has_letters(l)) && !is_row(l);
         let wraps = |a: &Seen, b: &Seen| {
             let is_full = a.right + flow.space + b.first_word > widest - 0.05 * size;
             is_full && b.breaks == 0 && can_be_text(a) && can_be_text(b) && b.bullet.is_none()
@@ -1099,7 +1132,8 @@ impl Flow {
         // Or a sentence clearly goes on, although the line is not quite full.
         let goes_on = |a: &Seen, b: &Seen| {
             let is_long = is_wide && a.right - left > 0.7 * (widest - left);
-            is_long && starts_lower(b) && !ends_sentence(a) && b.breaks == 0 && b.bullet.is_none() && is_alone(a) && is_alone(b)
+            let can_go_on = b.breaks == 0 && b.bullet.is_none() && !is_row(a) && !is_row(b);
+            is_long && starts_lower(b) && !ends_sentence(a) && can_go_on && is_alone(a) && is_alone(b)
         };
         let wraps = |a: &Seen, b: &Seen| wraps(a, b) || goes_on(a, b);
         // In a list of short entries that would be true for the widest one, too.
@@ -1114,9 +1148,9 @@ impl Flow {
             wraps(a, b) && (lower || em > 22.0 || em > 12.0 && a.right < widest - 0.05 * size)
         });
         // The next line looks the same and nothing sets it apart: no larger gap, no
-        // indent, no bullet.
+        // indent, no bullet. Every row of a table is a text of its own.
         let is_next = |a: &Seen, b: &Seen| {
-            let is_close = !is_far && leading.is_some_and(|l| a.y - b.y < 1.04 * l);
+            let is_close = !is_far && leading.is_some_and(|l| a.y - b.y < 1.04 * l) && !is_row(a) && !is_row(b);
             is_close && (a.left - b.left).abs() < 0.1 * size && b.bullet.is_none() && is_alone(a) && is_alone(b)
                 && looks_alike(scene, a.line, b.line)
         };
@@ -1227,11 +1261,8 @@ impl Flow {
     /// like the other columns of a table.
     pub fn with_columns(mut self, scene: &Scene) -> Flow {
         let line = &scene.lines[self.lines[0]];
-        let words = word_ranges(line);
-        // The unit in front of the next word, and the width of the gap.
-        let gap = |w: &[Range<usize>]| (w[1].start - 1, line.units[w[1].start].x0 - line.units[w[0].end - 1].x1);
-        let gaps: Vec<(usize, f64)> = words.windows(2).map(gap).collect();
-        if self.justified && !self.is_table_row(line, &gaps) {
+        let gaps = gaps_of(line);
+        if self.justified && !is_table_row(line, &gaps, self.space, self.size) {
             return self;
         }
         self.justified = false;
@@ -1240,17 +1271,10 @@ impl Flow {
         self
     }
 
-    /// Whether a line that seems to be justified is the row of a table. Rows also
-    /// end at the same edge, and their gaps are wider than a space.
-    fn is_table_row(&self, line: &Line, gaps: &[(usize, f64)]) -> bool {
-        // Stretching a line makes all of its gaps wider, and none of them this wide.
-        let smallest = gaps.iter().map(|(_, gap)| *gap).fold(f64::MAX, f64::min);
-        let is_apart = |gap: f64| self.is_wide(gap) && (gap > 2.0 * self.size || gap > 3.0 * smallest);
-        let Some((last, _)) = gaps.iter().rfind(|(_, gap)| is_apart(*gap)) else { return false };
-        // Behind the number of a paragraph there is a wide gap as well, but then
-        // comes most of the line.
-        let (from, to) = line.extent(&visible_units(line));
-        to - line.units[last + 1].x0 < 0.5 * (to - from)
+    /// The same if the text is the row of a table. Other text moves as a whole.
+    pub fn with_columns_of_row(self, scene: &Scene) -> Flow {
+        let is_row = self.blocks.is_empty() && scene.facts()[self.lines[0]].is_row;
+        if is_row { self.with_columns(scene) } else { self }
     }
 
     /// The units of a line behind which a column starts.
@@ -1258,9 +1282,9 @@ impl Flow {
         if nth == 0 { &self.columns } else { &[] }
     }
 
-    /// Whether a gap is that of a tab or between columns.
+    /// See [`is_wide`].
     fn is_wide(&self, gap: f64) -> bool {
-        gap >= 3.0 * self.space.max(0.2 * self.size)
+        is_wide(gap, self.space, self.size)
     }
 
     /// Words of a line of the flow, in the coordinates of the edited line.

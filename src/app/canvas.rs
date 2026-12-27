@@ -1642,10 +1642,11 @@ impl App {
                 let flow = Flow::of(&scene, line);
                 // Who changes only a word wants the rest of a table to stay.
                 let is_word = matches!(self.granularity, Granularity::Word | Granularity::Letter);
-                (line, units, if is_word { flow.with_columns(&scene) } else { flow })
+                (line, units, if is_word { flow.with_columns(&scene) } else { flow.with_columns_of_row(&scene) })
             }
             Selection::Paragraph(lines) => {
-                (lines[0], 0..scene.lines[lines[0]].units.len(), Flow::whole(&scene, &lines))
+                let flow = Flow::whole(&scene, &lines).with_columns_of_row(&scene);
+                (lines[0], 0..scene.lines[lines[0]].units.len(), flow)
             }
             Selection::Picture(_) | Selection::Drawing(_) | Selection::Group(_) => return,
         };

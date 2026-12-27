@@ -51,8 +51,8 @@ after the pages selected there, or else after the one in view. A right-click in 
 **Typing.** The box around a text gets wider while you type, up to the margin or the next column. After that, the text
 continues on the next line. Selected by paragraph (the default), the whole paragraph is one text box, and words also move
 up again when there is room.
-Selected by word or letter, the other columns of a table stay where they are. Only text that needs the whole gap pushes the
-next column along.
+In a table, every row is a text of its own, and its other columns stay where they are. Only text that needs the whole gap
+pushes the next column along.
 
 **Text boxes.** Pull the left or right side of the frame to make a text narrower or wider, and a corner to make the letters
 larger or smaller. The panel takes an exact font size. The width stays after saving. A click on the empty space beside a

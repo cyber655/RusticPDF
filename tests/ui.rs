@@ -4694,6 +4694,30 @@ fn rows_of_a_table_are_no_paragraph() {
 }
 
 #[test]
+fn every_row_of_a_table_is_a_text_of_its_own() {
+    // Both rows end at the same edge, like lines that are full.
+    let rows = "BT /F1 12 Tf 15 TL 72 700 Td [(Sales)-18000(21)-3000(34)] TJ T* [(Costs)-17945(56)-3000(78)] TJ ET";
+    for granularity in [Granularity::Paragraph, Granularity::Line] {
+        let mut h = open_page(content_page("own_rows", 0, rows));
+        app(&mut h).granularity = granularity;
+        assert_eq!(clicked(&mut h, "Sales"), ["Sales 21 34"]);
+        assert_eq!(clicked(&mut h, "Costs"), ["Costs 56 78"]);
+        let places = |h: &mut Ui| ["21", "34", "Costs", "56", "78"].map(|text| word(h, text));
+        let before = places(&mut h);
+        h.run_steps(20);
+        let p = word(&mut h, "Sales");
+        double_click(&mut h, p);
+        type_slowly(&mut h, "Sales of the last year");
+        let now = places(&mut h);
+        assert!(before.iter().zip(now).all(|(a, b)| (*a - b).length() < 0.1), "{granularity:?} {before:?} {now:?}");
+        // The frame ends behind the last number.
+        let end = extent(&mut h, "Sales of the last year 21 34").1;
+        let by = frame_corners(&mut h)[1].x - on_page(&mut h, 0, end, 0.0).x;
+        assert!((5.0..16.0).contains(&by), "{granularity:?}: {by}");
+    }
+}
+
+#[test]
 fn an_address_stays_one_text() {
     let mut h = open_paragraph("address", 0, &PARAGRAPH);
     click_button(&mut h, "Add");
