@@ -3,7 +3,7 @@
 
 use super::{App, theme};
 use crate::shrink::{Candidate, Packing, Quality, Smaller, candidates, on_all_cores};
-use eframe::egui::{self, Align, Id, Key, Layout, Ui, vec2};
+use eframe::egui::{self, Align, Id, Key, Layout, Modifiers, Ui, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +53,8 @@ impl App {
         match Packing::of(&pictures) {
             Some(now) => {
                 let quality = self.settings.picture_quality;
+                // Taken away, or the Enter that chose this in a menu would also answer the question.
+                self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                 self.save_window = Some(SaveWindow { pictures, now, quality, step: 0 });
             }
             None => _ = self.save_as(),
