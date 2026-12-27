@@ -34,9 +34,10 @@ const BATCH_WIDTH: usize = 8192;
 /// Below this, it is more likely a part of a photo than text.
 const MIN_CONFIDENCE: f32 = 0.5;
 /// So many clear letters are enough to know that a page is upright, if there are not
-/// many unclear ones: they are at least this part of all.
+/// many unclear ones: they are at least this part of all. The model is quite sure of what
+/// it reads upside down, too: up to 0.85 there, but mostly more than 0.9 in upright text.
 const MANY_LETTERS: f64 = 50.0;
-const MOSTLY_CLEAR: f64 = 0.6;
+const MOSTLY_CLEAR: f64 = 0.87;
 /// Fewer can be seen in any picture, however it is turned.
 const SOME_LETTERS: f64 = 10.0;
 /// A page is only turned if that many times more letters are clear then.
