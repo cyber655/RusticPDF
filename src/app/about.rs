@@ -23,6 +23,7 @@ impl App {
         // Or typing would go on behind the window.
         self.finish_edits();
         self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.settings_open = false;
         if self.about.is_none() {
             self.about = Some(About { icon: load_icon(&self.ctx) });
         }

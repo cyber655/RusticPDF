@@ -175,9 +175,12 @@ save it without its password first. On Windows and Linux, the copy that opens fo
 **Opening from other places.** Right-click a PDF in the Finder or in the Windows Explorer and choose RusticPDF under “Open With”.
 On a Mac, it opens in a new tab. On Windows and Linux, it gets its own window: use “Open…” there to have it in a tab.
 
+**Settings.** “Settings…” is in the menu “RusticPDF” on a Mac, and in the menu “File” on Windows and Linux. What changes how
+you edit, such as “Select Text By”, is in the menu “Edit”.
+
 **Default app.** At the start, a window offers to make RusticPDF the app that opens all PDFs. After “Not now” it asks again on
-another day, after “Never show again” it does not. “Make RusticPDF the Default PDF App” in the menu “Settings” always does the
-same. Windows only lets you change this yourself, so its settings open, where you choose RusticPDF for .pdf files. The entry is
+another day, after “Never show again” it does not. “Make RusticPDF the default PDF app” in the settings always does the
+same. Windows only lets you change this yourself, so its settings open, where you choose RusticPDF for .pdf files. The button is
 gray if the app is not installed: on Windows when it comes from the `.zip`, on a Mac when it was started from the `.dmg`. On
 Linux, the app from the `.tar.gz` also gets an entry in the menu of apps this way. After moving its folder, choose it again.
 

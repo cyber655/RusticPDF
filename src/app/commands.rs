@@ -5,8 +5,8 @@ use super::updates::Reason;
 use super::clipboard::{COPY, PASTE, PASTE_MATCHING};
 use super::page_size::SizeEntry;
 use super::{
-    App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, UNDO, cmd, theme,
-    website,
+    App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, SETTINGS, UNDO, cmd,
+    theme, website,
 };
 use crate::document::PageSize;
 use crate::scene::Granularity;
@@ -21,6 +21,7 @@ pub enum Command {
     CheckForUpdates,
     Website,
     Repository,
+    Settings,
     Quit,
     /// A file with one empty page.
     New,
@@ -50,8 +51,6 @@ pub enum Command {
     FitWidth,
     SelectBy(Granularity),
     MakeRoom,
-    DailyUpdates,
-    MakeDefault,
 }
 
 pub enum Item {
@@ -60,8 +59,20 @@ pub enum Item {
     Line,
 }
 
-/// The menu bar. On a Mac, the menu of the app comes before these. It has the
-/// entries that are under "File" and "Help" elsewhere.
+/// The entries at the top of the menu of the app, which only a Mac has.
+/// Elsewhere they are under "File" and "Help".
+pub fn app_menu() -> Vec<Item> {
+    use Item::{Entry, Line};
+    vec![
+        Entry("About RusticPDF", None, Command::About),
+        Entry("Check for Updates…", None, Command::CheckForUpdates),
+        Entry("Visit detailed-charts.com", None, Command::Website),
+        Line,
+        Entry("Settings…", Some(SETTINGS), Command::Settings),
+    ]
+}
+
+/// The menu bar. On a Mac, the menu of the app comes before these.
 pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
     use Item::{Entry, Line, Menu};
     let mut file = vec![
@@ -111,23 +122,18 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Zoom Out", Some(cmd(Key::Minus)), Command::ZoomOut),
         Entry("Fit Page Width", Some(cmd(Key::Num0)), Command::FitWidth),
     ];
-    let settings = vec![
-        Entry("Check for Updates Once a Day", None, Command::DailyUpdates),
-        Entry("Make RusticPDF the Default PDF App", None, Command::MakeDefault),
-    ];
     let mut help = vec![
         Entry("Visit detailed-charts.com", None, Command::Website),
         Entry("RusticPDF on GitHub", None, Command::Repository),
+        Line,
+        Entry("Check for Updates…", None, Command::CheckForUpdates),
     ];
     if !mac {
-        file.extend([Line, Entry("Exit", None, Command::Quit)]);
-        help.extend([
-            Line,
-            Entry("Check for Updates…", None, Command::CheckForUpdates),
-            Entry("About RusticPDF", None, Command::About),
-        ]);
+        let settings = Entry("Settings…", Some(SETTINGS), Command::Settings);
+        file.extend([Line, settings, Line, Entry("Exit", None, Command::Quit)]);
+        help.push(Entry("About RusticPDF", None, Command::About));
     }
-    vec![("File", file), ("Edit", edit), ("View", view), ("Settings", settings), ("Help", help)]
+    vec![("File", file), ("Edit", edit), ("View", view), ("Help", help)]
 }
 
 /// What the menus have to know about the app.
@@ -135,7 +141,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
 pub struct State {
     has_file: bool,
     can_close: bool,
-    /// A window with a question or "About" is open.
+    /// A window with a question, "About" or "Settings" is open.
     busy: bool,
     /// It asks for a password, which many people paste.
     asks_for_password: bool,
@@ -143,9 +149,6 @@ pub struct State {
     is_recognizing: bool,
     granularity: Granularity,
     make_room: bool,
-    daily_updates: bool,
-    /// The system knows the app, so it can become the one for all PDFs.
-    can_be_default: bool,
 }
 
 impl State {
@@ -154,9 +157,8 @@ impl State {
         match command {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
-            Quit | New | NewTab | Open | SelectBy(_) | MakeRoom | DailyUpdates => !self.busy,
+            Settings | Quit | New | NewTab | Open | SelectBy(_) | MakeRoom => !self.busy,
             Close => self.can_close && !self.busy,
-            MakeDefault => self.can_be_default && !self.busy,
             RecognizeText if self.is_recognizing => false,
             _ => self.has_file && !self.busy,
         }
@@ -167,7 +169,6 @@ impl State {
         match command {
             Command::SelectBy(g) => Some(self.granularity == g),
             Command::MakeRoom => Some(self.make_room),
-            Command::DailyUpdates => Some(self.daily_updates),
             _ => None,
         }
     }
@@ -196,8 +197,6 @@ impl App {
             is_recognizing: self.recognition.is_some(),
             granularity: self.granularity,
             make_room: self.settings.make_room,
-            daily_updates: self.settings.look_for_updates,
-            can_be_default: self.default_app.system.is_some(),
         }
     }
 
@@ -251,6 +250,7 @@ impl App {
             }
             Command::Website => self.ctx.open_url(OpenUrl::new_tab(website::URL)),
             Command::Repository => self.ctx.open_url(OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY"))),
+            Command::Settings => self.open_settings(),
             Command::Quit => self.start(Next::Quit),
             Command::New => self.new_file(),
             Command::NewTab => self.new_tab(),
@@ -282,11 +282,6 @@ impl App {
                 self.settings.make_room = !self.settings.make_room;
                 self.settings.save();
             }
-            Command::DailyUpdates => {
-                self.settings.look_for_updates = !self.settings.look_for_updates;
-                self.settings.save();
-            }
-            Command::MakeDefault => self.become_default(),
         }
     }
 

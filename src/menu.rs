@@ -3,7 +3,7 @@
 //!
 //! macOS gives the shortcuts shown here to the menus, not to the window.
 
-use crate::app::commands::{Command, Item, State, menus};
+use crate::app::commands::{Command, Item, State, app_menu, menus};
 use eframe::egui::{Key, KeyboardShortcut};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -98,16 +98,19 @@ impl Target {
         item
     }
 
+    fn item(&self, item: &Item) -> Retained<NSMenuItem> {
+        match item {
+            Item::Entry(title, shortcut, command) => self.entry(title, *shortcut, *command),
+            Item::Menu(title, items) => self.menu(title, items),
+            Item::Line => NSMenuItem::separatorItem(self.mtm()),
+        }
+    }
+
     /// An item that opens a menu with the given items.
     fn menu(&self, title: &str, items: &[Item]) -> Retained<NSMenuItem> {
         let menu = NSMenu::initWithTitle(self.mtm().alloc(), &NSString::from_str(title));
         for item in items {
-            let item = match item {
-                Item::Entry(title, shortcut, command) => self.entry(title, *shortcut, *command),
-                Item::Menu(title, items) => self.menu(title, items),
-                Item::Line => NSMenuItem::separatorItem(self.mtm()),
-            };
-            menu.addItem(&item);
+            menu.addItem(&self.item(item));
         }
         let item = bare_item(title, "", self.mtm());
         item.setSubmenu(Some(&menu));
@@ -120,6 +123,7 @@ fn key_equivalent(shortcut: KeyboardShortcut) -> String {
     match shortcut.logical_key {
         Key::Plus => "+".into(),
         Key::Minus => "-".into(),
+        Key::Comma => ",".into(),
         key if shortcut.modifiers.shift => key.name().to_uppercase(),
         key => key.name().to_lowercase(),
     }
@@ -174,13 +178,8 @@ fn extend_app_menu(menu: &NSMenu, target: &Target) {
     if menu.numberOfItems() > 0 {
         menu.removeItemAtIndex(0);
     }
-    let items = [
-        ("About RusticPDF", Command::About),
-        ("Check for Updates…", Command::CheckForUpdates),
-        ("Visit detailed-charts.com", Command::Website),
-    ];
-    for (i, (title, command)) in (0..).zip(items) {
-        menu.insertItem_atIndex(&target.entry(title, None, command), i);
+    for (i, item) in (0..).zip(app_menu()) {
+        menu.insertItem_atIndex(&target.item(&item), i);
     }
     for item in menu.itemArray() {
         if item.action() == Some(sel!(hide:)) {

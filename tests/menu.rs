@@ -55,17 +55,17 @@ mod mac {
 
         let menus: Vec<_> = bar.itemArray().iter().map(|i| i.submenu().unwrap()).collect();
         let names: Vec<String> = menus.iter().skip(1).map(|m| m.title().to_string()).collect();
-        assert_eq!(names, ["File", "Edit", "View", "Settings", "Help"]);
+        assert_eq!(names, ["File", "Edit", "View", "Help"]);
         assert_eq!(menus[0].itemArray().lastObject().unwrap().title().to_string(), "Quit RusticPDF");
         // Quitting must go through the app, or unsaved changes would be lost.
-        let all = [Command::About, Command::CheckForUpdates, Command::Website, Command::Quit];
+        let all = [Command::About, Command::CheckForUpdates, Command::Website, Command::Settings, Command::Quit];
         assert_eq!(click_all(&menus[0], &commands), all);
         // Without a file, there is nothing to save or edit.
         let start = [Command::New, Command::NewTab, Command::Open];
         assert_eq!(click_all(&menus[1], &commands), start);
         assert_eq!(click_all(&menus[2], &commands), [Command::MakeRoom]);
-        assert_eq!(click_all(&menus[4], &commands), [Command::DailyUpdates]);
-        assert_eq!(click_all(&menus[5], &commands), [Command::Website, Command::Repository]);
+        let help = [Command::Website, Command::Repository, Command::CheckForUpdates];
+        assert_eq!(click_all(&menus[4], &commands), help);
         let select = menus[2].itemWithTitle(ns_string!("Select Text By")).unwrap().submenu().unwrap();
         assert_eq!(click_all(&select, &commands).len(), 4);
         let on = |i| select.itemAtIndex(i).unwrap().state() == NSControlStateValueOn;

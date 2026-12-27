@@ -109,7 +109,8 @@ see [supported systems](docs/development.md#supported-systems).
 ### Updates
 
 The editor looks for a new version once a day and tells you about it. It sends nothing about your files, and you can turn
-this off in the menu **Settings**. On a Mac, one click installs it. Or enter `brew upgrade rusticpdf`, if you use Homebrew.
+this off under **Settings…**, on a Mac in the menu **RusticPDF**, elsewhere in the menu **File**. On a Mac, one click installs
+it. Or enter `brew upgrade rusticpdf`, if you use Homebrew.
 On Windows, enter `winget upgrade cyber655.RusticPDF`. New versions arrive there a little later, after a check by Microsoft.
 
 ## License

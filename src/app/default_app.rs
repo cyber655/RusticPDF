@@ -1,5 +1,5 @@
 //! Offers to make this the app that opens all PDFs: in a window at the start,
-//! and in the menu "Settings".
+//! and in the window "Settings".
 //!
 //! macOS and Linux let an app change that. Windows leaves it to the user, so
 //! there the right page of its settings opens.
@@ -162,7 +162,7 @@ impl App {
             Answer::Never => {
                 self.settings.default_app_asked = NEVER.into();
                 self.settings.save();
-                self.notify("You can still change it in the menu “Settings”.");
+                self.notify("You can still change it in the settings.");
             }
         }
     }

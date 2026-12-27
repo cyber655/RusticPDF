@@ -23,6 +23,7 @@ mod platform;
 mod recognize;
 mod search;
 mod settings;
+mod settings_window;
 mod sidebar;
 mod tabs;
 mod text_box;
@@ -157,6 +158,8 @@ pub struct App {
     pub default_app: default_app::DefaultApp,
     /// The window "About RusticPDF", while it is open.
     about: Option<about::About>,
+    /// Whether the window "Settings" is open.
+    settings_open: bool,
     /// The window that asks for a password, while it is open.
     password_window: Option<password::PasswordWindow>,
     /// The window that asks for the size of a new page, while it is open.
@@ -218,6 +221,7 @@ const OPEN: KeyboardShortcut = cmd(Key::O);
 const CLOSE: KeyboardShortcut = cmd(Key::W);
 const SAVE: KeyboardShortcut = cmd(Key::S);
 const SAVE_AS: KeyboardShortcut = cmd_shift(Key::S);
+const SETTINGS: KeyboardShortcut = cmd(Key::Comma);
 const PRINT: KeyboardShortcut = cmd(Key::P);
 /// ⌘P on a Mac, but many people are used to Ctrl from other systems.
 const PRINT_CTRL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::P);
@@ -268,6 +272,7 @@ impl App {
             updates: Updates::default(),
             default_app: default_app::DefaultApp::default(),
             about: None,
+            settings_open: false,
             password_window: None,
             size_window: None,
             menu: None,
@@ -392,7 +397,7 @@ impl App {
 
     /// The same, but without the question at the start, which can wait.
     fn has_urgent_window(&self) -> bool {
-        self.about.is_some() || self.has_question()
+        self.about.is_some() || self.settings_open || self.has_question()
     }
 
     /// Whether one of them asks about the file in view, or about one to be opened.
@@ -636,6 +641,7 @@ impl App {
         let (new, new_tab, close) = (hit(&NEW), hit(&NEW_TAB), hit(&CLOSE));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
         let find = hit(&FIND);
+        let settings = hit(&SETTINGS);
         let paste_matching = hit(&clipboard::PASTE_MATCHING);
         let (rotate_left, rotate_right) = (hit(&ROTATE_LEFT), hit(&ROTATE_RIGHT));
         let zoom_in = hit(&cmd(Key::Plus)) || hit(&cmd(Key::Equals));
@@ -673,6 +679,9 @@ impl App {
         }
         if find {
             self.start_search();
+        }
+        if settings {
+            self.open_settings();
         }
         if paste_matching {
             self.paste_matching();
@@ -1080,6 +1089,7 @@ impl App {
         self.recognition_bar();
         self.confirm_dialog();
         self.about_window();
+        self.settings_window();
         self.show_password_window();
         self.page_size_window();
         self.default_app_window();

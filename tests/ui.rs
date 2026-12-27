@@ -5204,10 +5204,9 @@ fn the_menus_do_the_same_as_the_keys() {
     // Settings.
     choose(&mut h, Command::SelectBy(Granularity::Word));
     assert!(app(&mut h).granularity == Granularity::Word);
-    assert!(on(Command::SelectBy(Granularity::Word)) && on(Command::DailyUpdates));
-    choose(&mut h, Command::DailyUpdates);
+    assert!(on(Command::SelectBy(Granularity::Word)) && on(Command::MakeRoom));
     choose(&mut h, Command::MakeRoom);
-    assert!(!on(Command::DailyUpdates) && !on(Command::MakeRoom));
+    assert!(!on(Command::MakeRoom));
 }
 
 #[test]
@@ -5346,10 +5345,12 @@ fn it_offers_to_open_all_pdfs_until_the_user_never_wants_to_see_it_again() {
     assert_eq!(Settings::load_from(path.clone()).default_app_asked, "never");
     let mut h = open();
     assert!(!is_asking(&h));
-    // The menu still has it.
-    let (send, state) = app(&mut h).connect_menu();
-    assert!(state.get().allows(Command::MakeDefault));
-    send.send(Command::MakeDefault).unwrap();
+    // The settings still have it.
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::Settings).unwrap();
+    settle(&mut h);
+    shot(&mut h, "settings");
+    h.get_by_label("Make RusticPDF the default PDF app").click();
     settle(&mut h);
     assert_eq!(app(&mut h).message_text(), Some("PDFs now open with RusticPDF."));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
