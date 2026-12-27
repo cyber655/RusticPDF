@@ -194,6 +194,9 @@ pub struct App {
     toolbar_typed: Option<toolbar_number::Typed>,
     /// What the list of fonts is searched for.
     font_search: String,
+    /// How much of the panel at the right is unfolded, from 0 to 1. `None` shows it at
+    /// once as it should be, without moving.
+    panel_shown: Option<f32>,
     /// It got the keys pressed in this frame, even if that has just ended it.
     number_has_keys: bool,
     /// The number field that shows its Enter button.
@@ -315,6 +318,7 @@ impl App {
             typing: None,
             toolbar_typed: None,
             font_search: String::new(),
+            panel_shown: None,
             number_has_keys: false,
             enter_shown: None,
             print_dialog: crate::print::show_dialog,
@@ -1082,7 +1086,7 @@ impl App {
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
         let in_background = self.is_reading() || self.recognition.is_some() || self.is_saving(0..self.tabs.len()) || !self.default_app.is_idle();
-        self.textures.is_idle() && self.updates.is_idle() && self.recent.is_idle() && !in_background
+        self.textures.is_idle() && self.updates.is_idle() && self.recent.is_idle() && !in_background && !self.is_panel_moving()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {

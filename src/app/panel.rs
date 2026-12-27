@@ -5,9 +5,16 @@ use super::{App, adjust::Placement};
 use crate::geom::{Affine, Point, Quad};
 use crate::scene::{Rgb, Selection};
 use crate::shape::{Kind, Shape, stretch};
-use eframe::egui::{self, Align, Color32, DragValue, Id, Layout, Rect, Response, Ui};
+use eframe::egui::{self, Color32, DragValue, Id, Rect, Response, Ui};
 use std::ops::RangeInclusive;
 
+/// Width of the panel, and of what is left of it while it is folded away.
+const OPEN_WIDTH: f32 = 264.0;
+const FOLDED_WIDTH: f32 = 44.0;
+/// How long it takes to fold it, in seconds.
+const FOLD_TIME: f32 = 0.2;
+/// Beside the button that folds it.
+const MARGIN: i8 = 8;
 const ENTER_WIDTH: f32 = 42.0;
 /// Space for the letter at the left end of a field.
 const LABEL_WIDTH: f32 = 20.0;
@@ -79,76 +86,109 @@ fn section(ui: &mut Ui, title: &str) {
     ui.label(egui::RichText::new(title).font(theme::medium(12.5)).color(theme::palette(ui).weak));
 }
 
-fn frame(ui: &Ui, sides: i8) -> egui::Frame {
-    egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(egui::Margin { left: sides, right: sides, top: 8, bottom: 0 })
+/// The title of the panel, beside the button that folds it away.
+fn header(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        // Not across the button while the panel is still narrow.
+        let mut free = ui.clip_rect();
+        free.max.x -= theme::HEIGHT + f32::from(MARGIN);
+        ui.shrink_clip_rect(free);
+        ui.label(theme::title(title, 16.0).color(theme::palette(ui).strong));
+    });
 }
 
 impl App {
     pub(super) fn show_panel(&mut self, ui: &mut Ui) {
         self.number_has_keys = self.typing.is_some();
         self.finish_typing();
-        if !self.settings.panel_open {
-            let panel = egui::Panel::right("properties_closed").resizable(false).exact_size(44.0);
-            panel.frame(frame(ui, 8)).show(ui, |ui| {
-                self.header(ui, "");
-            });
-            return;
-        }
-        let mut margins = frame(ui, 14);
-        // The button at the top stays in its place when the panel is closed.
-        margins.inner_margin.right = 8;
-        egui::Panel::right("properties").resizable(false).exact_size(264.0).frame(margins).show(ui, |ui| {
-            let selected = self.selected.clone();
-            match (selected, self.placement()) {
-                (Some(s), Some(p)) => {
-                    let title = match &s.sel {
-                        _ if self.editor.is_some() => "Editing text",
-                        Selection::Text { .. } => "Text",
-                        Selection::Paragraph(_) => "Paragraph",
-                        Selection::Picture(_) => "Picture",
-                        Selection::Drawing(_) => self.shape().map_or("Shape", |s| s.name()),
-                        Selection::Group(_) => "Selection",
-                    };
-                    self.header(ui, title);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.set_width(ui.available_width() - 6.0);
-                        self.properties(ui, &s.sel, p);
-                        if self.editor.is_some() {
-                            self.typing_options(ui);
-                        }
-                        ui.add_space(14.0);
-                    });
-                }
-                _ if self.has_found() => {
-                    self.header(ui, "Search results");
-                    self.found_list(ui);
-                }
-                _ => {
-                    self.header(ui, "Nothing selected");
-                    ui.add_space(2.0);
-                    ui.weak("Click text, a picture, a line or a box on the page. Click text twice to type in it.");
-                    ui.add_space(6.0);
-                    ui.weak("Hold Shift and drag over the page to select everything there.");
-                }
+        let shown = self.move_panel();
+        let width = egui::lerp(FOLDED_WIDTH..=OPEN_WIDTH, shown);
+        let margins = egui::Margin { left: MARGIN, right: MARGIN, top: MARGIN, bottom: 0 };
+        let frame = egui::Frame::new().fill(theme::palette(ui).surface).inner_margin(margins);
+        egui::Panel::right("properties").resizable(false).exact_size(width).frame(frame).show(ui, |ui| {
+            let area = ui.max_rect();
+            self.fold_button(ui, area);
+            if shown > 0.0 {
+                // Always as wide as in the open panel, or the text would wrap while it moves.
+                let hidden = OPEN_WIDTH - width;
+                let content = Rect::from_min_max(area.min + egui::vec2(6.0, 0.0), area.max + egui::vec2(hidden, 0.0));
+                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                inside.set_opacity(shown);
+                self.panel_content(&mut inside);
             }
         });
     }
 
-    /// Title of the panel with the button that folds it away or back.
-    fn header(&mut self, ui: &mut Ui, title: &str) {
-        ui.horizontal(|ui| {
-            if !title.is_empty() {
-                ui.label(theme::title(title, 16.0).color(theme::palette(ui).strong));
+    fn is_panel_open(&self) -> bool {
+        self.settings.panel_open
+    }
+
+    /// Whether the panel is just being folded away or back.
+    pub(super) fn is_panel_moving(&self) -> bool {
+        self.panel_shown.is_some_and(|shown| shown != f32::from(self.is_panel_open()))
+    }
+
+    /// Fold the panel a bit further, if it is not yet as it should be. Returns how
+    /// much of it is visible, from 0 to 1.
+    fn move_panel(&mut self) -> f32 {
+        let target = f32::from(self.is_panel_open());
+        let step = self.ctx.input(|i| i.stable_dt).min(0.1) / FOLD_TIME;
+        let shown = self.panel_shown.map_or(target, |shown| shown + (target - shown).clamp(-step, step));
+        self.panel_shown = Some(shown);
+        if self.is_panel_moving() {
+            self.ctx.request_repaint();
+        }
+        // Slow at both ends.
+        egui::emath::easing::quadratic_in_out(shown)
+    }
+
+    /// At the top right corner, where it stays when the panel is folded away.
+    fn fold_button(&mut self, ui: &mut Ui, panel: Rect) {
+        let size = egui::Vec2::splat(theme::HEIGHT);
+        let corner = Rect::from_min_size(panel.right_top() - egui::vec2(size.x, 0.0), size);
+        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+        let is_open = self.is_panel_open();
+        let tip = if is_open { "Hide this panel" } else { "Show the properties" };
+        if theme::fold_button(&mut corner, Side::Right, is_open, tip).clicked() {
+            self.settings.panel_open = !is_open;
+            self.settings.save();
+        }
+    }
+
+    fn panel_content(&mut self, ui: &mut Ui) {
+        let selected = self.selected.clone();
+        match (selected, self.placement()) {
+            (Some(s), Some(p)) => {
+                let title = match &s.sel {
+                    _ if self.editor.is_some() => "Editing text",
+                    Selection::Text { .. } => "Text",
+                    Selection::Paragraph(_) => "Paragraph",
+                    Selection::Picture(_) => "Picture",
+                    Selection::Drawing(_) => self.shape().map_or("Shape", |s| s.name()),
+                    Selection::Group(_) => "Selection",
+                };
+                header(ui, title);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 6.0);
+                    self.properties(ui, &s.sel, p);
+                    if self.editor.is_some() {
+                        self.typing_options(ui);
+                    }
+                    ui.add_space(14.0);
+                });
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let open = self.settings.panel_open;
-                let tip = if open { "Hide this panel" } else { "Show the properties" };
-                if theme::fold_button(ui, Side::Right, open, tip).clicked() {
-                    self.settings.panel_open = !open;
-                    self.settings.save();
-                }
-            });
-        });
+            _ if self.has_found() => {
+                header(ui, "Search results");
+                self.found_list(ui);
+            }
+            _ => {
+                header(ui, "Nothing selected");
+                ui.add_space(2.0);
+                ui.weak("Click text, a picture, a line or a box on the page. Click text twice to type in it.");
+                ui.add_space(6.0);
+                ui.weak("Hold Shift and drag over the page to select everything there.");
+            }
+        }
     }
 
     /// Pressing the mouse anywhere else ends typing in a number field. This has

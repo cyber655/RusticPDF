@@ -852,8 +852,12 @@ fn panel_stays_closed_after_a_restart() {
     let mut h = open();
     assert!(h.query_by_label("Nothing selected").is_some(), "open unless the user closed it");
     let at = h.get_by_label("Hide this panel").rect().center();
+    let open_width = app(&mut h).page_area().width();
     click(&mut h, at);
     h.run_steps(3);
+    let moving = app(&mut h).page_area().width();
+    settle(&mut h);
+    assert!(open_width < moving && moving < app(&mut h).page_area().width(), "it does not jump");
     assert!(h.query_by_label("Nothing selected").is_none());
     shot(&mut h, "9_panel_closed");
 
@@ -863,7 +867,7 @@ fn panel_stays_closed_after_a_restart() {
     select_picture(&mut h);
     // The button is in the same place.
     click(&mut h, at);
-    h.run_steps(3);
+    settle(&mut h);
     assert!(h.query_by_label("Picture").is_some());
 
     let h = open();
@@ -1657,7 +1661,7 @@ fn page_list_is_visible_again_for_every_opened_file() {
     // The panel on the right stays the way the user has set it.
     let right = h.get_by_label("Hide this panel").rect().center();
     click(&mut h, right);
-    h.run_steps(3);
+    settle(&mut h);
     // A page is selected in the list when it is folded away.
     click(&mut h, Pos2::new(90.0, 196.0));
     let at = Pos2::new(28.0, right.y);
