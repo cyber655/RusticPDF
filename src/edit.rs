@@ -717,6 +717,10 @@ impl<'a> FlowText<'a> {
                     }
                     let word = word_of(words, at).max(first_word);
                     let step = moves.get(word).copied().unwrap_or_default();
+                    let p = match (p, self.gap_behind(nth, word, at).filter(|_| width.abs() > 1e-9)) {
+                        (Piece::Original(Item::Adjust(a)), Some(gap)) => Piece::Original(Item::Adjust(a * gap / (width * scale))),
+                        (p, _) => p,
+                    };
                     let own = if let Piece::Foreign { color, .. } = p { color } else { None };
                     let color = color_at(at).or(own);
                     let is_new = matches!(p, Piece::Foreign { .. } | Piece::Original(Item::Glyph(_)))
@@ -754,6 +758,15 @@ impl<'a> FlowText<'a> {
             first += self.segments[nth].chars();
         }
         out
+    }
+
+    /// How far it is from a place behind a word to the next column, if that is still on the
+    /// same line. The gap has to end there, or they would be two texts from now on.
+    fn gap_behind(&self, nth: usize, word: usize, x: f64) -> Option<f64> {
+        let (own, next) = (self.words[nth].get(word)?, self.words[nth].get(word + 1)?);
+        let ((dx, dy), (next_dx, next_dy)) = (self.moves[nth][word], self.moves[nth][word + 1]);
+        let is_gap = matches!(next.joint, Joint::Column(_)) && x > own.x1 - 0.01 && (dy - next_dy).abs() < 1e-3;
+        is_gap.then_some(next.x0 + next_dx - x - dx)
     }
 
     /// Whether edited lines were broken only because they were full.
