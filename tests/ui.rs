@@ -3378,9 +3378,11 @@ fn text_pasted_without_a_place_stays_out_of_other_text() {
 fn the_menu_pastes_new_text_on_an_empty_place() {
     let mut h = open_paragraph("paste_menu", 0, &PARAGRAPH);
     let empty = word(&mut h, "Another") + vec2(100.0, 200.0);
-    // There is no menu without something to paste.
+    // There is nothing to paste yet.
     right_click(&mut h, empty);
-    assert!(h.query_by_label_contains("Paste").is_none());
+    assert!(h.query_by_label_contains("Paste").is_none() && h.query_by_label("Rotate page left").is_some());
+    h.key_press(Key::Escape);
+    settle(&mut h);
     app(&mut h).can_paste = || true;
     right_click(&mut h, empty);
     shot(&mut h, "46_paste_menu");
@@ -6220,6 +6222,30 @@ fn pages_are_turned() {
     let current = app(&mut h).current_index();
     assert_eq!(turned(&mut h)[current], 90);
     assert_eq!(turned(&mut h).iter().sum::<i64>(), 90);
+}
+
+#[test]
+fn a_right_click_anywhere_on_a_page_can_turn_it() {
+    let mut h = open_paragraph("rotate_menu", 0, &PARAGRAPH);
+    let turned = |h: &mut Ui| scene(h, 0).page_box.rotate;
+    let empty = word(&mut h, "Another") + vec2(100.0, 200.0);
+    right_click(&mut h, empty);
+    shot(&mut h, "rotate_menu");
+    click_button(&mut h, "Rotate page right");
+    settle(&mut h);
+    assert_eq!(turned(&mut h), 90);
+    assert!(h.query_by_label("Rotate page right").is_none(), "the menu is closed");
+    app(&mut h).undo();
+    settle(&mut h);
+    // On text, too. What was typed stays.
+    cursor_before(&mut h, "few");
+    type_slowly(&mut h, "very ");
+    let few = word(&mut h, "few");
+    right_click(&mut h, few);
+    click_button(&mut h, "Rotate page left");
+    settle(&mut h);
+    assert_eq!(turned(&mut h), 270);
+    assert!(trimmed(&mut h).iter().any(|l| l.starts_with("This paragraph has a very few")));
 }
 
 // ---- marking text --------------------------------------------------------

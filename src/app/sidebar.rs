@@ -175,14 +175,27 @@ impl App {
     pub(super) fn rotate_pages(&mut self, degrees: i64) {
         self.finish_edits();
         let current = self.current_index();
-        let Some(open) = &mut self.open else { return };
+        let Some(open) = &self.open else { return };
         let mut ids = self.sidebar.selected.clone();
         ids.retain(|p| open.pdf.pages().contains(p));
         if ids.is_empty() {
             ids.extend(open.pdf.pages().get(current));
         }
-        open.pdf.rotate_pages(&ids, degrees);
-        let numbers = page_numbers(open.pdf.pages(), &ids);
+        self.rotate(&ids, degrees);
+    }
+
+    /// Turn only this page, whatever is selected in the list.
+    pub(super) fn rotate_page(&mut self, page: ObjectId, degrees: i64) {
+        self.finish_edits();
+        if self.open.as_ref().is_some_and(|o| o.pdf.pages().contains(&page)) {
+            self.rotate(&HashSet::from([page]), degrees);
+        }
+    }
+
+    fn rotate(&mut self, ids: &HashSet<ObjectId>, degrees: i64) {
+        let Some(open) = &mut self.open else { return };
+        open.pdf.rotate_pages(ids, degrees);
+        let numbers = page_numbers(open.pdf.pages(), ids);
         open.pdf.commit_about(if ids.len() == 1 { "Rotate page" } else { "Rotate pages" }, numbers);
         self.selected = None;
     }
@@ -517,6 +530,13 @@ fn top_after_resize(before: &[Vec2], after: &[Vec2], top: f32, view: f32, curren
     (new_y + part * new_height - on_screen).clamp(0.0, (end - view).max(0.0))
 }
 
+/// The menu entries that turn "page" or "3 pages". Returns how far, clockwise in degrees.
+pub(super) fn rotate_entries(ui: &mut Ui, pages: &str) -> Option<i64> {
+    let left = ui.button(format!("Rotate {pages} left")).clicked();
+    let right = ui.button(format!("Rotate {pages} right")).clicked();
+    if left { Some(-90) } else { right.then_some(90) }
+}
+
 /// `copied`: how many pages can be pasted, if any.
 fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied: Option<usize>) -> Option<MenuEntry> {
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
@@ -525,8 +545,7 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied:
     let pages = if selected > 1 { format!("{selected} pages") } else { "page".into() };
     let copy = ui.button(format!("Copy {pages}")).clicked();
     let paste = copied.is_some_and(|n| ui.button(format!("Paste {} after this", count_of(n))).clicked());
-    let left = ui.button(format!("Rotate {pages} left")).clicked();
-    let right = ui.button(format!("Rotate {pages} right")).clicked();
+    let turn = rotate_entries(ui, &pages);
     let size = ui.menu_button("Add empty page", size_entries).inner.flatten();
     if delete {
         Some(MenuEntry::DeletePages)
@@ -534,8 +553,8 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied:
         Some(MenuEntry::CopyPages)
     } else if paste {
         Some(MenuEntry::PastePages)
-    } else if left || right {
-        Some(MenuEntry::RotatePages(if left { -90 } else { 90 }))
+    } else if let Some(degrees) = turn {
+        Some(MenuEntry::RotatePages(degrees))
     } else {
         size.map(|size| MenuEntry::AddPageAfter(page, size))
     }

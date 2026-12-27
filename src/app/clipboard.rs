@@ -1,8 +1,8 @@
 //! Copying and pasting outside of text that is being typed. In there, the
 //! text field does it.
 
-use super::canvas::PlacedPage;
-use super::sidebar::{count_of, page_numbers};
+use super::canvas::{PageMenu, PlacedPage};
+use super::sidebar::{count_of, page_numbers, rotate_entries};
 use super::{App, Selected, cmd, cmd_shift};
 use crate::document::Pdf;
 use crate::edit::{self, Excerpt};
@@ -440,20 +440,24 @@ impl App {
 
     /// The menu of a right-click where there is no text.
     pub(super) fn page_menu(&mut self, bg: &egui::Response) {
-        let (at, can_copy) = (self.canvas.paste_at, self.canvas.can_copy);
-        if at.is_none() && !can_copy {
-            return;
-        }
-        let (mut copy, mut paste, mut matches) = (false, false, false);
+        let Some(PageMenu { at, can_paste, can_copy }) = self.canvas.menu else { return };
+        let (mut copy, mut paste, mut matches, mut turn) = (false, false, false, None);
         // Without a look of its own, text always matches.
         let has_look = self.copied_text.is_some();
         let menu = super::theme::context_menu(bg).show(|ui| {
             copy = can_copy && copy_button(ui);
-            paste = at.is_some() && paste_button(ui);
-            matches = at.is_some() && has_look && paste_entry(ui, "Paste and match style", &PASTE_MATCHING);
+            paste = can_paste && paste_button(ui);
+            matches = can_paste && has_look && paste_entry(ui, "Paste and match style", &PASTE_MATCHING);
+            if can_copy || can_paste {
+                ui.separator();
+            }
+            turn = rotate_entries(ui, "page");
+            if turn.is_some() {
+                ui.close();
+            }
         });
-        if copy || paste || matches || menu.is_none() {
-            (self.canvas.paste_at, self.canvas.can_copy) = (None, false);
+        if copy || paste || matches || turn.is_some() || menu.is_none() {
+            self.canvas.menu = None;
         }
         if copy {
             self.copy_selected();
@@ -462,7 +466,10 @@ impl App {
             self.expect_matching();
         }
         if paste || matches {
-            self.paste_next_at(at);
+            self.paste_next_at(Some(at));
+        }
+        if let Some(degrees) = turn {
+            self.rotate_page(at.1.id, degrees);
         }
     }
 }

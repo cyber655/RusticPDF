@@ -4,6 +4,7 @@ use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
 use super::align::{self, Aligned, Edges};
 use super::area::Area;
+use super::sidebar::rotate_entries;
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
 use crate::edit::{self, Cut, Format, NewText, Notes, TracedLine};
@@ -59,10 +60,16 @@ pub struct CanvasState {
     pub(super) places: Vec<PlacedPage>,
     /// The part of the window the pages are shown in.
     area: Rect,
-    /// Where the menu of a right-click on an empty place was opened: on the
-    /// screen, and the page there.
-    pub paste_at: Option<(Pos2, PlacedPage)>,
-    /// That menu is about a picture or shape, which is selected.
+    /// The menu of a right-click where there is no text, while it is open.
+    pub(super) menu: Option<PageMenu>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PageMenu {
+    /// Where it was opened: on the screen, and the page there.
+    pub at: (Pos2, PlacedPage),
+    pub can_paste: bool,
+    /// It is about a picture or shape, which is selected.
     pub can_copy: bool,
 }
 
@@ -88,8 +95,7 @@ impl Default for CanvasState {
             visible: vec![],
             places: vec![],
             area: Rect::ZERO,
-            paste_at: None,
-            can_copy: false,
+            menu: None,
         }
     }
 }
@@ -1316,16 +1322,16 @@ impl App {
             self.click(pointer, bg.double_clicked(), visible);
         }
 
-        if bg.secondary_clicked()
-            && let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?)))
-        {
-            (self.canvas.paste_at, self.canvas.can_copy) = (None, false);
-            if !self.is_on_group(pos, page) && self.type_at(pos, page) {
-                self.text_menu(bg);
-                return;
+        if bg.secondary_clicked() {
+            self.canvas.menu = None;
+            if let Some((pos, page)) = pointer.and_then(|p| Some((p, on_page(p)?))) {
+                if !self.is_on_group(pos, page) && self.type_at(pos, page) {
+                    self.text_menu(bg);
+                    return;
+                }
+                let (can_paste, can_copy) = ((self.can_paste)(), self.selected.is_some());
+                self.canvas.menu = Some(PageMenu { at: (pos, page), can_paste, can_copy });
             }
-            self.canvas.paste_at = (self.can_paste)().then_some((pos, page));
-            self.canvas.can_copy = self.selected.is_some();
         }
         self.page_menu(bg);
 
@@ -1955,7 +1961,7 @@ impl App {
             let pos = bg.hover_pos().or(bg.interact_pointer_pos());
             e.menu.at = pos.and_then(|p| Some((p, page_under(&self.canvas.visible, p)?)));
         }
-        let (mut copied, mut paste) = (None, None);
+        let (mut copied, mut paste, mut turn) = (None, None, None);
         theme::context_menu(bg).show(|ui| {
             if let Some((label, text, part)) = &e.menu.copy
                 && ui.add(egui::Button::new(*label).shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked()
@@ -1972,6 +1978,13 @@ impl App {
                 ui.ctx().request_repaint();
                 ui.close();
             }
+            if let Some((_, page)) = e.menu.at {
+                ui.separator();
+                if let Some(degrees) = rotate_entries(ui, "page") {
+                    turn = Some((page.id, degrees));
+                    ui.close();
+                }
+            }
         });
         if let Some((text, part)) = copied {
             self.remember_typed(&text, &part);
@@ -1979,6 +1992,9 @@ impl App {
         // Text goes to the cursor, but a picture to where the menu was opened.
         if let Some(at) = paste {
             self.paste_next_at(at);
+        }
+        if let Some((page, degrees)) = turn {
+            self.rotate_page(page, degrees);
         }
     }
 
