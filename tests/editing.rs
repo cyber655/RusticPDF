@@ -1326,7 +1326,7 @@ fn pictures_are_only_smaller_in_the_saved_file() {
     pdf.commit("Picture");
     pdf.save(&path, &ENGINE).unwrap();
     assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [200, 400]);
-    pdf.set_quality(Quality::ORIGINAL, Default::default());
+    pdf.set_quality(Quality::Original, Default::default());
     pdf.save(&path, &ENGINE).unwrap();
     assert_eq!(widths(&Pdf::open_path(&path, &ENGINE).unwrap()), [1000, 1200]);
     std::fs::remove_file(&path).unwrap();

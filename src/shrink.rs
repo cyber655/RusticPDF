@@ -16,42 +16,35 @@ use std::io::Cursor;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// How much smaller the pictures of a saved file are, in steps from exactly as they are
-/// to small ones with visible losses.
+/// How much smaller the pictures of a saved file are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Quality(u8);
+pub enum Quality {
+    /// Every picture stays exactly as it is.
+    #[default]
+    Original,
+    /// In steps from `HIGH` to `SMALL`.
+    Smaller(u8),
+}
 
 impl Quality {
     /// From one with a name to the next.
     pub const STEPS: u8 = 20;
 
-    /// Every picture stays exactly as it is.
-    pub const ORIGINAL: Quality = Quality(0);
-    pub const HIGH: Quality = Quality(Self::STEPS);
-    pub const MEDIUM: Quality = Quality(2 * Self::STEPS);
-    pub const SMALL: Quality = Quality(3 * Self::STEPS);
+    pub const HIGH: Quality = Quality::Smaller(0);
+    pub const MEDIUM: Quality = Quality::Smaller(Self::STEPS);
+    pub const SMALL: Quality = Quality::Smaller(2 * Self::STEPS);
 
-    pub const NAMED: [(Quality, &'static str); 4] = [
-        (Quality::ORIGINAL, "Original"),
-        (Quality::HIGH, "High"),
-        (Quality::MEDIUM, "Medium"),
-        (Quality::SMALL, "Small"),
-    ];
+    pub const NAMED: [(Quality, &'static str); 3] =
+        [(Quality::HIGH, "High"), (Quality::MEDIUM, "Medium"), (Quality::SMALL, "Small")];
 
-    pub fn new(step: u8) -> Quality {
-        Quality(step.min(Self::SMALL.0))
-    }
-
-    pub fn step(self) -> u8 {
-        self.0
-    }
-
-    /// The most pixels per inch, and the quality of photos in percent.
+    /// The most pixels per inch, and the highest quality of photos in percent.
     pub fn limits(self) -> Option<(f64, u8)> {
-        /// Of those with a name. The steps right after the original start from the first ones.
-        const LIMITS: [(f64, f64); 4] = [(300.0, 95.0), (220.0, 85.0), (150.0, 70.0), (100.0, 50.0)];
-        let before = usize::from(self.0.checked_sub(1)? / Self::STEPS);
-        let part = f64::from(self.0) / f64::from(Self::STEPS) - before as f64;
+        /// Of those with a name.
+        const LIMITS: [(f64, f64); 3] = [(220.0, 85.0), (150.0, 70.0), (100.0, 50.0)];
+        let Quality::Smaller(step) = self else { return None };
+        let step = step.min(2 * Self::STEPS);
+        let before = usize::from(step / Self::STEPS).min(1);
+        let part = f64::from(step) / f64::from(Self::STEPS) - before as f64;
         let between = |from: f64, to: f64| (from + part * (to - from)).round();
         let (from, to) = (LIMITS[before], LIMITS[before + 1]);
         Some((between(from.0, to.0), between(from.1, to.1) as u8))
@@ -275,10 +268,13 @@ impl Candidate {
     pub fn smaller(&self, quality: Quality) -> Option<Stream> {
         let (sharpness, percent) = quality.limits()?;
         let has_too_many = self.sharpness() > TOO_MANY * sharpness;
+        let own = jpeg_quality(&self.picture.content).filter(|_| self.data.is_none());
         // Packing the same pixels again would only add noise.
-        if !has_too_many && jpeg_quality(&self.picture.content).is_some_and(|q| self.data.is_none() && q <= percent) {
+        if !has_too_many && own.is_some_and(|q| q <= percent) {
             return None;
         }
+        // A higher quality than before does not bring anything back.
+        let percent = own.map_or(percent, |q| percent.min(q));
         let mut image = self.pixels()?;
         if has_too_many {
             let k = sharpness / self.sharpness();
@@ -436,14 +432,35 @@ mod tests {
 
     #[test]
     fn every_step_makes_pictures_smaller() {
-        assert_eq!(Quality::ORIGINAL.limits(), None);
+        assert_eq!(Quality::Original.limits(), None);
         assert_eq!(Quality::HIGH.limits(), Some((220.0, 85)));
-        assert_eq!(Quality::new(30).limits(), Some((185.0, 78)));
+        assert_eq!(Quality::Smaller(10).limits(), Some((185.0, 78)));
         assert_eq!(Quality::MEDIUM.limits(), Some((150.0, 70)));
         assert_eq!(Quality::SMALL.limits(), Some((100.0, 50)));
-        assert_eq!(Quality::new(255), Quality::SMALL);
-        let all: Vec<(f64, u8)> = (1..=Quality::SMALL.step()).filter_map(|s| Quality::new(s).limits()).collect();
+        assert_eq!(Quality::Smaller(255).limits(), Quality::SMALL.limits());
+        let all: Vec<(f64, u8)> = (0..=2 * Quality::STEPS).filter_map(|s| Quality::Smaller(s).limits()).collect();
         assert!(all.windows(2).all(|w| w[1].0 < w[0].0 && w[1].1 <= w[0].1), "{all:?}");
+    }
+
+    #[test]
+    fn a_photo_never_gets_a_higher_quality() {
+        let image = RgbImage::from_fn(600, 600, |x, y| image::Rgb([(x / 3) as u8, (y / 3) as u8, (x * 7 + y * 13) as u8]));
+        let mut file = vec![];
+        JpegEncoder::new_with_quality(&mut file, 60).encode_image(&image).unwrap();
+        // Two inches wide, so 300 dpi.
+        let photo = Candidate {
+            id: (1, 0),
+            picture: as_photo(Dictionary::new(), file),
+            data: None,
+            colors: Colors::Rgb,
+            size: (600, 600),
+            shown: (144.0, 144.0),
+            is_mask: false,
+        };
+        let smaller = photo.smaller(Quality::HIGH).unwrap();
+        assert_eq!(smaller.dict.get(b"Width").unwrap().as_i64().unwrap(), 440);
+        let quality = jpeg_quality(&smaller.content).unwrap();
+        assert!(quality.abs_diff(60) <= 2, "{quality}");
     }
 
     #[test]

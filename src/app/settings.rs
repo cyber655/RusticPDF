@@ -37,7 +37,7 @@ impl Default for Settings {
             show_recent: true,
             updates_checked: String::new(),
             default_app_asked: String::new(),
-            picture_quality: Quality::ORIGINAL,
+            picture_quality: Quality::Original,
             window: None,
         }
     }
@@ -57,7 +57,7 @@ const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Letter, "select=letter"),
 ];
 const QUALITY: [(Quality, &str); 4] = [
-    (Quality::ORIGINAL, "pictures=original"),
+    (Quality::Original, "pictures=original"),
     (Quality::HIGH, "pictures=high"),
     (Quality::MEDIUM, "pictures=medium"),
     (Quality::SMALL, "pictures=small"),
@@ -82,7 +82,7 @@ impl Settings {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
-            picture_quality: quality.or_else(|| step().map(Quality::new)).unwrap_or_default(),
+            picture_quality: quality.or_else(|| step().map(Quality::Smaller)).unwrap_or_default(),
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
             show_recent: !has(NO_RECENT),
@@ -106,9 +106,11 @@ impl Settings {
         }
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
-        let quality = self.picture_quality;
-        let named = QUALITY.iter().find(|(q, _)| *q == quality);
-        let pictures = named.map_or_else(|| format!("{QUALITY_STEP}{}", quality.step()), |(_, name)| (*name).into());
+        let named = QUALITY.iter().find(|(q, _)| *q == self.picture_quality);
+        let pictures = match self.picture_quality {
+            Quality::Smaller(step) if named.is_none() => format!("{QUALITY_STEP}{step}"),
+            _ => named.map_or("", |(_, name)| name).into(),
+        };
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };

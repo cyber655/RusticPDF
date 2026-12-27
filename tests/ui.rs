@@ -6112,17 +6112,23 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     save_as(&mut h);
     assert!(h.query_by_label("Pictures stay exactly as they are in the open file.").is_some());
     assert!(h.query_by_label_contains("In the open file: about").is_some());
+    // The slider sets what is between the buttons for smaller pictures. Its handle is right below them.
+    let rail = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let end = rail.height() / 2.5;
+    let at = |step: f32| Pos2::new(rail.left() + end + step / 40.0 * (rail.width() - 2.0 * end), rail.center().y);
+    for (name, step) in [("High", 0.0), ("Medium", 20.0), ("Small", 40.0)] {
+        assert!((h.get_by_label(name).rect().center().x - at(step).x).abs() < 1.0, "{name}");
+    }
+    assert!(h.get_by_label("Original").rect().right() < rail.left());
+    click(&mut h, at(0.0));
+    h.run_steps(3);
+    assert!(h.query_by_label("Good for printing: at most 220 dpi, quality 85 %.").is_some());
+    click_button(&mut h, "Original");
+    assert!(h.query_by_label("Pictures stay exactly as they are in the open file.").is_some());
     click_button(&mut h, "Small");
     h.run_steps(3);
     assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
-    // The slider sets what is between the buttons. Its handle is right below them.
-    let rail = h.get_by_role(egui::accesskit::Role::Slider).rect();
-    let end = rail.height() / 2.5;
-    let at = |step: f32| Pos2::new(rail.left() + end + step / 60.0 * (rail.width() - 2.0 * end), rail.center().y);
-    for (name, step) in [("Original", 0.0), ("High", 20.0), ("Small", 60.0)] {
-        assert!((h.get_by_label(name).rect().center().x - at(step).x).abs() < 1.0, "{name}");
-    }
-    drag(&mut h, at(60.0), &[at(40.0), at(30.0)]);
+    drag(&mut h, at(40.0), &[at(20.0), at(10.0)]);
     h.run_steps(3);
     assert!(h.query_by_label("Good for reading on a screen: at most 185 dpi, quality 78 %.").is_some());
     shot(&mut h, "save_as");
@@ -6150,9 +6156,9 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     save_as(&mut h);
     assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
     let mut between = Settings::load_from(settings.clone());
-    between.picture_quality = Quality::new(30);
+    between.picture_quality = Quality::Smaller(10);
     between.save();
-    assert_eq!(Settings::load_from(settings.clone()).picture_quality, Quality::new(30));
+    assert_eq!(Settings::load_from(settings.clone()).picture_quality, Quality::Smaller(10));
     std::fs::remove_file(smaller_file()).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }

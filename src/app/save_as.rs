@@ -3,7 +3,7 @@
 
 use super::{App, theme};
 use crate::shrink::{Candidate, Packing, Quality, Smaller, candidates, on_all_cores};
-use eframe::egui::{self, Align, Key, Layout, Ui};
+use eframe::egui::{self, Align, Id, Key, Layout, Ui, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +15,8 @@ pub(super) struct SaveWindow {
     /// How they are stored in the file that is open.
     now: Packing,
     quality: Quality,
+    /// Where the slider is. It stays there while the original pictures are chosen.
+    step: u8,
 }
 
 /// A file that is saved as soon as its pictures are packed.
@@ -49,7 +51,10 @@ impl App {
         }
         let pictures = candidates(&open.pdf, &self.engine.std_widths);
         match Packing::of(&pictures) {
-            Some(now) => self.save_window = Some(SaveWindow { pictures, now, quality: self.settings.picture_quality }),
+            Some(now) => {
+                let quality = self.settings.picture_quality;
+                self.save_window = Some(SaveWindow { pictures, now, quality, step: 0 });
+            }
             None => _ = self.save_as(),
         }
     }
@@ -80,7 +85,7 @@ impl App {
     /// Save with smaller pictures. That can take a while, so it goes on in the background.
     fn save_smaller(&mut self, path: &Path, quality: Quality, pictures: Vec<Candidate>) {
         let Some(open) = &mut self.open else { return };
-        if quality == Quality::ORIGINAL {
+        if quality == Quality::Original {
             open.pdf.set_quality(quality, Smaller::new());
             self.save_to(path);
             return;
@@ -151,19 +156,11 @@ impl SaveWindow {
         ui.heading("Save as");
         let about = ui.weak("Smaller pictures and scans make the file smaller. Text and drawings always stay sharp.");
         ui.add_space(10.0);
-        let chosen = Quality::NAMED.iter().position(|(q, _)| *q == self.quality);
-        if let Some(i) = theme::segments(ui, &Quality::NAMED.map(|(_, name)| name), chosen) {
-            self.quality = Quality::NAMED[i].0;
-        }
-        let mut step = self.quality.step();
-        let slider = theme::slider_below(ui, Quality::NAMED.len() as u8, Quality::STEPS, &mut step);
-        if slider.labelled_by(about.id).changed() {
-            self.quality = Quality::new(step);
-        }
+        self.show_choices(ui, about.id);
         ui.add_space(6.0);
-        ui.label(explained(self.quality));
+        ui.label(explained(self.quality, &self.now));
         ui.weak(stored(&self.now));
-        if self.quality != Quality::ORIGINAL && self.now.is_within(self.quality) {
+        if self.quality != Quality::Original && self.now.is_within(self.quality) {
             ui.weak("They are that small already, so hardly anything changes.");
         }
         ui.add_space(14.0);
@@ -181,13 +178,47 @@ impl SaveWindow {
         });
         choice
     }
+
+    /// The original pictures are apart from the smaller ones: they are not the first step
+    /// of the slider, but leave everything as it is.
+    fn show_choices(&mut self, ui: &mut Ui, label: Id) {
+        const GAP: f32 = 12.0;
+        let spacing = ui.spacing().item_spacing.x;
+        let count = Quality::NAMED.len() as f32 + 1.0;
+        let size = vec2((ui.available_width() - GAP) / count, theme::HEIGHT);
+        ui.horizontal_top(|ui| {
+            let chosen = (self.quality == Quality::Original).then_some(0);
+            if ui.allocate_ui(size, |ui| theme::segments(ui, &["Original"], chosen)).inner.is_some() {
+                self.quality = Quality::Original;
+            }
+            ui.add_space(GAP - spacing);
+            ui.vertical(|ui| {
+                let chosen = Quality::NAMED.iter().position(|(q, _)| *q == self.quality);
+                if let Some(i) = theme::segments(ui, &Quality::NAMED.map(|(_, name)| name), chosen) {
+                    self.quality = Quality::NAMED[i].0;
+                }
+                match self.quality {
+                    Quality::Smaller(step) => self.step = step,
+                    Quality::Original => ui.multiply_opacity(0.4),
+                }
+                let slider = theme::slider_below(ui, Quality::NAMED.len() as u8, Quality::STEPS, &mut self.step);
+                let slider = slider.labelled_by(label);
+                // A click where the handle is already chooses that, too.
+                if slider.changed() || slider.is_pointer_button_down_on() {
+                    self.quality = Quality::Smaller(self.step);
+                }
+            });
+        });
+    }
 }
 
 /// What happens to the pictures.
-fn explained(quality: Quality) -> String {
+fn explained(quality: Quality, now: &Packing) -> String {
     let Some((sharpness, percent)) = quality.limits() else {
         return "Pictures stay exactly as they are in the open file.".into();
     };
+    // Photos never get a higher quality than they have.
+    let percent = now.quality.map_or(percent, |own| percent.min(own));
     let used = match sharpness {
         200.0.. => "Good for printing",
         130.0.. => "Good for reading on a screen",
@@ -214,8 +245,11 @@ mod tests {
         let photo = Packing { sharpness: 199.6, quality: Some(75) };
         assert_eq!(stored(&photo), "In the open file: about 200 dpi, quality 75 %.");
         assert!(!photo.is_within(Quality::MEDIUM) && photo.is_within(Quality::HIGH));
+        assert_eq!(explained(Quality::HIGH, &photo), "Good for printing: at most 220 dpi, quality 75 %.");
+        assert_eq!(explained(Quality::MEDIUM, &photo), "Good for reading on a screen: at most 150 dpi, quality 70 %.");
         let exact = Packing { sharpness: 96.0, quality: None };
         assert_eq!(stored(&exact), "In the open file: about 96 dpi, stored without loss.");
         assert!(!exact.is_within(Quality::HIGH));
+        assert_eq!(explained(Quality::HIGH, &exact), "Good for printing: at most 220 dpi, quality 85 %.");
     }
 }
