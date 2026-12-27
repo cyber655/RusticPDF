@@ -35,6 +35,9 @@ const INK: f32 = 0.4;
 /// the baseline. What is higher belongs to the line above.
 const HEIGHT: (f64, f64) = (-0.25, 0.94);
 
+/// Ink that is wider than some letters and covers more than this part of its area is
+/// no text. Even bold letters that touch each other leave more paper between them.
+const BOX: f64 = 0.62;
 /// If letters are that much wider than high, compared to a font, they are spaced out.
 const SPACED: f64 = 1.3;
 /// Lines longer than that show how they are tilted, in parts of the size.
@@ -857,6 +860,8 @@ impl Letters {
             let is_rule = wide > 3.0 && high < 0.2 || wide < 0.15 && high > 1.3 || wide > 2.0 && filled < 0.18 || high > 1.4;
             let sum = places.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
             let is_own = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
+            // White letters on a narrow dark box: the box would be taken for the ink, and vanish.
+            ensure!(!is_own || wide < 2.0 || filled < BOX, "Text on such a narrow box cannot be edited");
             // A letter that touches one of another line.
             if high > 1.4 && (0.2..1.5).contains(&wide) && filled > 0.18 {
                 piece.iter().for_each(|i| if inside[*i] { own[*i] = true } else { other[*i] = true });
