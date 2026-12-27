@@ -1303,7 +1303,7 @@ fn pictures_are_only_smaller_in_the_saved_file() {
     let original = std::fs::read(&path).unwrap();
     assert_eq!((widths(&open(&original)), pdf.packed_size()), (vec![1200], None));
     let mut last = original.len();
-    for (quality, width) in [(Quality::HIGH, 880), (Quality::MEDIUM, 600), (Quality::SMALL, 400)] {
+    for (quality, width) in [(Quality::HIGHEST, 880), (Quality::MEDIUM, 600), (Quality::SMALL, 400)] {
         pdf.set_quality(quality, Default::default());
         pdf.save(&path, &ENGINE).unwrap();
         let bytes = std::fs::read(&path).unwrap();

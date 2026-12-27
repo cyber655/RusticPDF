@@ -244,12 +244,12 @@ mod tests {
     fn the_window_tells_how_pictures_are_stored() {
         let photo = Packing { sharpness: 199.6, quality: Some(75) };
         assert_eq!(stored(&photo), "In the open file: about 200 dpi, quality 75 %.");
-        assert!(!photo.is_within(Quality::MEDIUM) && photo.is_within(Quality::HIGH));
-        assert_eq!(explained(Quality::HIGH, &photo), "Good for printing: at most 220 dpi, quality 75 %.");
+        assert!(!photo.is_within(Quality::MEDIUM) && photo.is_within(Quality::HIGHEST));
+        assert_eq!(explained(Quality::HIGHEST, &photo), "Good for printing: at most 220 dpi, quality 75 %.");
         assert_eq!(explained(Quality::MEDIUM, &photo), "Good for reading on a screen: at most 150 dpi, quality 70 %.");
         let exact = Packing { sharpness: 96.0, quality: None };
         assert_eq!(stored(&exact), "In the open file: about 96 dpi, stored without loss.");
-        assert!(!exact.is_within(Quality::HIGH));
-        assert_eq!(explained(Quality::HIGH, &exact), "Good for printing: at most 220 dpi, quality 85 %.");
+        assert!(!exact.is_within(Quality::HIGHEST));
+        assert_eq!(explained(Quality::HIGHEST, &exact), "Good for printing: at most 220 dpi, quality 85 %.");
     }
 }

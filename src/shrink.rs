@@ -22,7 +22,7 @@ pub enum Quality {
     /// Every picture stays exactly as it is.
     #[default]
     Original,
-    /// In steps from `HIGH` to `SMALL`.
+    /// In steps from `HIGHEST` to `SMALL`.
     Smaller(u8),
 }
 
@@ -30,12 +30,12 @@ impl Quality {
     /// From one with a name to the next.
     pub const STEPS: u8 = 20;
 
-    pub const HIGH: Quality = Quality::Smaller(0);
+    pub const HIGHEST: Quality = Quality::Smaller(0);
     pub const MEDIUM: Quality = Quality::Smaller(Self::STEPS);
     pub const SMALL: Quality = Quality::Smaller(2 * Self::STEPS);
 
     pub const NAMED: [(Quality, &'static str); 3] =
-        [(Quality::HIGH, "High"), (Quality::MEDIUM, "Medium"), (Quality::SMALL, "Small")];
+        [(Quality::HIGHEST, "Highest"), (Quality::MEDIUM, "Medium"), (Quality::SMALL, "Small")];
 
     /// The most pixels per inch, and the highest quality of photos in percent.
     pub fn limits(self) -> Option<(f64, u8)> {
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn every_step_makes_pictures_smaller() {
         assert_eq!(Quality::Original.limits(), None);
-        assert_eq!(Quality::HIGH.limits(), Some((220.0, 85)));
+        assert_eq!(Quality::HIGHEST.limits(), Some((220.0, 85)));
         assert_eq!(Quality::Smaller(10).limits(), Some((185.0, 78)));
         assert_eq!(Quality::MEDIUM.limits(), Some((150.0, 70)));
         assert_eq!(Quality::SMALL.limits(), Some((100.0, 50)));
@@ -457,7 +457,7 @@ mod tests {
             shown: (144.0, 144.0),
             is_mask: false,
         };
-        let smaller = photo.smaller(Quality::HIGH).unwrap();
+        let smaller = photo.smaller(Quality::HIGHEST).unwrap();
         assert_eq!(smaller.dict.get(b"Width").unwrap().as_i64().unwrap(), 440);
         let quality = jpeg_quality(&smaller.content).unwrap();
         assert!(quality.abs_diff(60) <= 2, "{quality}");

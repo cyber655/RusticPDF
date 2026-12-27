@@ -58,7 +58,7 @@ const GRANULARITY: [(Granularity, &str); 4] = [
 ];
 const QUALITY: [(Quality, &str); 4] = [
     (Quality::Original, "pictures=original"),
-    (Quality::HIGH, "pictures=high"),
+    (Quality::HIGHEST, "pictures=high"),
     (Quality::MEDIUM, "pictures=medium"),
     (Quality::SMALL, "pictures=small"),
 ];

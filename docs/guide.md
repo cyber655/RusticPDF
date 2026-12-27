@@ -190,7 +190,7 @@ For smaller ones, use the other buttons, or the slider below them for anything i
 | Choice   | Pictures have at most | Quality | Good for              |
 | -------- | --------------------- | ------- | --------------------- |
 | Original | as in the open file   | same    | keeping everything    |
-| High     | 220 dpi               | 85 %    | printing              |
+| Highest  | 220 dpi               | 85 %    | printing              |
 | Medium   | 150 dpi               | 70 %    | reading on a screen   |
 | Small    | 100 dpi               | 50 %    | sending, with losses  |
 

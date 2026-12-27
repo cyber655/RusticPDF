@@ -6116,7 +6116,7 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     let rail = h.get_by_role(egui::accesskit::Role::Slider).rect();
     let end = rail.height() / 2.5;
     let at = |step: f32| Pos2::new(rail.left() + end + step / 40.0 * (rail.width() - 2.0 * end), rail.center().y);
-    for (name, step) in [("High", 0.0), ("Medium", 20.0), ("Small", 40.0)] {
+    for (name, step) in [("Highest", 0.0), ("Medium", 20.0), ("Small", 40.0)] {
         assert!((h.get_by_label(name).rect().center().x - at(step).x).abs() < 1.0, "{name}");
     }
     assert!(h.get_by_label("Original").rect().right() < rail.left());
