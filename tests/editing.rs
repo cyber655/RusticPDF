@@ -1383,7 +1383,7 @@ fn pictures_are_only_smaller_in_the_saved_file() {
 fn gray_pictures_look_the_same_when_they_get_smaller() {
     let path = own_file("gray");
     let mut pdf = open(&build(helvetica(), None, &["BT /F 12 Tf 20 20 Td (Caption) Tj ET"]));
-    let image = image::GrayImage::from_fn(1200, 800, |x, y| image::Luma([(x / 5) as u8 ^ (y * 3 + x * y % 13) as u8 / 16]));
+    let image = image::GrayImage::from_fn(1200, 800, |x, y| image::Luma([(x / 5) as u8 ^ ((y * 3 + x * y % 13) as u8 / 16)]));
     let mut file = vec![];
     let color = image::ExtendedColorType::L8;
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 95).encode(&image, 1200, 800, color).unwrap();
