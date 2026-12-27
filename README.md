@@ -49,7 +49,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Black out**: removes text, parts of pictures and what was filled in from the file for good, instead of just covering them.
 - **Passwords**: open protected PDFs, and add, change or remove a password. The file is encrypted with AES-256.
 - **Private**: your files never leave your computer. Scripts in PDFs do not run, and deleted pages do not stay hidden in the file.
-- **Search**: find text in the whole file, with a list of all places.
+- **Search**: find text in the whole file, with a list of all places or pages.
 - **Pages**: reorder, turn, add or delete them, or drop in other PDFs.
 - **Tabs**: open several PDFs in one window, each with its own changes and zoom.
 - **Copy and paste**: text keeps its original look, or matches the page if you prefer. Pages, pictures and shapes can be

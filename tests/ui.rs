@@ -5851,6 +5851,22 @@ fn all_places_are_in_a_list() {
 }
 
 #[test]
+fn the_list_can_show_only_the_pages() {
+    let page = |i: usize| (0..i).map(|n| text(72.0, 700.0 - 100.0 * n as f64, "Needle")).collect::<String>();
+    let mut h = open_pages("search_pages", 0, &[page(1), page(0), page(3)], None);
+    search_for(&mut h, "needle");
+    click_button(&mut h, "Only pages");
+    shot(&mut h, "search-pages");
+    assert!(h.query_by_label("Page 1, 1 place").is_some() && h.query_by_label("Page 2, 0 places").is_none());
+    // A click goes to the first place on the page.
+    h.get_by_label("Page 3, 3 places").click();
+    settle(&mut h);
+    assert!(h.query_by_label("2 of 4").is_some());
+    click_button(&mut h, "All places");
+    assert!(h.query_by_label("Page 3, 3 places").is_none() && h.query_by_label("Page 3").is_some());
+}
+
+#[test]
 fn the_search_follows_changes_of_the_text() {
     let mut h = open_texts("search_changes", 0, &[(72.0, 700.0, 14.0, "One two"), (72.0, 600.0, 14.0, "Two three")]);
     search_for(&mut h, "two");

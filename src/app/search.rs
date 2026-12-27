@@ -23,6 +23,8 @@ const FIELD_WIDTH: f32 = 200.0;
 const RESULT_WIDTH: f32 = 90.0;
 /// Height of a row in the list of all places.
 const ROW: f32 = 26.0;
+/// Room for the scroll bar beside the rows.
+const BESIDE: f32 = 6.0;
 /// How many letters the list shows before and after a place. What does not fit is cut off.
 const BEFORE: usize = 14;
 const AFTER: usize = 60;
@@ -40,6 +42,8 @@ pub(super) struct Search {
     follow: bool,
     /// The same in the list of all places, as soon as that is visible.
     list_follows: bool,
+    /// The list shows only the pages, and how many places are on each.
+    only_pages: bool,
     /// The field gets the keyboard, with everything in it marked.
     takes_focus: bool,
     /// The field has the keyboard.
@@ -95,6 +99,8 @@ enum Row {
     /// Its number.
     Page(usize),
     Place(ObjectId, usize),
+    /// A page instead of all the places on it.
+    Sum { page: ObjectId, number: usize, count: usize },
 }
 
 /// Different signs that nobody tells apart when typing.
@@ -195,17 +201,35 @@ fn page_row(ui: &mut Ui, number: usize) {
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::medium(12.5), theme::palette(ui).weak);
 }
 
-/// A place with the text around it. Returns true after a click.
-fn place_row(ui: &mut Ui, [before, found, after]: &[String; 3], is_chosen: bool) -> bool {
-    // The scroll bar is beside it.
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW), Sense::click());
-    r.widget_info(|| WidgetInfo::selected(Role::Button, true, is_chosen, format!("{before}{found}{after}").trim()));
+/// The background of a row that leads to a place. Returns where it is, and true after a click.
+fn link_row(ui: &mut Ui, name: &str, is_chosen: bool) -> (Rect, bool) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width() - BESIDE, ROW), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, is_chosen, name));
     let palette = theme::palette(ui);
     if is_chosen {
         ui.painter().rect_filled(rect, 6, palette.tint);
     } else if r.hovered() {
         ui.painter().rect_filled(rect, 6, palette.field);
     }
+    (rect, r.clicked())
+}
+
+/// A page with the number of places on it. Returns true after a click.
+fn sum_row(ui: &mut Ui, number: usize, count: usize, is_chosen: bool) -> bool {
+    let page = format!("Page {number}");
+    let places = format!("{count} {}", if count == 1 { "place" } else { "places" });
+    let (rect, is_clicked) = link_row(ui, &format!("{page}, {places}"), is_chosen);
+    let palette = theme::palette(ui);
+    let inside = rect.shrink2(vec2(8.0, 0.0));
+    ui.painter().text(inside.left_center(), Align2::LEFT_CENTER, page, theme::medium(13.0), palette.strong);
+    ui.painter().text(inside.right_center(), Align2::RIGHT_CENTER, places, FontId::proportional(13.0), palette.weak);
+    is_clicked
+}
+
+/// A place with the text around it. Returns true after a click.
+fn place_row(ui: &mut Ui, [before, found, after]: &[String; 3], is_chosen: bool) -> bool {
+    let (rect, is_clicked) = link_row(ui, format!("{before}{found}{after}").trim(), is_chosen);
+    let palette = theme::palette(ui);
     let mut job = LayoutJob { wrap: TextWrapping::truncate_at_width(rect.width() - 16.0), ..Default::default() };
     let beside = TextFormat::simple(FontId::proportional(13.0), palette.weak);
     job.append(before, 0.0, beside.clone());
@@ -214,7 +238,7 @@ fn place_row(ui: &mut Ui, [before, found, after]: &[String; 3], is_chosen: bool)
     let galley = ui.painter().layout_job(job);
     let at = Align2::LEFT_CENTER.anchor_size(rect.left_center() + vec2(8.0, 0.0), galley.size()).min;
     ui.painter().galley(at, galley, palette.weak);
-    r.clicked()
+    is_clicked
 }
 
 impl App {
@@ -233,6 +257,7 @@ impl App {
             is_reading: false,
             follow: false,
             list_follows: false,
+            only_pages: false,
             takes_focus: true,
             is_typing: false,
         });
@@ -319,13 +344,15 @@ impl App {
         !self.found_places().is_empty()
     }
 
-    /// All places, each below the number of its page.
+    /// All places, each below the number of its page, or only the pages.
     fn found_rows(&self) -> Vec<Row> {
         let (Some(search), Some(open)) = (&self.search, &self.open) else { return vec![] };
         let mut rows = vec![];
         for (i, page) in open.pdf.pages().iter().enumerate() {
             let count = search.texts.get(page).map_or(0, |t| t.found.len());
-            if count > 0 {
+            if count > 0 && search.only_pages {
+                rows.push(Row::Sum { page: *page, number: i + 1, count });
+            } else if count > 0 {
                 rows.push(Row::Page(i + 1));
                 rows.extend((0..count).map(|place| Row::Place(*page, place)));
             }
@@ -333,12 +360,31 @@ impl App {
         rows
     }
 
+    /// The choice between all places and only the pages they are on.
+    fn choose_rows(&mut self, ui: &mut Ui) {
+        let Some(search) = &mut self.search else { return };
+        let choice = ui.scope(|ui| {
+            ui.set_width(ui.available_width() - BESIDE);
+            theme::segments(ui, &["All places", "Only pages"], Some(usize::from(search.only_pages)))
+        });
+        if let Some(i) = choice.inner {
+            search.only_pages = i == 1;
+            search.list_follows = true;
+        }
+    }
+
     /// The list of all places, in the panel at the right. A click goes there.
     pub(super) fn found_list(&mut self, ui: &mut Ui) {
+        self.choose_rows(ui);
         let rows = self.found_rows();
         let (Some(search), Some(open)) = (&mut self.search, &self.open) else { return };
         let chosen = search.chosen;
-        let chosen = rows.iter().position(|r| matches!(r, Row::Place(page, i) if chosen == Some((*page, *i))));
+        let is_chosen = |row: &Row| match row {
+            Row::Page(_) => false,
+            Row::Place(page, i) => chosen == Some((*page, *i)),
+            Row::Sum { page, .. } => chosen.is_some_and(|(chosen, _)| chosen == *page),
+        };
+        let chosen = rows.iter().position(is_chosen);
         let follow = search.list_follows;
         // Pages that are read later can still push it out of view.
         search.list_follows &= search.is_reading;
@@ -360,6 +406,11 @@ impl App {
                         let text = &search.texts[&page];
                         if place_row(ui, &text.around(&text.found[place].part), chosen == Some(i)) {
                             clicked = Some((page, place));
+                        }
+                    }
+                    Row::Sum { page, number, count } => {
+                        if sum_row(ui, number, count, chosen == Some(i)) {
+                            clicked = Some((page, 0));
                         }
                     }
                 }
@@ -443,7 +494,7 @@ impl App {
                     entered = self.search_result(ui, &all, typed.as_ref());
                     if !self.settings.panel_open {
                         let list = ui.add_enabled(!all.is_empty(), theme::quiet("List"));
-                        open_list = list.on_hover_text("Show all places in a list").clicked();
+                        open_list = list.on_hover_text("List all places, or only the pages they are on").clicked();
                     }
                     for (symbol, name, by) in [(Sketch::Up, "Previous", -1), (Sketch::Down, "Next", 1)] {
                         let button = theme::sketch_button(ui, !all.is_empty(), symbol, name);
