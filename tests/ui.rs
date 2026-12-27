@@ -5303,6 +5303,44 @@ fn updates_are_searched_once_a_day_and_never_if_turned_off() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+#[test]
+fn the_start_page_lists_the_files_opened_last() {
+    let folder = std::env::temp_dir().join(format!("rusticpdf-recent-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = ["first.pdf", "second.pdf"].map(|name| folder.join(name));
+    let open = || start_with(None, || Settings::load_from(folder.join("settings.txt")));
+    let has_list = |h: &Ui| h.query_by_label("Recently opened").is_some();
+    let mut h = open();
+    assert!(!has_list(&h), "nothing was opened yet");
+    for file in &files {
+        std::fs::copy(fixture("chrome.pdf"), file).unwrap();
+        app(&mut h).open_path(file);
+    }
+    std::fs::remove_file(&files[0]).unwrap();
+    // After a restart. A file that is gone cannot be chosen.
+    let mut h = open();
+    shot(&mut h, "recent-files");
+    assert!(has_list(&h));
+    h.get_by_label("first.pdf").click();
+    settle(&mut h);
+    assert!(app(&mut h).open.is_none() && app(&mut h).message_text().is_none());
+    h.get_by_label("second.pdf").click();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h).1, files[1]);
+    // Turning it off also clears it.
+    let (send, _) = app(&mut h).connect_menu();
+    send.send(Command::Settings).unwrap();
+    settle(&mut h);
+    h.get_by_label("Show recently opened files").click();
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(folder.join("recent.txt")).unwrap().is_empty());
+    let mut h = open();
+    assert!(!has_list(&h));
+    app(&mut h).open_path(&files[1]);
+    assert!(!has_list(&open()));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 const DEFAULT_APP: &str = "Make RusticPDF your default PDF app?";
 
 /// A system where another app opens PDFs so far.

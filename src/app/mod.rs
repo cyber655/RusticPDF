@@ -20,6 +20,7 @@ mod page_size;
 mod panel;
 mod password;
 mod platform;
+mod recent;
 mod recognize;
 mod search;
 mod settings;
@@ -152,6 +153,7 @@ pub struct App {
     quitting: bool,
     title: String,
     settings: Settings,
+    recent: recent::RecentFiles,
     /// The window of the app itself. Tests have none.
     window: Option<Arc<egui_winit::winit::window::Window>>,
     pub updates: Updates,
@@ -267,6 +269,7 @@ impl App {
             given_up: vec![],
             quitting: false,
             title: String::new(),
+            recent: recent::RecentFiles::load(settings.path_beside("recent.txt")),
             settings,
             window: None,
             updates: Updates::default(),
@@ -375,7 +378,10 @@ impl App {
 
     fn open_protected(&mut self, path: &Path, password: Option<&str>) {
         match Pdf::open_protected_path(path, password, &self.engine) {
-            Ok(pdf) => self.show_file(pdf, path.to_path_buf(), false),
+            Ok(pdf) => {
+                self.show_file(pdf, path.to_path_buf(), false);
+                self.remember_file(path);
+            }
             Err(e) if e.is::<PasswordNeeded>() => self.ask_for_password(path, password.is_some()),
             Err(e) => self.error(e),
         }
@@ -488,6 +494,7 @@ impl App {
                     text += ". The copy no longer has the original's access restrictions.";
                 }
                 self.notify(text);
+                self.remember_file(path);
                 true
             }
             Err(e) => {
@@ -1031,7 +1038,7 @@ impl App {
     /// True when nothing is being drawn in the background (used by tests).
     pub fn is_idle(&self) -> bool {
         let in_background = self.is_reading() || self.recognition.is_some() || !self.default_app.is_idle();
-        self.textures.is_idle() && self.updates.is_idle() && !in_background
+        self.textures.is_idle() && self.updates.is_idle() && self.recent.is_idle() && !in_background
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -1041,6 +1048,7 @@ impl App {
         self.poll_default_app();
         self.poll_menu();
         self.poll_files();
+        self.update_recent_files();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.finish_edits();
             self.given_up.clear();
@@ -1101,7 +1109,9 @@ impl App {
     fn show_welcome(&mut self, ui: &mut Ui) {
         let hovering = self.ctx.input(|i| !i.raw.hovered_files.is_empty());
         ui.vertical_centered(|ui| {
-            ui.add_space(((ui.available_height() - 330.0) * 0.45).max(16.0));
+            // Without the list, everything needs about 385 points.
+            let (files, list_height) = self.recent_files_in(ui.available_height() - 385.0);
+            ui.add_space(((ui.available_height() - 330.0 - list_height) * 0.45).max(16.0));
             welcome_picture(ui);
             ui.add_space(22.0);
             ui.label(theme::title(if hovering { "Drop to open" } else { "Drop a PDF here" }, 24.0).color(theme::palette(ui).strong));
@@ -1115,6 +1125,7 @@ impl App {
                     self.new_file();
                 }
             });
+            self.recent_files(ui, files);
             ui.add_space((ui.available_height() - 57.0).max(20.0));
             let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
             ui.painter().hline(line.x_range(), line.center().y, (1.0, theme::palette(ui).page_border));

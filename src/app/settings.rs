@@ -13,6 +13,8 @@ pub struct Settings {
     /// Text below makes way for text that gets longer.
     pub make_room: bool,
     pub look_for_updates: bool,
+    /// Whether the start page has a list of the files opened last, see `recent`.
+    pub show_recent: bool,
     /// The day of the last search for updates, like "2026-12-31".
     pub updates_checked: String,
     /// The day the app last offered to open all PDFs, or "never" to stop that.
@@ -29,6 +31,7 @@ impl Default for Settings {
             granularity: Granularity::Paragraph,
             make_room: true,
             look_for_updates: true,
+            show_recent: true,
             updates_checked: String::new(),
             default_app_asked: String::new(),
             window: None,
@@ -39,6 +42,7 @@ impl Default for Settings {
 const PANEL_CLOSED: &str = "panel=closed";
 const NO_ROOM: &str = "text_below=stays";
 const NO_UPDATES: &str = "updates=off";
+const NO_RECENT: &str = "recent_files=off";
 const UPDATES_CHECKED: &str = "updates_checked=";
 const DEFAULT_APP_ASKED: &str = "default_app_asked=";
 const WINDOW: &str = "window=";
@@ -66,10 +70,16 @@ impl Settings {
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
+            show_recent: !has(NO_RECENT),
             updates_checked: value(UPDATES_CHECKED).unwrap_or_default().into(),
             default_app_asked: value(DEFAULT_APP_ASKED).unwrap_or_default().into(),
             window: value(WINDOW).and_then(WindowPlace::from_text),
         }
+    }
+
+    /// Where another file belongs that the app keeps next to the settings.
+    pub(super) fn path_beside(&self, name: &str) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name(name))
     }
 
     /// Not being able to save is no reason to interrupt the user: the choice
@@ -83,10 +93,11 @@ impl Settings {
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
+        let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{days}\n{window}");
+        let text = format!("{panel}\n{select}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

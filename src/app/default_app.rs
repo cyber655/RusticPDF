@@ -95,7 +95,7 @@ impl App {
     }
 
     /// The system may take a moment to answer, or ask the user first.
-    fn in_background<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    pub(super) fn in_background<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
         let (send, result) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
