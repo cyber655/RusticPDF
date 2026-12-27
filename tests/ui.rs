@@ -5936,7 +5936,8 @@ fn scans_become_text_that_can_be_found_and_edited() {
     assert!(h.query_by_label("1 of 1").is_some());
     assert!(lines(&mut h, 0).iter().any(|l| l.contains("Quarterly report")));
     recognize(&mut h, "All pages (1)");
-    assert_eq!(app(&mut h).message_text(), Some("No more text was found"));
+    let message = app(&mut h).message_text().unwrap().to_string();
+    assert!(message.starts_with("No more text was found.") && message.contains("rotate the page"), "{message}");
     // It is a single change.
     app(&mut h).undo();
     settle(&mut h);

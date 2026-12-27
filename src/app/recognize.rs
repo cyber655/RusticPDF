@@ -320,8 +320,8 @@ impl App {
         let read = if pages.len() == 1 { "the text of 1 page".into() } else { format!("the text of {} pages", pages.len()) };
         match work.failed {
             Some(e) => self.error(e),
-            None if pages.is_empty() && was_read && work.had_text => self.notify("No more text was found"),
-            None if pages.is_empty() && was_read => self.notify("No text was found"),
+            None if pages.is_empty() && was_read && work.had_text => self.suggest_turning("No more text was found"),
+            None if pages.is_empty() && was_read => self.suggest_turning("No text was found"),
             None if pages.is_empty() && work.total == 1 => self.notify("This page already has text"),
             None if pages.is_empty() => self.notify("These pages already have text"),
             None if lines + unsure == 0 => self.confirm_success("Removed the background of the scan"),
@@ -334,6 +334,16 @@ impl App {
                 };
                 self.confirm_success(format!("Recognized {read}. Now it can be edited, but {unsure}.{background}"));
             }
+        }
+    }
+
+    /// Tells that nothing was found, and what may help. The direction of a few words, or
+    /// of several texts in different ones, is not always recognized.
+    fn suggest_turning(&mut self, found: &str) {
+        self.notify(format!("{found}. If there is text that is not upright, rotate the page with a right-click and try again."));
+        // It takes longer to read than others.
+        if let Some(message) = &mut self.message {
+            message.until += 4.0;
         }
     }
 
