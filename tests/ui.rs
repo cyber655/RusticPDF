@@ -6042,6 +6042,36 @@ fn columns_of_a_scan_stay_apart_even_if_they_almost_touch() {
     assert_eq!(extent(&mut h, "DES DOS IP"), beside);
 }
 
+#[test]
+fn nothing_moves_onto_unclear_lines_of_a_scan() {
+    for is_unclear in [false, true] {
+        let mut h = open_scan("unclear_below");
+        let before = scene(&mut h, 0);
+        let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+        let mut unsure = Scan::of(pdf, &before).unwrap().read(&ENGINE, &Reader::load().unwrap()).unwrap();
+        recognize(&mut h, "This page (1)");
+        if is_unclear {
+            // The last line, as if it was too unclear to be edited.
+            unsure.retain(|l| l.words.iter().any(|w| w.text.contains("AVATAR")));
+            assert_eq!(unsure.len(), 1);
+            let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+            let page = TracedPage { unsure, ..TracedPage::default() };
+            add_traced(pdf, &ENGINE.std_widths, &[(before.page, page)]).unwrap();
+            pdf.commit("Unclear");
+            settle(&mut h);
+        }
+        let below = height(&mut h, 0, "The quick");
+        type_at_end(&mut h, "report", "");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(2);
+        type_slowly(&mut h, "New");
+        keys(&mut h, Key::Enter, 1);
+        assert!(trimmed(&mut h).iter().any(|l| l == "New"));
+        let moved = below - height(&mut h, 0, "The quick");
+        assert!(if is_unclear { moved.abs() < 0.01 } else { moved > 5.0 }, "{is_unclear}: {moved}");
+    }
+}
+
 /// Choose in the menu of the scanner that the background goes, and close it again.
 fn remove_background(h: &mut Ui) {
     h.get_by_label("OCR").click();

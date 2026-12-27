@@ -174,6 +174,7 @@ Good to know:
   sharper than before. Lines, stamps and pictures stay.
 - Check numbers and names: a letter that was misread is now in the text.
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
+- If such a line is below a text that gets longer, nothing moves down for that text: the line belongs to the scan and stays.
 - With “Keep”, the old letters are only covered, so they are still in the file. To remove something for good, black it out.
 - Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
 - It is made for printed text in Latin, Greek and Cyrillic letters, not for handwriting.

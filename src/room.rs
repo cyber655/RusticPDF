@@ -384,6 +384,16 @@ impl Room {
         let (ascent, descent) = heights(first);
         let baseline = text.y0 - descent;
 
+        // Unclear lines of a scan are still a part of the picture. What moves down would
+        // be on top of them, such as in a table with numbers that were not recognized.
+        let stays_below = |l: &Line| {
+            let y = page.inverse.apply((l.frame.e, l.frame.f)).1;
+            y < baseline - 0.4 * size && y > page.edges.y0 + FOOTER_ZONE * page.height()
+        };
+        if scene.pictures.iter().any(|p| p.is_patch) && scene.scanned_lines.iter().any(stays_below) {
+            return None;
+        }
+
         let is_background = |a: &Bounds| {
             a.y1 - a.y0 > 0.8 * page.height() && a.x1 - a.x0 > 0.8 * (page.edges.x1 - page.edges.x0)
         };
