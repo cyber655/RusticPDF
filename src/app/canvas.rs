@@ -1013,6 +1013,9 @@ impl TextEditor {
 
 const MARGIN: f32 = 28.0;
 const PAGE_GAP: f32 = 18.0;
+/// So many pages below the visible ones are drawn in advance, and so many above.
+const PAGES_AHEAD: usize = 3;
+const PAGES_BEHIND: usize = 1;
 /// The page at this fraction of the view's height counts as the current one.
 const CURRENT_LINE: f32 = 0.4;
 pub const MIN_ZOOM: f32 = 0.1;
@@ -1196,7 +1199,8 @@ impl App {
                 rect: layout.place(i, sideways, overhang).translate(vec2(area.left(), origin.y)),
             };
             self.canvas.places = pages.iter().enumerate().map(place).collect();
-            for place in &self.canvas.places {
+            let mut shown: Option<(usize, usize)> = None;
+            for (i, place) in self.canvas.places.iter().enumerate() {
                 let PlacedPage { id, rect } = *place;
                 if ui.is_rect_visible(rect.expand(1000.0)) {
                     near.insert(id);
@@ -1205,11 +1209,20 @@ impl App {
                     continue;
                 }
                 visible.push(*place);
+                shown = Some((shown.map_or(i, |(first, _)| first), i));
                 ui.painter().rect_filled(rect, 0, Color32::WHITE);
                 if let Some(open) = &self.open {
                     self.textures.page(ui, &open.pdf, id, rect);
                 }
                 ui.painter().rect_stroke(rect, 0, (1.0, theme::palette(ui).page_border), egui::StrokeKind::Outside);
+            }
+            if let (Some((first, last)), Some(open)) = (shown, &self.open) {
+                let below = self.canvas.places.iter().skip(last + 1).take(PAGES_AHEAD);
+                let above = self.canvas.places[..first].iter().rev().take(PAGES_BEHIND);
+                for place in below.chain(above) {
+                    near.insert(place.id);
+                    self.textures.prepare(ui.ctx(), &open.pdf, place.id, place.rect.size());
+                }
             }
             self.textures.retain(&near, &self.canvas.near_thumbs);
             self.canvas.current = layout.at(viewport.top() + viewport.height() * CURRENT_LINE);

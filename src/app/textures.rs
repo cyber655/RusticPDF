@@ -54,6 +54,12 @@ fn full(size: Vec2) -> View {
     View { page_px: size.into(), origin: [0.0; 2], size: [size.x as u32, size.y as u32] }
 }
 
+/// By how much the image of a full page has to be smaller than wanted, 1 if not at all.
+fn page_factor(ctx: &Context, wanted: Vec2) -> f32 {
+    let gpu_limit = ctx.input(|i| i.max_texture_side) as f32;
+    (MAX_PAGE_PX.min(gpu_limit) / wanted.max_elem()).min(1.0)
+}
+
 impl Textures {
     pub fn new(engine: Engine) -> Self {
         let (send, receive) = channel();
@@ -165,8 +171,7 @@ impl Textures {
     pub fn page(&mut self, ui: &egui::Ui, pdf: &Pdf, page: ObjectId, rect: Rect) {
         let ctx = ui.ctx().clone();
         let wanted = rect.size() * ctx.pixels_per_point();
-        let gpu_limit = ctx.input(|i| i.max_texture_side) as f32;
-        let factor = (MAX_PAGE_PX.min(gpu_limit) / wanted.max_elem()).min(1.0);
+        let factor = page_factor(&ctx, wanted);
         self.request(&ctx, pdf, page, Kind::Page, full(wanted * factor));
         if !self.draw(ui, page, Kind::Page, rect) {
             self.draw(ui, page, Kind::Thumb, rect);
@@ -181,6 +186,7 @@ impl Textures {
             return;
         }
         let k = ctx.pixels_per_point();
+        let gpu_limit = ctx.input(|i| i.max_texture_side) as f32;
         let origin = ((visible.min - rect.min) * k).floor();
         let size = (visible.size() * k).ceil().min(Vec2::splat(gpu_limit));
         let view = View {
@@ -199,6 +205,15 @@ impl Textures {
             self.tex.get(&(page, Kind::Detail)).is_some_and(|t| t.view.page_px == view.page_px);
         if same_zoom && version(Kind::Detail) >= version(Kind::Page) {
             self.draw(ui, page, Kind::Detail, rect);
+        }
+    }
+
+    /// Draw a page that may soon come into view. One at a time and only while
+    /// nothing else is being drawn, so that the visible pages never wait for long.
+    pub fn prepare(&mut self, ctx: &Context, pdf: &Pdf, page: ObjectId, size: Vec2) {
+        if self.is_idle() {
+            let wanted = size * ctx.pixels_per_point();
+            self.request(ctx, pdf, page, Kind::Page, full(wanted * page_factor(ctx, wanted)));
         }
     }
 
