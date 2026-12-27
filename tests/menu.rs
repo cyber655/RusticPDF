@@ -12,7 +12,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2::{MainThreadMarker, sel};
-    use objc2_app_kit::{NSApplication, NSControlStateValueOn, NSMenu, NSMenuItem};
+    use objc2_app_kit::{NSApplication, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem};
     use objc2_foundation::ns_string;
     use rusticpdf::app::commands::Command;
     use rusticpdf::app::{App, Settings};
@@ -71,6 +71,13 @@ mod mac {
         let on = |i| select.itemAtIndex(i).unwrap().state() == NSControlStateValueOn;
         assert_eq!([on(0), on(1), on(2), on(3)], [true, false, false, false]);
 
+        // As macOS does it before the menu opens.
+        let recent = menus[1].itemWithTitle(ns_string!("Open Recent")).unwrap().submenu().unwrap();
+        let list_files = || recent.delegate().unwrap().menuNeedsUpdate(&recent);
+        list_files();
+        assert_eq!(recent.numberOfItems(), 1, "only says that there are none");
+        assert_eq!(click_all(&recent, &commands), []);
+
         // With a file, everything can be used.
         app.open_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chrome.pdf").as_ref());
         app.granularity = Granularity::Word;
@@ -82,6 +89,9 @@ mod mac {
         let edit = [&edit[..], &pages, &[Command::MakeRoom]].concat();
         assert_eq!(click_all(&menus[2], &commands), edit);
         assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth]);
+        list_files();
+        assert_eq!(recent.itemAtIndex(0).unwrap().title().to_string(), "chrome.pdf");
+        assert_eq!(click_all(&recent, &commands), [Command::OpenRecent(0)]);
         select.update();
         assert_eq!([on(0), on(1), on(2), on(3)], [false, false, true, false]);
         println!("the menus work");

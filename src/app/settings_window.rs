@@ -50,7 +50,7 @@ impl App {
                 self.recent.clear();
             }
         }
-        ui.weak("They are on the start page. Turning this off also clears the list.");
+        ui.weak("On the start page and in the menu “File”. Turning this off also clears the list.");
         ui.add_space(10.0);
         let can_be_default = self.default_app.system.is_some();
         let button = ui.add_enabled(can_be_default, egui::Button::new("Make RusticPDF the default PDF app"));

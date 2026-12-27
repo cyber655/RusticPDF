@@ -38,8 +38,8 @@ Several files can be chosen at once under “Open…”, or dropped on the tabs.
 
 The plus opens a new tab with the start page. The next file you open or create there takes its place.
 
-**Recently opened files.** The start page lists the last six. Those that were moved or deleted are gray. “Show recently opened
-files” in the settings turns the list off, which also clears it.
+**Recently opened files.** The start page lists the last six, and so does “Open Recent” in the menu “File”. Those that were moved
+or deleted are gray. “Show recently opened files” in the settings turns the list off, which also clears it.
 
 **New documents.** “Create blank document” on the start page, or “New” in the menu “File”, starts a PDF with one empty A4 page.
 You choose its name and folder when you save it. Pages of other sizes can be added, see “Pages”.

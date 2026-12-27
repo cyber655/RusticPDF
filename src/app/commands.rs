@@ -11,7 +11,7 @@ use super::{
 use crate::document::PageSize;
 use crate::scene::Granularity;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, OpenUrl, Ui, ViewportCommand};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -27,6 +27,8 @@ pub enum Command {
     New,
     NewTab,
     Open,
+    /// One of the files opened last, by its place in the list.
+    OpenRecent(usize),
     Close,
     Save,
     SaveAs,
@@ -56,8 +58,13 @@ pub enum Command {
 pub enum Item {
     Entry(&'static str, Option<KeyboardShortcut>, Command),
     Menu(&'static str, Vec<Item>),
+    /// A menu with the files opened last, which are in the `State`.
+    RecentFiles(&'static str),
     Line,
 }
+
+/// In place of these files while there are none.
+pub const NO_RECENT_FILES: &str = "No Recently Opened Files";
 
 /// The entries at the top of the menu of the app, which only a Mac has.
 /// Elsewhere they are under "File" and "Help".
@@ -79,6 +86,7 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("New", Some(NEW), Command::New),
         Entry("New Tab", Some(NEW_TAB), Command::NewTab),
         Entry("Open…", Some(OPEN), Command::Open),
+        Item::RecentFiles("Open Recent"),
         Entry("Close", Some(CLOSE), Command::Close),
         Line,
         Entry("Save", Some(SAVE), Command::Save),
@@ -136,8 +144,17 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
     vec![("File", file), ("Edit", edit), ("View", view), ("Help", help)]
 }
 
+/// One of the files opened last.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RecentFile {
+    pub name: String,
+    /// The whole path.
+    pub place: String,
+    pub is_missing: bool,
+}
+
 /// What the menus have to know about the app.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct State {
     has_file: bool,
     can_close: bool,
@@ -149,6 +166,8 @@ pub struct State {
     is_recognizing: bool,
     granularity: Granularity,
     make_room: bool,
+    /// The last one first.
+    pub recent: Vec<RecentFile>,
 }
 
 impl State {
@@ -158,6 +177,7 @@ impl State {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
             Settings | Quit | New | NewTab | Open | SelectBy(_) | MakeRoom => !self.busy,
+            OpenRecent(i) => !self.busy && self.recent.get(i).is_some_and(|f| !f.is_missing),
             Close => self.can_close && !self.busy,
             RecognizeText if self.is_recognizing => false,
             _ => self.has_file && !self.busy,
@@ -176,14 +196,14 @@ impl State {
 
 pub(super) struct Menu {
     commands: Receiver<Command>,
-    state: Rc<Cell<State>>,
+    state: Rc<RefCell<State>>,
 }
 
 impl App {
     /// The app follows the commands sent here and keeps the state up to date.
-    pub fn connect_menu(&mut self) -> (Sender<Command>, Rc<Cell<State>>) {
+    pub fn connect_menu(&mut self) -> (Sender<Command>, Rc<RefCell<State>>) {
         let (send, commands) = channel();
-        let state = Rc::new(Cell::new(self.menu_state()));
+        let state = Rc::new(RefCell::new(self.menu_state()));
         self.menu = Some(Menu { commands, state: state.clone() });
         (send, state)
     }
@@ -197,12 +217,13 @@ impl App {
             is_recognizing: self.recognition.is_some(),
             granularity: self.granularity,
             make_room: self.settings.make_room,
+            recent: self.recent_entries(),
         }
     }
 
     pub fn update_menu(&self) {
         if let Some(menu) = &self.menu {
-            menu.state.set(self.menu_state());
+            *menu.state.borrow_mut() = self.menu_state();
         }
     }
 
@@ -255,6 +276,7 @@ impl App {
             Command::New => self.new_file(),
             Command::NewTab => self.new_tab(),
             Command::Open => self.open_dialog(),
+            Command::OpenRecent(index) => self.open_recent(index),
             Command::Close => self.start(Next::Close(self.active)),
             Command::Save => _ = self.save(),
             Command::SaveAs => self.ask_how_to_save(),
@@ -296,6 +318,7 @@ fn show_items(ui: &mut Ui, items: &[Item], state: &State, chosen: &mut Option<Co
         match item {
             Item::Line => _ = ui.separator(),
             Item::Menu(title, items) => _ = ui.menu_button(*title, |ui| show_items(ui, items, state, chosen)),
+            Item::RecentFiles(title) => _ = ui.menu_button(*title, |ui| show_recent_files(ui, state, chosen)),
             Item::Entry(title, shortcut, command) => {
                 let clicked = ui.add_enabled_ui(state.allows(*command), |ui| match state.setting(*command) {
                     Some(on) if matches!(command, Command::SelectBy(_)) => ui.radio(on, *title).clicked(),
@@ -313,6 +336,20 @@ fn show_items(ui: &mut Ui, items: &[Item], state: &State, chosen: &mut Option<Co
                     ui.close();
                 }
             }
+        }
+    }
+}
+
+fn show_recent_files(ui: &mut Ui, state: &State, chosen: &mut Option<Command>) {
+    if state.recent.is_empty() {
+        ui.add_enabled(false, egui::Button::new(NO_RECENT_FILES));
+    }
+    for (i, file) in state.recent.iter().enumerate() {
+        let command = Command::OpenRecent(i);
+        let r = ui.add_enabled(state.allows(command), egui::Button::new(&file.name));
+        if r.on_hover_text(&file.place).on_disabled_hover_text(&file.place).clicked() {
+            *chosen = Some(command);
+            ui.close();
         }
     }
 }

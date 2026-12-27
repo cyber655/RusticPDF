@@ -3,19 +3,21 @@
 //!
 //! macOS gives the shortcuts shown here to the menus, not to the window.
 
-use crate::app::commands::{Command, Item, State, app_menu, menus};
+use crate::app::commands::{Command, Item, NO_RECENT_FILES, State, app_menu, menus};
 use eframe::egui::{Key, KeyboardShortcut};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem};
-use objc2_foundation::{NSObject, NSString};
-use std::cell::{Cell, RefCell};
+use objc2_app_kit::{
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem,
+};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 struct Ivars {
     send: Box<dyn Fn(Command)>,
-    state: Rc<Cell<State>>,
+    state: Rc<RefCell<State>>,
     /// An item has the index of its command as its tag.
     commands: RefCell<Vec<Command>>,
 }
@@ -43,6 +45,16 @@ define_class!(
             self.command(item).is_some_and(|command| self.update(item, command))
         }
     }
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    unsafe impl NSMenuDelegate for Target {
+        /// Called before the menu "Open Recent" opens.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            self.list_recent_files(menu);
+        }
+    }
 );
 
 /// What the text fields in the dialogs of macOS understand.
@@ -64,7 +76,7 @@ impl Target {
 
     /// Sets the check mark and returns whether the item can be used.
     fn update(&self, item: &NSMenuItem, command: Command) -> bool {
-        let state = self.ivars().state.get();
+        let state = self.ivars().state.borrow();
         let on = state.setting(command) == Some(true);
         item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         if self.in_dialog() { action_in_dialog(command).is_some() } else { state.allows(command) }
@@ -81,10 +93,19 @@ impl Target {
         unsafe { NSApplication::sharedApplication(self.mtm()).sendAction_to_from(action, None, None) };
     }
 
-    fn connect(&self, item: &NSMenuItem, command: Command) {
+    /// The same one every time, because some items are made again and again.
+    fn tag(&self, command: Command) -> isize {
         let mut commands = self.ivars().commands.borrow_mut();
-        item.setTag(commands.len() as isize);
-        commands.push(command);
+        let known = commands.iter().position(|c| *c == command);
+        let index = known.unwrap_or_else(|| {
+            commands.push(command);
+            commands.len() - 1
+        });
+        index as isize
+    }
+
+    fn connect(&self, item: &NSMenuItem, command: Command) {
+        item.setTag(self.tag(command));
         // SAFETY: `choose:` exists and takes the item.
         unsafe {
             item.setTarget(Some(self as &AnyObject));
@@ -102,6 +123,7 @@ impl Target {
         match item {
             Item::Entry(title, shortcut, command) => self.entry(title, *shortcut, *command),
             Item::Menu(title, items) => self.menu(title, items),
+            Item::RecentFiles(title) => self.recent_files(title),
             Item::Line => NSMenuItem::separatorItem(self.mtm()),
         }
     }
@@ -115,6 +137,30 @@ impl Target {
         let item = bare_item(title, "", self.mtm());
         item.setSubmenu(Some(&menu));
         item
+    }
+
+    /// An item that opens a menu with the files opened last.
+    fn recent_files(&self, title: &str) -> Retained<NSMenuItem> {
+        let item = self.menu(title, &[]);
+        if let Some(menu) = item.submenu() {
+            self.list_recent_files(&menu);
+            menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        item
+    }
+
+    fn list_recent_files(&self, menu: &NSMenu) {
+        menu.removeAllItems();
+        let files = self.ivars().state.borrow().recent.clone();
+        if files.is_empty() {
+            // Without a command, it cannot be chosen.
+            menu.addItem(&bare_item(NO_RECENT_FILES, "", self.mtm()));
+        }
+        for (i, file) in files.iter().enumerate() {
+            let item = self.entry(&file.name, None, Command::OpenRecent(i));
+            item.setToolTip(Some(&NSString::from_str(&file.place)));
+            menu.addItem(&item);
+        }
     }
 }
 
@@ -136,7 +182,7 @@ fn bare_item(title: &str, key: &str, mtm: MainThreadMarker) -> Retained<NSMenuIt
 }
 
 /// Call it once the app is running.
-pub fn install(send: impl Fn(Command) + 'static, state: Rc<Cell<State>>) {
+pub fn install(send: impl Fn(Command) + 'static, state: Rc<RefCell<State>>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
     let send = move |command| {
@@ -157,7 +203,7 @@ pub fn show_windows() {
 }
 
 /// Completes a menu bar that so far has only the menu of the app.
-pub fn extend(bar: &NSMenu, send: impl Fn(Command) + 'static, state: Rc<Cell<State>>, mtm: MainThreadMarker) {
+pub fn extend(bar: &NSMenu, send: impl Fn(Command) + 'static, state: Rc<RefCell<State>>, mtm: MainThreadMarker) {
     let ivars = Ivars { send: Box::new(send), state, commands: RefCell::default() };
     let this = Target::alloc(mtm).set_ivars(ivars);
     // SAFETY: the designated initializer of NSObject.

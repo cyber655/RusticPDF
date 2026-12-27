@@ -1,7 +1,8 @@
-//! The files opened last, as a short list on the start page. Those that are gone
-//! stay in it, but gray: a drive may only be unplugged.
+//! The files opened last, as a short list on the start page and in the menu
+//! "File". Those that are gone stay in it, but gray: a drive may only be unplugged.
 
 use super::App;
+use super::commands::RecentFile;
 use super::theme::{self, icons};
 use eframe::egui::{Align, Layout, Ui, vec2};
 use std::path::{Path, PathBuf};
@@ -90,8 +91,28 @@ impl App {
         }
     }
 
-    /// Finds out which files are gone, again and again while the list is in view.
+    /// The list as it is shown.
+    pub(super) fn recent_entries(&self) -> Vec<RecentFile> {
+        if !self.settings.show_recent {
+            return vec![];
+        }
+        let entry = |file: &PathBuf| RecentFile {
+            name: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            place: file.display().to_string(),
+            is_missing: self.recent.missing.contains(file),
+        };
+        self.recent.files.iter().map(entry).collect()
+    }
+
+    pub(super) fn open_recent(&mut self, index: usize) {
+        if let Some(file) = self.recent.files.get(index).cloned() {
+            self.open_path(&file);
+        }
+    }
+
+    /// Finds out which files are gone, again and again.
     pub(super) fn update_recent_files(&mut self) {
+        let now = self.ctx.input(|i| i.time);
         if let Some(look) = &self.recent.look {
             match look.try_recv() {
                 Ok(missing) => self.recent.missing = missing,
@@ -99,11 +120,10 @@ impl App {
                 Err(TryRecvError::Disconnected) => {}
             }
             self.recent.look = None;
-        }
-        let now = self.ctx.input(|i| i.time);
-        let is_in_view = self.open.is_none() && self.settings.show_recent && !self.recent.files.is_empty();
-        if is_in_view && now >= self.recent.next_look {
+            // Counted from the end, or a slow drive would keep the app busy all the time.
             self.recent.next_look = now + PAUSE;
+        }
+        if self.settings.show_recent && !self.recent.files.is_empty() && now >= self.recent.next_look {
             let mut files = self.recent.files.clone();
             self.recent.look = Some(self.in_background(move || {
                 // A file that cannot be reached for another reason may still be there.
@@ -137,19 +157,17 @@ impl App {
                 ui.add_space(ui.spacing().button_padding.x);
                 ui.weak("Recently opened");
             });
-            for file in self.recent.files.iter().take(count) {
-                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let button = theme::quiet((theme::icon(icons::ADD_PDF), name)).truncate();
-                let place = file.display().to_string();
-                let r = ui.add_enabled(!self.recent.missing.contains(file), button);
-                let r = r.on_disabled_hover_text(format!("No longer there: {place}")).on_hover_text(place);
+            for (i, file) in self.recent_entries().into_iter().take(count).enumerate() {
+                let button = theme::quiet((theme::icon(icons::ADD_PDF), file.name)).truncate();
+                let r = ui.add_enabled(!file.is_missing, button);
+                let r = r.on_disabled_hover_text(format!("No longer there: {}", file.place)).on_hover_text(file.place);
                 if r.clicked() {
-                    chosen = Some(file.clone());
+                    chosen = Some(i);
                 }
             }
         });
-        if let Some(file) = chosen {
-            self.open_path(&file);
+        if let Some(index) = chosen {
+            self.open_recent(index);
         }
     }
 }

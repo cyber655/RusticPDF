@@ -5169,7 +5169,7 @@ fn the_menus_do_the_same_as_the_keys() {
         send.send(command).unwrap();
         h.run_steps(3);
     };
-    let on = |command| state.get().setting(command) == Some(true);
+    let on = |command| state.borrow().setting(command) == Some(true);
     let old = lines(&mut h, 0);
     let at = word(&mut h, &old[0]);
     click(&mut h, at);
@@ -5184,12 +5184,12 @@ fn the_menus_do_the_same_as_the_keys() {
     // Quitting asks about it, and nothing else can be chosen meanwhile.
     choose(&mut h, Command::Quit);
     assert!(h.query_by_label("Don't save").is_some());
-    assert!(!state.get().allows(Command::Undo));
+    assert!(!state.borrow().allows(Command::Undo));
     choose(&mut h, Command::Undo);
     assert_eq!(lines(&mut h, 0), shorter);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(state.get().allows(Command::Undo));
+    assert!(state.borrow().allows(Command::Undo));
     choose(&mut h, Command::Undo);
     // While typing, undo and copy belong to the text field.
     double_click(&mut h, at);
@@ -5324,11 +5324,19 @@ fn the_start_page_lists_the_files_opened_last() {
     h.get_by_label("first.pdf").click();
     settle(&mut h);
     assert!(app(&mut h).open.is_none() && app(&mut h).message_text().is_none());
+    // The menu has the same files.
+    let (send, state) = app(&mut h).connect_menu();
+    let can_open = |i| state.borrow().allows(Command::OpenRecent(i));
+    assert!(can_open(0) && !can_open(1) && !can_open(2));
+    send.send(Command::OpenRecent(0)).unwrap();
+    settle(&mut h);
+    assert_eq!(tabs(&mut h).1, files[1]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    settle(&mut h);
     h.get_by_label("second.pdf").click();
     settle(&mut h);
     assert_eq!(tabs(&mut h).1, files[1]);
     // Turning it off also clears it.
-    let (send, _) = app(&mut h).connect_menu();
     send.send(Command::Settings).unwrap();
     settle(&mut h);
     h.get_by_label("Show recently opened files").click();
