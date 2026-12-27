@@ -169,6 +169,7 @@ list, they are already filled in. “Recognize Text in Scans” in the menu “E
 they do not fit. On Windows and Linux, a copy opens in your PDF viewer, where you can print it.
 
 **Saving** writes PDF 1.7, or 2.0 if the file was 2.0 before. The arrow next to “Save” has “Save as” and “Save with password”.
+Everything but pictures is packed without any loss, unless the file has a password.
 
 **Passwords.** The editor asks for the password when you open a protected PDF, and keeps it when you save. “Save with
 password…”, behind the arrow next to “Save” or in the menu “File”, asks for a new password and then where to save the file. For

@@ -1229,6 +1229,44 @@ fn a_password_protects_the_saved_file() {
     assert_eq!(lines(&scene(&plain, 0)), text);
 }
 
+// ---- the size of saved files ---------------------------------------------
+
+/// A name for a file that only this test uses.
+fn own_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("rusticpdf-{name}-{}.pdf", std::process::id()))
+}
+
+#[test]
+fn small_objects_stay_packed_when_saved() {
+    use lopdf::{Document, Object, dictionary};
+    // Links to the same page, as in a list of contents.
+    let mut doc = Document::load_mem(&build(helvetica(), None, &["BT /F 12 Tf 20 200 Td (Contents) Tj ET"])).unwrap();
+    let page = *doc.get_pages().values().next().unwrap();
+    let link = |i: i64| dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![10.into(), i.into(), 200.into(), (i + 1).into()],
+        "Dest" => vec![page.into(), "XYZ".into(), 0.into(), i.into(), 0.into()],
+    };
+    let links: Vec<Object> = (0..2000).map(|i| doc.add_object(link(i)).into()).collect();
+    doc.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Annots", links);
+    let mut packed = vec![];
+    doc.save_modern(&mut packed).unwrap();
+
+    let path = own_file("packed");
+    let mut pdf = open(&packed);
+    pdf.save(&path, &ENGINE).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert!(saved.len() < packed.len() * 11 / 10, "{} instead of {} bytes", saved.len(), packed.len());
+    let again = open(&saved);
+    assert_eq!(lines(&scene(&again, 0)), ["Contents"]);
+    assert_eq!(again.page_dict(again.pages()[0]).get(b"Annots").unwrap().as_array().unwrap().len(), 2000);
+    // With a password, too, everything is still there.
+    pdf.set_password(Some("secret".into()));
+    pdf.save(&path, &ENGINE).unwrap();
+    let again = Pdf::open_protected(&std::fs::read(&path).unwrap(), Some("secret"), &ENGINE).unwrap();
+    assert_eq!(again.page_dict(again.pages()[0]).get(b"Annots").unwrap().as_array().unwrap().len(), 2000);
+    std::fs::remove_file(&path).unwrap();
+}
+
 // ---- blacking out --------------------------------------------------------
 
 /// Everything in a saved file that could tell what was there: strings, names

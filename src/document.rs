@@ -908,8 +908,10 @@ impl Pdf {
         let mut doc = self.finished()?;
         if let Some(password) = &self.password {
             encrypt(&mut doc, password).context("The file could not be protected with this password")?;
+            // Packed objects are encrypted all together, which lopdf cannot do.
+            return Ok(write(doc));
         }
-        Ok(write(doc))
+        Ok(write_packed(doc))
     }
 
     /// Contains only what is still in use, so deleted pages and replaced text
@@ -991,6 +993,15 @@ fn encrypt(doc: &mut Document, password: &str) -> Result<()> {
 fn write(mut doc: Document) -> Vec<u8> {
     let mut bytes = vec![];
     doc.save_to(&mut bytes).expect("writing to memory cannot fail");
+    bytes
+}
+
+/// The same, but as small as possible. Most files have thousands of small objects,
+/// such as links and the structure for screen readers. They are packed in groups, or
+/// a file that had them packed before could become several times as large.
+fn write_packed(mut doc: Document) -> Vec<u8> {
+    let mut bytes = vec![];
+    doc.save_modern(&mut bytes).expect("writing to memory cannot fail");
     bytes
 }
 
