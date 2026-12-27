@@ -157,8 +157,8 @@ At the top of the menu, choose what happens to the background of the scan:
 
 - **Keep** leaves the scan as it is behind the new text. The page looks as before, and the file gets a bit larger.
 - **Remove** makes white paper of it. Whatever is no recognized text stays as small pictures in the same place, such as photos,
-  stamps, signatures, lines and unclear text. Most files get smaller, but black and white scans can get larger. It also works
-  after the text was recognized with “Keep”. Pages with dark paper, a photo behind the text or something hidden behind the scan
+  stamps, signatures, lines and unclear text. Large scans usually get much smaller. Those with less than about 150 KB for each
+  page, such as black and white ones, can get larger. It also works after the text was recognized with “Keep”. Pages with dark paper, a photo behind the text or something hidden behind the scan
   keep their background, and so do those without any clear text.
 
 Good to know:

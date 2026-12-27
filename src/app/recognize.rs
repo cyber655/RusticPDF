@@ -151,7 +151,7 @@ impl App {
         if removes_background {
             // Without the wide gaps that menus make to fill the line.
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.weak("White paper, and mostly a smaller file. Pictures, stamps and unclear text stay.");
+                ui.weak("White paper, and large scans get smaller. Pictures, stamps and unclear text stay.");
             });
         }
         ui.separator();
