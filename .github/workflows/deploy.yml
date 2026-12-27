@@ -79,6 +79,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell # The version that every Windows has.
         run: ./fetch-windows.ps1
+      # Compiling takes far longer than the tests themselves, so they use crates that
+      # are less optimized than Cargo.toml asks for. Only the ones that recognize text
+      # stay fast. The package is not affected: it uses the release profile.
+      - name: Compile less optimized crates for the tests
+        run: |
+          cat >> .cargo/config.toml <<'TOML'
+
+          [profile.dev]
+          debug = false
+          [profile.dev.package]
+          "*" = { opt-level = 1 }
+          rten = { opt-level = 3 }
+          rten-gemm = { opt-level = 3 }
+          rten-simd = { opt-level = 3 }
+          rten-tensor = { opt-level = 3 }
+          rten-vecmath = { opt-level = 3 }
+          TOML
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | perl .github/progress.pl
       - name: Tests
