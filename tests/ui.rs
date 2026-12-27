@@ -5770,6 +5770,30 @@ fn text_is_found_on_all_pages() {
 }
 
 #[test]
+fn all_places_are_in_a_list() {
+    let page = |i: usize| text(72.0, 700.0, &format!("Chapter {i}")) + &text(72.0, 100.0, &format!("Needle {i} is here"));
+    let contents: Vec<String> = (1..=4).map(page).collect();
+    let mut h = open_pages("search_list", 0, &contents, None);
+    search_for(&mut h, "needle");
+    shot(&mut h, "search-list");
+    assert!(h.query_by_label("Page 3").is_some() && h.query_by_label("Nothing selected").is_none());
+    h.get_by_label("Chapter 3 Needle 3 is here").click();
+    settle(&mut h);
+    assert!(h.query_by_label("3 of 4").is_some());
+    let at = on_page(&mut h, 2, 100.0, 742.0);
+    assert!(app(&mut h).page_area().contains(at));
+    // The panel with the list can be folded away.
+    h.get_by_label("Hide this panel").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Page 3").is_none());
+    h.get_by_label("List").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Page 3").is_some());
+    keys(&mut h, Key::Escape, 1);
+    assert!(h.query_by_label("Page 3").is_none());
+}
+
+#[test]
 fn the_search_follows_changes_of_the_text() {
     let mut h = open_texts("search_changes", 0, &[(72.0, 700.0, 14.0, "One two"), (72.0, 600.0, 14.0, "Two three")]);
     search_for(&mut h, "two");

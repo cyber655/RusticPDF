@@ -6,8 +6,9 @@ use super::App;
 use crate::geom::{Affine, Quad, quad_of};
 use crate::scene::Scene;
 use eframe::egui::{
-    self, Align2, Color32, Key, Modifiers, Pos2, Rect, RichText, Sense, Shape, Stroke, TextEdit, Ui, style::ScrollAnimation,
-    text::{CCursor, CCursorRange}, text_edit::TextEditState, vec2,
+    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui,
+    WidgetInfo, style::ScrollAnimation, text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
+    text_edit::TextEditState, vec2,
 };
 use lopdf::ObjectId;
 use std::collections::HashMap;
@@ -17,6 +18,11 @@ use std::time::{Duration, Instant};
 /// Reading pages may take this long in each frame, so that the window stays responsive.
 const BUDGET: Duration = Duration::from_millis(8);
 const FIELD_WIDTH: f32 = 200.0;
+/// Height of a row in the list of all places.
+const ROW: f32 = 26.0;
+/// How many letters the list shows before and after a place. What does not fit is cut off.
+const BEFORE: usize = 14;
+const AFTER: usize = 60;
 
 pub(super) struct Search {
     query: String,
@@ -29,16 +35,28 @@ pub(super) struct Search {
     is_reading: bool,
     /// The chosen place should be brought into view.
     follow: bool,
+    /// The same in the list of all places, as soon as that is visible.
+    list_follows: bool,
     /// The field gets the keyboard, with everything in it marked.
     takes_focus: bool,
     /// The field has the keyboard.
     pub(super) is_typing: bool,
 }
 
+impl Search {
+    fn go_to(&mut self, place: (ObjectId, usize)) {
+        (self.chosen, self.from) = (Some(place), None);
+        (self.follow, self.list_follows) = (true, true);
+    }
+}
+
 /// A letter of a page, in lower case.
 #[derive(Clone, Copy)]
 struct Letter {
     letter: char,
+    /// As it is on the page. `None` if it belongs to the letter before: some
+    /// become two in lower case.
+    written: Option<char>,
     /// `None` for the gap between two lines.
     place: Option<Place>,
 }
@@ -58,8 +76,22 @@ struct PageText {
     version: u64,
     letters: Vec<Letter>,
     lines: Vec<Extent>,
-    /// Where the text that is searched for is. It can go on in the next line.
-    found: Vec<Vec<Quad>>,
+    /// Where the text that is searched for is.
+    found: Vec<Found>,
+}
+
+struct Found {
+    /// Which of the letters.
+    part: Range<usize>,
+    /// Their outlines. The text can go on in the next line.
+    quads: Vec<Quad>,
+}
+
+/// A row in the list of all places.
+enum Row {
+    /// Its number.
+    Page(usize),
+    Place(ObjectId, usize),
 }
 
 /// Different signs that nobody tells apart when typing.
@@ -97,10 +129,11 @@ impl PageText {
     }
 
     fn add(&mut self, c: char, place: Option<Place>) {
-        let c = plain(c);
+        let sign = plain(c);
         // Several spaces count as one.
-        if c != ' ' || self.letters.last().is_some_and(|l| l.letter != ' ') {
-            self.letters.extend(c.to_lowercase().map(|letter| Letter { letter, place }));
+        if sign != ' ' || self.letters.last().is_some_and(|l| l.letter != ' ') {
+            let mut written = Some(if sign == ' ' { ' ' } else { c });
+            self.letters.extend(sign.to_lowercase().map(|letter| Letter { letter, written: written.take(), place }));
         }
     }
 
@@ -110,8 +143,8 @@ impl PageText {
         while !wanted.is_empty() && at + wanted.len() <= self.letters.len() {
             let part = at..at + wanted.len();
             if self.letters[part.clone()].iter().map(|l| l.letter).eq(wanted.iter().copied()) {
-                self.found.push(self.quads(&part));
                 at = part.end;
+                self.found.push(Found { quads: self.quads(&part), part });
             } else {
                 at += 1;
             }
@@ -129,6 +162,18 @@ impl PageText {
         };
         places.chunk_by(|a, b| a.line == b.line).map(quad).collect()
     }
+
+    /// What is written before some letters, there, and after them.
+    fn around(&self, part: &Range<usize>) -> [String; 3] {
+        let mut start = part.start.saturating_sub(BEFORE);
+        // Not from the middle of a word on.
+        if start > 0 && let Some(space) = (start - 1..part.start).find(|i| self.letters[*i].letter == ' ') {
+            start = space + 1;
+        }
+        let end = (part.end + AFTER).min(self.letters.len());
+        let text = |part: Range<usize>| self.letters[part].iter().filter_map(|l| l.written).collect();
+        [start..part.start, part.clone(), part.end..end].map(text)
+    }
 }
 
 /// Points of a page on the screen.
@@ -138,6 +183,35 @@ pub(super) fn on_screen(to_view: &Affine, page: Rect, zoom: f32, quad: &Quad) ->
         page.min + vec2(x as f32, y as f32) * zoom
     };
     quad.iter().map(point).collect()
+}
+
+fn page_row(ui: &mut Ui, number: usize) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let text = format!("Page {number}");
+    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::medium(12.5), theme::palette(ui).weak);
+}
+
+/// A place with the text around it. Returns true after a click.
+fn place_row(ui: &mut Ui, [before, found, after]: &[String; 3], is_chosen: bool) -> bool {
+    // The scroll bar is beside it.
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, is_chosen, format!("{before}{found}{after}").trim()));
+    let palette = theme::palette(ui);
+    if is_chosen {
+        ui.painter().rect_filled(rect, 6, palette.tint);
+    } else if r.hovered() {
+        ui.painter().rect_filled(rect, 6, palette.field);
+    }
+    let mut job = LayoutJob { wrap: TextWrapping::truncate_at_width(rect.width() - 16.0), ..Default::default() };
+    let beside = TextFormat::simple(FontId::proportional(13.0), palette.weak);
+    job.append(before, 0.0, beside.clone());
+    job.append(found, 0.0, TextFormat::simple(theme::medium(13.0), palette.strong));
+    job.append(after, 0.0, beside);
+    let galley = ui.painter().layout_job(job);
+    let at = Align2::LEFT_CENTER.anchor_size(rect.left_center() + vec2(8.0, 0.0), galley.size()).min;
+    ui.painter().galley(at, galley, palette.weak);
+    r.clicked()
 }
 
 impl App {
@@ -155,6 +229,7 @@ impl App {
             from: Some(from),
             is_reading: false,
             follow: false,
+            list_follows: false,
             takes_focus: true,
             is_typing: false,
         });
@@ -201,7 +276,7 @@ impl App {
             }
             // The first place after the page in view, without waiting for the rest.
             if search.from.is_some() && !search.texts[page].found.is_empty() {
-                (search.chosen, search.from, search.follow) = (Some((*page, 0)), None, true);
+                search.go_to((*page, 0));
             }
         }
         // It may be gone after a change of the page.
@@ -234,7 +309,74 @@ impl App {
                 all.iter().position(|(page, _)| !before.contains(page)).unwrap_or(0)
             }
         };
-        (search.chosen, search.follow) = (Some(all[at]), true);
+        search.go_to(all[at]);
+    }
+
+    pub(super) fn has_found(&self) -> bool {
+        !self.found_places().is_empty()
+    }
+
+    /// All places, each below the number of its page.
+    fn found_rows(&self) -> Vec<Row> {
+        let (Some(search), Some(open)) = (&self.search, &self.open) else { return vec![] };
+        let mut rows = vec![];
+        for (i, page) in open.pdf.pages().iter().enumerate() {
+            let count = search.texts.get(page).map_or(0, |t| t.found.len());
+            if count > 0 {
+                rows.push(Row::Page(i + 1));
+                rows.extend((0..count).map(|place| Row::Place(*page, place)));
+            }
+        }
+        rows
+    }
+
+    /// The list of all places, in the panel at the right. A click goes there.
+    pub(super) fn found_list(&mut self, ui: &mut Ui) {
+        let rows = self.found_rows();
+        let (Some(search), Some(open)) = (&mut self.search, &self.open) else { return };
+        let chosen = search.chosen;
+        let chosen = rows.iter().position(|r| matches!(r, Row::Place(page, i) if chosen == Some((*page, *i))));
+        let follow = search.list_follows;
+        // Pages that are read later can still push it out of view.
+        search.list_follows &= search.is_reading;
+        let mut clicked = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let list = ScrollArea::vertical().id_salt(("found", open.id)).auto_shrink(false);
+        list.show_rows(ui, ROW, rows.len(), |ui, shown| {
+            if let (true, Some(row)) = (follow, chosen) {
+                // With the rows above and below.
+                let y = ui.max_rect().top() + (row as f32 - shown.start as f32) * ROW;
+                let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), y - ROW..=y + 2.0 * ROW);
+                ui.scroll_to_rect_animation(area, None, ScrollAnimation::none());
+                ui.ctx().request_repaint();
+            }
+            for i in shown {
+                match rows[i] {
+                    Row::Page(number) => page_row(ui, number),
+                    Row::Place(page, place) => {
+                        let text = &search.texts[&page];
+                        if place_row(ui, &text.around(&text.found[place].part), chosen == Some(i)) {
+                            clicked = Some((page, place));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(place) = clicked {
+            search.go_to(place);
+        }
+    }
+
+    /// Unfold the panel at the right, where the list is while nothing is selected.
+    fn open_found_list(&mut self) {
+        self.finish_edits();
+        self.selected = None;
+        self.settings.panel_open = true;
+        self.settings.save();
+        // The pages get narrower.
+        if let Some(search) = &mut self.search {
+            search.follow = true;
+        }
     }
 
     /// Mark all places on the visible pages, and bring the chosen one into view.
@@ -244,12 +386,17 @@ impl App {
         for PlacedPage { id, rect } in visible {
             let Some(text) = search.texts.get(id) else { continue };
             let to_view = open.pdf.page_box(*id).to_view();
-            for (i, quads) in text.found.iter().enumerate() {
+            for (i, found) in text.found.iter().enumerate() {
                 let is_chosen = search.chosen == Some((*id, i));
-                let fill = if is_chosen { [255, 130, 0, 110] } else { [255, 214, 0, 90] };
+                let fill = if is_chosen { [255, 130, 0, 120] } else { [255, 214, 0, 110] };
                 let fill = Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]);
-                let border = if is_chosen { Stroke::new(1.5, Color32::from_rgb(235, 105, 0)) } else { Stroke::NONE };
-                for quad in quads {
+                // Without a border, small text in yellow is easily overlooked.
+                let border = if is_chosen {
+                    Stroke::new(2.0, Color32::from_rgb(235, 90, 0))
+                } else {
+                    Stroke::new(1.0, Color32::from_rgb(224, 170, 0))
+                };
+                for quad in &found.quads {
                     ui.painter().add(Shape::convex_polygon(on_screen(&to_view, *rect, zoom, quad), fill, border));
                 }
             }
@@ -260,7 +407,7 @@ impl App {
         let Some((page, i)) = search.chosen else { return };
         let Some(place) = places.iter().find(|p| p.id == page) else { return };
         let to_view = open.pdf.page_box(page).to_view();
-        let quads = search.texts[&page].found[i].iter();
+        let quads = search.texts[&page].found[i].quads.iter();
         let points: Vec<Pos2> = quads.flat_map(|q| on_screen(&to_view, place.rect, zoom, q)).collect();
         let area = Rect::from_points(&points).expand2(vec2(30.0, 90.0));
         ui.scroll_to_rect_animation(area, None, ScrollAnimation::none());
@@ -279,7 +426,7 @@ impl App {
             .sense(Sense::click())
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(self.page_area().right_top() + vec2(-16.0, below));
-        let (mut step, mut close) = (0, false);
+        let (mut step, mut close, mut open_list) = (0, false, false);
         area.show(&self.ctx.clone(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -289,6 +436,10 @@ impl App {
                     }
                     ui.add_space(6.0);
                     self.search_result(ui, &all);
+                    if !self.settings.panel_open {
+                        let list = ui.add_enabled(!all.is_empty(), theme::quiet("List"));
+                        open_list = list.on_hover_text("Show all places in a list").clicked();
+                    }
                     for (symbol, name, by) in [(Sketch::Up, "Previous", -1), (Sketch::Down, "Next", 1)] {
                         let button = theme::sketch_button(ui, !all.is_empty(), symbol, name);
                         if button.on_hover_text(name).clicked() {
@@ -303,6 +454,8 @@ impl App {
         });
         if close {
             self.close_search();
+        } else if open_list {
+            self.open_found_list();
         } else if step != 0 {
             self.next_place(step);
         }
@@ -330,6 +483,8 @@ impl App {
             search.texts.values_mut().for_each(|t| t.find(&wanted));
             // From where the user is, and not from the last place on.
             (search.chosen, search.from) = (None, (!wanted.is_empty()).then_some(self.canvas.current));
+            // The panel shows what is found instead.
+            self.selected = None;
             ui.ctx().request_repaint();
         }
         if starts_typing {
@@ -383,7 +538,8 @@ mod tests {
         }
         text.find(&letters_of("BIG house"));
         assert_eq!(text.found.len(), 1);
-        assert_eq!(text.found[0], [quad_of(&Affine::IDENTITY, 5.0, 0.0, 8.0, 1.0), quad_of(&Affine::IDENTITY, 0.0, 0.0, 5.0, 1.0)]);
+        assert_eq!(text.around(&text.found[0].part), ["One ", "big House", " "]);
+        assert_eq!(text.found[0].quads, [quad_of(&Affine::IDENTITY, 5.0, 0.0, 8.0, 1.0), quad_of(&Affine::IDENTITY, 0.0, 0.0, 5.0, 1.0)]);
         text.find(&letters_of("o"));
         assert_eq!(text.found.len(), 2);
     }

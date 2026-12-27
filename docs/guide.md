@@ -142,7 +142,8 @@ same way.
 
 **Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
-recognized. <kbd>Esc</kbd> closes the search.
+recognized. The panel at the right lists all places with their page and the text around them; click one to go there. If the panel
+is folded away, “List” beside the number of places opens it. <kbd>Esc</kbd> closes the search.
 
 **Turning scans into text.** “OCR” in the toolbar reads scanned pages and makes real text of them, which can be edited, searched
 and copied like any other. Choose this page, all pages, or type the first and last one with a minus, such as `2-6`, or several of

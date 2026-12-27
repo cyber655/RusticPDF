@@ -119,6 +119,10 @@ impl App {
                         ui.add_space(14.0);
                     });
                 }
+                _ if self.has_found() => {
+                    self.header(ui, "Search results");
+                    self.found_list(ui);
+                }
                 _ => {
                     self.header(ui, "Nothing selected");
                     ui.add_space(2.0);
