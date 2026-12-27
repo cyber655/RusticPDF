@@ -52,6 +52,11 @@ impl App {
         }
         ui.weak("On the start page and in the menu “File”. Turning this off also clears the list.");
         ui.add_space(10.0);
+        if theme::checkbox(ui, &mut self.settings.search_opens_panel, "Open the side panel for search results").changed() {
+            self.settings.save();
+        }
+        ui.weak("If you have folded it away. It closes again when the search ends.");
+        ui.add_space(10.0);
         let can_be_default = self.default_app.system.is_some();
         let button = ui.add_enabled(can_be_default, egui::Button::new("Make RusticPDF the default PDF app"));
         if button.on_disabled_hover_text("Only possible once RusticPDF is installed").clicked() {

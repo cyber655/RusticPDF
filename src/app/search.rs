@@ -29,6 +29,17 @@ const BESIDE: f32 = 6.0;
 const BEFORE: usize = 14;
 const AFTER: usize = 60;
 
+/// What the search does with the panel at the right, where the list of all places is.
+#[derive(Clone, Copy, PartialEq)]
+enum ListPanel {
+    /// Unfolds it as soon as something is found.
+    Waiting,
+    /// Has unfolded it, and folds it away again at the end.
+    Unfolded,
+    /// Nothing any more: the user has folded it away or back in the meantime.
+    LeftAlone,
+}
+
 pub(super) struct Search {
     query: String,
     texts: HashMap<ObjectId, PageText>,
@@ -44,6 +55,7 @@ pub(super) struct Search {
     list_follows: bool,
     /// The list shows only the pages, and how many places are on each.
     only_pages: bool,
+    panel: ListPanel,
     /// The field gets the keyboard, with everything in it marked.
     takes_focus: bool,
     /// The field has the keyboard.
@@ -262,6 +274,7 @@ impl App {
             follow: false,
             list_follows: false,
             only_pages: false,
+            panel: ListPanel::Waiting,
             takes_focus: true,
             is_typing: false,
         });
@@ -316,6 +329,10 @@ impl App {
             pages.contains(page) && search.texts.get(page).is_some_and(|t| *i < t.found.len())
         };
         search.chosen = search.chosen.filter(is_there);
+        let may_unfold = self.settings.search_opens_panel && !self.settings.panel_open;
+        if may_unfold && search.chosen.is_some() && search.panel == ListPanel::Waiting {
+            search.panel = ListPanel::Unfolded;
+        }
         self.search = Some(search);
     }
 
@@ -429,9 +446,25 @@ impl App {
     fn open_found_list(&mut self) {
         self.finish_edits();
         self.selected = None;
-        self.settings.panel_open = true;
-        self.settings.save();
-        // The pages get narrower.
+        if let Some(search) = &mut self.search {
+            search.panel = ListPanel::Unfolded;
+        }
+    }
+
+    /// Whether the panel at the right is unfolded until the search ends.
+    pub(super) fn is_list_unfolded(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| s.panel == ListPanel::Unfolded)
+    }
+
+    /// From now on, only the user folds the panel at the right, until the next search.
+    pub(super) fn leave_panel_alone(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.panel = ListPanel::LeftAlone;
+        }
+    }
+
+    /// Bring the chosen place into view again, after the pages got narrower.
+    pub(super) fn follow_found(&mut self) {
         if let Some(search) = &mut self.search {
             search.follow = true;
         }
@@ -496,7 +529,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                     entered = self.search_result(ui, &all, typed.as_ref());
-                    if !self.settings.panel_open {
+                    if !self.is_panel_open() {
                         let list = ui.add_enabled(!all.is_empty(), theme::quiet("List"));
                         open_list = list.on_hover_text("List all places, or only the pages they are on").clicked();
                     }

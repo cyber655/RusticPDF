@@ -119,8 +119,9 @@ impl App {
         });
     }
 
-    fn is_panel_open(&self) -> bool {
-        self.settings.panel_open
+    /// Whether the panel is unfolded, by the user or only for the search.
+    pub(super) fn is_panel_open(&self) -> bool {
+        self.settings.panel_open || self.is_list_unfolded()
     }
 
     /// Whether the panel is just being folded away or back.
@@ -134,7 +135,10 @@ impl App {
         let target = f32::from(self.is_panel_open());
         let step = self.ctx.input(|i| i.stable_dt).min(0.1) / FOLD_TIME;
         let shown = self.panel_shown.map_or(target, |shown| shown + (target - shown).clamp(-step, step));
-        self.panel_shown = Some(shown);
+        let has_moved = self.panel_shown.replace(shown).is_some_and(|before| before != shown);
+        if has_moved && self.is_list_unfolded() {
+            self.follow_found();
+        }
         if self.is_panel_moving() {
             self.ctx.request_repaint();
         }
@@ -150,6 +154,7 @@ impl App {
         let is_open = self.is_panel_open();
         let tip = if is_open { "Hide this panel" } else { "Show the properties" };
         if theme::fold_button(&mut corner, Side::Right, is_open, tip).clicked() {
+            self.leave_panel_alone();
             self.settings.panel_open = !is_open;
             self.settings.save();
         }
@@ -177,10 +182,13 @@ impl App {
                     ui.add_space(14.0);
                 });
             }
-            _ if self.has_found() => {
+            // Also while a longer word is not found, or the panel would change with every letter.
+            _ if self.has_found() || self.is_list_unfolded() => {
                 header(ui, "Search results");
                 self.found_list(ui);
             }
+            // Would only appear for a moment when the search ends and the panel folds away.
+            _ if !self.is_panel_open() => {}
             _ => {
                 header(ui, "Nothing selected");
                 ui.add_space(2.0);

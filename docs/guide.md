@@ -147,8 +147,11 @@ same way.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
 recognized. To jump to a certain place, type its number beside the field and press <kbd>Enter</kbd>. The panel at the right lists
 all places with their page and the text around them; click one to go there. “Only pages” above the list shows just the pages, and
-how many places are on each. If the panel is folded away, “List” beside the number of places opens it. <kbd>Esc</kbd> closes the
-search.
+how many places are on each. <kbd>Esc</kbd> closes the search.
+
+If the panel is folded away, it opens as soon as something is found, and closes again with the search. You can fold it away
+in between, too. “Open the side panel for search results” in the settings turns this off; then “List” beside the number of
+places opens it.
 
 **Turning scans into text.** “OCR” in the toolbar reads scanned pages and makes real text of them, which can be edited, searched
 and copied like any other. Choose this page, all pages, or type the first and last one with a minus, such as `2-6`, or several of

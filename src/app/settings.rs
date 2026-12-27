@@ -9,6 +9,8 @@ pub struct Settings {
     /// Where to save; `None` keeps the settings in memory only.
     path: Option<PathBuf>,
     pub panel_open: bool,
+    /// Whether the panel unfolds for the places that a search has found.
+    pub search_opens_panel: bool,
     /// How much text a click selects.
     pub granularity: Granularity,
     /// Text below makes way for text that gets longer.
@@ -31,6 +33,7 @@ impl Default for Settings {
         Self {
             path: None,
             panel_open: true,
+            search_opens_panel: true,
             granularity: Granularity::Paragraph,
             make_room: true,
             look_for_updates: true,
@@ -44,6 +47,7 @@ impl Default for Settings {
 }
 
 const PANEL_CLOSED: &str = "panel=closed";
+const NO_SEARCH_PANEL: &str = "search_panel=stays";
 const NO_ROOM: &str = "text_below=stays";
 const NO_UPDATES: &str = "updates=off";
 const NO_RECENT: &str = "recent_files=off";
@@ -81,6 +85,7 @@ impl Settings {
         Self {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
+            search_opens_panel: !has(NO_SEARCH_PANEL),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
             picture_quality: quality.or_else(|| step().map(Quality::Smaller)).unwrap_or_default(),
             make_room: !has(NO_ROOM),
@@ -105,6 +110,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(folder);
         }
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
+        let search = if self.search_opens_panel { "search_panel=opens" } else { NO_SEARCH_PANEL };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
         let named = QUALITY.iter().find(|(q, _)| *q == self.picture_quality);
         let pictures = match self.picture_quality {
@@ -117,7 +123,7 @@ impl Settings {
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
+        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

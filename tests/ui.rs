@@ -4807,11 +4807,12 @@ fn nothing_moves_if_that_is_turned_off() {
 
     // It is remembered, like how much text a click selects.
     let mut settings = Settings::load_from(path.clone());
-    assert!(settings.make_room && settings.granularity == Granularity::Paragraph);
-    (settings.make_room, settings.granularity) = (false, Granularity::Word);
+    assert!(settings.make_room && settings.search_opens_panel && settings.granularity == Granularity::Paragraph);
+    (settings.make_room, settings.search_opens_panel, settings.granularity) = (false, false, Granularity::Word);
     settings.save();
     let settings = Settings::load_from(path.clone());
-    assert!(!settings.make_room && settings.granularity == Granularity::Word && settings.panel_open);
+    assert!(!settings.make_room && !settings.search_opens_panel);
+    assert!(settings.granularity == Granularity::Word && settings.panel_open);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
@@ -5872,6 +5873,59 @@ fn the_list_can_show_only_the_pages() {
     assert!(h.query_by_label("2 of 4").is_some());
     click_button(&mut h, "All places");
     assert!(h.query_by_label("Page 3, 3 places").is_none() && h.query_by_label("Page 3").is_some());
+}
+
+#[test]
+fn a_folded_panel_opens_for_the_search() {
+    let mut h = open_pages("search_panel", 0, &[text(72.0, 700.0, "Needle")], None);
+    let is_open = |h: &Ui| h.query_by_label("Hide this panel").is_some();
+    let fold = |h: &mut Ui| {
+        h.get_by_label("Hide this panel").click();
+        h.run_steps(3);
+        // Or a tooltip with the same text could appear.
+        h.event(Event::PointerGone);
+        settle(h);
+    };
+    let end_search = |h: &mut Ui| {
+        keys(h, Key::Escape, 1);
+        settle(h);
+    };
+    fold(&mut h);
+    let wide = app(&mut h).page_area().width();
+    // Only once there is something to show.
+    search_for(&mut h, "x");
+    assert!(!is_open(&h));
+    search_for(&mut h, "need");
+    assert!(is_open(&h) && h.query_by_label("Search results").is_some());
+    assert!(app(&mut h).page_area().width() < wide - 200.0);
+    search_for(&mut h, "x");
+    assert!(is_open(&h) && h.query_by_label("Nothing selected").is_none());
+    end_search(&mut h);
+    assert!(!is_open(&h) && app(&mut h).page_area().width() == wide);
+    // Folded away during the search, it stays like that until the next one.
+    search_for(&mut h, "need");
+    fold(&mut h);
+    search_for(&mut h, "needle");
+    assert!(!is_open(&h));
+    end_search(&mut h);
+    search_for(&mut h, "need");
+    assert!(is_open(&h));
+    end_search(&mut h);
+    // Turned off, it only opens with the button.
+    let (send, _state) = app(&mut h).connect_menu();
+    send.send(Command::Settings).unwrap();
+    settle(&mut h);
+    shot(&mut h, "settings-search");
+    h.get_by_label("Open the side panel for search results").click();
+    h.run_steps(3);
+    end_search(&mut h);
+    search_for(&mut h, "need");
+    assert!(!is_open(&h));
+    h.get_by_label("List").click();
+    settle(&mut h);
+    assert!(is_open(&h));
+    end_search(&mut h);
+    assert!(!is_open(&h));
 }
 
 #[test]
