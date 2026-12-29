@@ -88,6 +88,12 @@ You need Windows 10 or 11. Enter this in the **Terminal** or the **Command Promp
 winget install cyber655.RusticPDF
 ```
 
+Or without WinGet:
+
+```sh
+powershell -c "irm https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-windows.ps1 | iex"
+```
+
 Or download `windows-x64-setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open
 it. The file is not signed and still new, so there may be two warnings:
 

@@ -67,7 +67,8 @@ The editor is not signed by Apple, and macOS blocks such apps when they are mark
 ## Installing on Windows
 
 The installer is not signed, and Windows warns about such files when they are marked as downloaded and few people have them.
-Browsers set that mark. WinGet trusts the versions that Microsoft has checked, so it installs them without this warning.
+Browsers set that mark, [`install-windows.ps1`](../install-windows.ps1) does not. WinGet trusts the versions that Microsoft
+has checked, so it installs them without this warning.
 
 ## Licenses of others
 
