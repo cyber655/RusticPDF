@@ -632,7 +632,8 @@ impl Measured {
         let all = |face: usize| self.words.iter().map(move |w| (face, w.clone())).collect::<Vec<_>>();
         let usual = all(look.face);
         let size = look.usual_size.unwrap_or(look.size);
-        let Some(line) = Fit::of(fonts, &self.letters, &self.letters.pieces(), &usual, faces, size, None) else { return usual };
+        let of_line = |words: &[(usize, String)]| Fit::of(fonts, &self.letters, &self.letters.pieces(), words, faces, size, None);
+        let Some(line) = of_line(&usual) else { return usual };
         if look.is_spaced || line.places.len() < 2 {
             return usual;
         }
@@ -649,7 +650,7 @@ impl Measured {
             return usual;
         }
         let siblings: Vec<usize> = (0..faces.len()).filter(|f| *f != look.face && faces[*f].family == faces[look.face].family).collect();
-        let mut out = usual;
+        let mut out = usual.clone();
         for (i, usual) in errors {
             let of_siblings = siblings.iter().map(|f| (*f, error(i, *f)));
             let Some((face, best)) = of_siblings.min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
@@ -663,7 +664,9 @@ impl Measured {
                 out[i].0 = out[i - 1].0;
             }
         }
-        out
+        // A word that was misread can look more like another font. The line does not then.
+        let is_better = out != usual && of_line(&out).is_some_and(|f| f.error < line.error);
+        if is_better { out } else { usual }
     }
 
     /// The line in its final look, and how different that is.
