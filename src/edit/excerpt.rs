@@ -2,17 +2,17 @@
 //! file, and look the same there: the very same letters are drawn again, with the
 //! fonts they had.
 
+use super::redact::used_names;
 use super::{
     Category, Content, NewResource, PageEdit, append, assemble, free_name, from_view, items_in, put_matrix, put_name,
 };
 use crate::document::{Parcel, Pdf, Resolve};
 use crate::geom::{Affine, Point};
 use crate::group::{Group, picture_area};
-use crate::lexer::{Token, parse};
+use crate::lexer::parse;
 use crate::scene::{Bounds, Scene, Selection};
 use anyhow::{Result, ensure};
 use lopdf::{Dictionary, Object, ObjectId, Stream, dictionary};
-use std::collections::HashSet;
 use std::ops::Range;
 
 /// Letters reach beyond the height their font claims, in parts of the size.
@@ -182,15 +182,13 @@ fn without_unused(content: &[u8]) -> Vec<u8> {
 /// not be shown anywhere else.
 fn tidied(pdf: &mut Pdf, content: &[u8], resources: &Dictionary) -> (Vec<u8>, Dictionary) {
     let content = without_unused(content);
-    let ops = parse(&content);
-    let names = ops.iter().flat_map(|op| &op.args).filter_map(|t| if let Token::Name(n) = t { Some(&n[..]) } else { None });
-    let names: HashSet<&[u8]> = names.collect();
+    let names = used_names(&content);
     let mut needed = Dictionary::new();
     for (category, all) in resources {
         // An old list of what is used has no names.
         let Some(all) = pdf.doc.dict(all) else { continue };
-        let used = all.iter().filter(|(name, _)| names.contains(&name[..])).map(|(name, o)| (name.clone(), o.clone()));
-        let used: Dictionary = used.collect();
+        let is_used = |name: &[u8]| names.iter().any(|(kind, n)| kind.as_bytes() == &category[..] && n == name);
+        let used: Dictionary = all.iter().filter(|(name, _)| is_used(name)).map(|(name, o)| (name.clone(), o.clone())).collect();
         if !used.is_empty() {
             needed.set(category.clone(), used);
         }

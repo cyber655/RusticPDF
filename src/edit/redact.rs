@@ -595,7 +595,7 @@ impl Pruner {
         let mut names: HashSet<(&str, Vec<u8>)> = HashSet::new();
         let mut kept: HashMap<&str, Dictionary> = HashMap::from([("XObject", Dictionary::new()), ("Properties", Dictionary::new())]);
         while let Some((category, name)) = todo.pop() {
-            if !names.insert((category, name.clone())) {
+            if !kept.contains_key(category) || !names.insert((category, name.clone())) {
                 continue;
             }
             let all = pdf.doc.look(resources, category.as_bytes()).and_then(|o| pdf.doc.dict(o));
@@ -648,15 +648,26 @@ impl Pruner {
     }
 }
 
-/// The pictures, forms and marks that some content uses, by name.
-fn used_names(data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
-    let name = |t: Option<&Token>| if let Some(Token::Name(n)) = t { Some(n.clone()) } else { None };
-    let used = |op: crate::lexer::Op| match &op.name[..] {
-        b"Do" => Some(("XObject", name(op.args.last())?)),
-        b"BDC" | b"DP" => Some(("Properties", name(op.args.last())?)),
-        _ => None,
+/// The resources that some content uses: their category and name. Things of different
+/// categories can have the same name.
+pub(super) fn used_names(data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let used = |op: crate::lexer::Op| {
+        let (category, args) = match &op.name[..] {
+            b"Do" => ("XObject", &op.args[..]),
+            b"Tf" => ("Font", &op.args[..]),
+            b"gs" => ("ExtGState", &op.args[..]),
+            // A picture in the content can have a color space with a name, too.
+            b"cs" | b"CS" | b"BI" => ("ColorSpace", &op.args[..]),
+            b"scn" | b"SCN" => ("Pattern", &op.args[..]),
+            b"sh" => ("Shading", &op.args[..]),
+            // The first name says what the mark is for.
+            b"BDC" | b"DP" => ("Properties", &op.args[op.args.len().saturating_sub(1)..]),
+            _ => return vec![],
+        };
+        let name = |t: &Token| if let Token::Name(n) = t { Some((category, n.clone())) } else { None };
+        args.iter().filter_map(name).collect()
     };
-    parse(data).into_iter().filter_map(used).collect()
+    parse(data).into_iter().flat_map(used).collect()
 }
 
 /// Copies of the content for other programs, small pictures of the page, and

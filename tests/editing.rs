@@ -375,6 +375,71 @@ fn copied_text_looks_the_same_in_another_file_and_brings_nothing_else() {
 }
 
 #[test]
+fn a_form_with_the_name_of_a_font_is_not_copied_along() {
+    use lopdf::dictionary;
+    // Names only count among things of the same kind.
+    let font = dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" };
+    let resources = dictionary! { "Font" => dictionary! { "Logo" => font } };
+    let hidden = "BT /Logo 20 Tf 10 100 Td (Secret) Tj ET";
+    let source = open(&build(resources, Some(hidden), &["BT /Logo 12 Tf 20 200 Td (Public) Tj ET"]));
+    let s = scene(&source, 0);
+    let excerpt = edit::Excerpt::new(&source, &s, &s.parts(&find(&s, "Public"))).unwrap();
+    let mut pdf = Pdf::blank(300.0, 300.0).unwrap();
+    let empty = scene(&pdf, 0);
+    excerpt.put(&mut pdf, &empty, (20.0, 20.0)).unwrap();
+    pdf.commit("Paste text");
+    let bytes = pdf.to_bytes().unwrap();
+    assert_eq!(lines(&scene(&open(&bytes), 0)), ["Public"]);
+    assert!(!has(&everything_in(&bytes), "Secret"), "something else came along");
+}
+
+#[test]
+fn copied_shapes_bring_along_everything_they_use() {
+    use lopdf::{Object, Stream, dictionary};
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &["\
+        q /S cs 1 scn /G gs 20 200 60 40 re f Q q /Pattern cs /P scn 100 200 60 40 re f Q \
+        q 60 0 0 40 180 200 cm BI /W 1 /H 1 /BPC 8 /CS /T ID \u{7f} EI Q"])).unwrap();
+    let tint = dictionary! {
+        "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()], "N" => 1,
+        "C0" => vec![1.into(), 1.into(), 1.into()], "C1" => vec![1.into(), 0.into(), 0.into()],
+    };
+    let ink = vec!["Separation".into(), Object::from("Ink"), "DeviceRGB".into(), tint.into()];
+    let four = |a: i64, b: i64, c: i64, d: i64| Object::from([a, b, c, d].map(Object::from).to_vec());
+    let tile = doc.add_object(Stream::new(dictionary! {
+        "Type" => "Pattern", "PatternType" => 1, "PaintType" => 1, "TilingType" => 1, "BBox" => four(0, 0, 10, 10),
+        "XStep" => 10, "YStep" => 10, "Resources" => dictionary! {},
+    }, b"0 0 1 rg 0 0 5 5 re f".to_vec()));
+    for o in doc.objects.values_mut() {
+        if let Object::Dictionary(d) = o
+            && d.has(b"Font")
+        {
+            d.set("ColorSpace", dictionary! { "S" => ink.clone(), "T" => ink.clone() });
+            d.set("ExtGState", dictionary! { "G" => dictionary! { "ca" => 0.5 } });
+            d.set("Pattern", dictionary! { "P" => tile });
+        }
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    let source = open(&bytes);
+    let s = scene(&source, 0);
+    let sel = in_area(&s, [(0.0, 0.0), (300.0, 300.0)], Granularity::Paragraph).unwrap();
+    let Selection::Group(group) = &sel else { panic!("{sel:?}") };
+    let mut pdf = Pdf::blank(300.0, 300.0).unwrap();
+    let shown = s.quads(&sel).into_iter().flatten().map(|p| s.page_box.to_view().apply(p));
+    let corner = shown.fold((f64::MAX, f64::MAX), |c, p| (c.0.min(p.0), c.1.min(p.1)));
+    let empty = scene(&pdf, 0);
+    edit::Excerpt::of(&source, &s, group).unwrap().put(&mut pdf, &empty, corner).unwrap();
+    pdf.commit("Paste");
+    let (before, after) = (shot(&source, 0), shot(&pdf, 0));
+    let is_colored = |x: f64| {
+        let at = ((300.0 - 212.0) * SCALE) as usize * before.size[0] as usize + (x * SCALE) as usize;
+        before.rgba[at * 4..][..3].iter().any(|c| *c < 250)
+    };
+    assert!([50.0, 102.0, 210.0].into_iter().all(is_colored), "nothing is drawn");
+    assert_eq!(diff(&pdf, 0, &before, &after, &[]), 0);
+}
+
+#[test]
 fn everything_on_a_page_can_be_copied_moved_and_deleted_together() {
     let source = open(CHROME);
     let s = scene(&source, 0);
