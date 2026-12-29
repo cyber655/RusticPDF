@@ -152,6 +152,13 @@ impl App {
         self.sidebar.select(pages);
     }
 
+    /// Pages that came with a change are gone when it is undone, so they cannot stay selected.
+    pub(super) fn forget_lost_pages(&mut self) {
+        let Some(open) = &self.open else { return };
+        let pages: HashSet<ObjectId> = open.pdf.pages().iter().copied().collect();
+        self.sidebar.selected.retain(|p| pages.contains(p));
+    }
+
     pub(super) fn delete_pages(&mut self) {
         self.finish_edits();
         let Some(open) = &mut self.open else { return };

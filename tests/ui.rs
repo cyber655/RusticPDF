@@ -1432,6 +1432,28 @@ fn empty_pages_are_added_with_the_button_below_the_list() {
 }
 
 #[test]
+fn a_page_that_is_undone_is_no_longer_selected() {
+    use egui_kittest::kittest::NodeT;
+    let (mut h, old) = open_blank("undone_page", &[(595, 842)]);
+    for by_history in [false, true] {
+        h.get_by_label("New page").click();
+        h.run_steps(4);
+        h.get_by_label("A5").click();
+        settle(&mut h);
+        let can_delete = |h: &mut Ui| !h.get_by_label("Delete the selected pages").accesskit_node().is_disabled();
+        assert!(page_count(&mut h) == 2 && can_delete(&mut h));
+        if by_history {
+            app(&mut h).go_to_change(0);
+        } else {
+            app(&mut h).undo();
+        }
+        settle(&mut h);
+        assert_eq!(app(&mut h).open.as_ref().unwrap().pdf.pages(), old);
+        assert!(!can_delete(&mut h), "there is nothing to delete");
+    }
+}
+
+#[test]
 fn an_empty_page_can_have_any_size() {
     let (mut h, old) = open_blank("custom_size", &[(595, 842), (300, 842)]);
     let ask = |h: &mut Ui| {

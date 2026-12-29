@@ -141,6 +141,7 @@ impl App {
         let page = shown.and_then(|i| open.pdf.history().nth(i)).and_then(|c| c.touched_page());
         let page = page.filter(|p| open.pdf.pages().contains(p));
         self.selected = None;
+        self.forget_lost_pages();
         self.message = None;
         if let Some(p) = page
             && self.page_rect(p).is_none()

@@ -588,6 +588,7 @@ impl App {
     fn after_history(&mut self, verb: &str, label: Option<String>) {
         if let Some(l) = label {
             self.selected = None;
+            self.forget_lost_pages();
             self.notify(format!("{verb}: {l}"));
         }
     }
