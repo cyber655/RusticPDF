@@ -56,10 +56,10 @@ function Get-Pdfium {
 }
 
 function Get-Models {
-    $revision = (Find-In "fetch-ocr.sh" "(?m)^revision=(\w+)").Groups[1].Value
-    $folder = "https://huggingface.co/PleIAs/Pleias-OCR/resolve/$revision/onnx"
-    foreach ($model in Find-In "fetch-ocr.sh" "(?m)^fetch (\S+) (\S+) (\w+)") {
-        Get-Tested "$folder/$($model.Groups[1].Value)" "assets/ocr/$($model.Groups[2].Value)" $model.Groups[3].Value
+    # Such as: fetch "$pleias/onnx/det.onnx" lines.onnx 99f7...
+    foreach ($model in Find-In "fetch-ocr.sh" '(?m)^fetch "\$(\w+)/(\S+)" (\S+) (\w+)') {
+        $folder = (Find-In "fetch-ocr.sh" "(?m)^$($model.Groups[1].Value)=(\S+)").Groups[1].Value
+        Get-Tested "$folder/$($model.Groups[2].Value)" "assets/ocr/$($model.Groups[3].Value)" $model.Groups[4].Value
     }
 }
 

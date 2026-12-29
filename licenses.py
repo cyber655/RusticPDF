@@ -119,11 +119,14 @@ def main():
     for font in sorted((ROOT / "assets/fonts").glob("*.txt")):
         shutil.copy(font, out / f"{font.stem} font.txt")
     shutil.copy(ROOT / "assets/ocr/LICENSE.txt", out / "Pleias-OCR.txt")
+    # It has the same license as the editor.
+    openocr = [(ROOT / name).read_text(encoding="utf-8").strip() for name in ("assets/ocr/NOTICE-OpenOCRv2.txt", "LICENSE")]
+    (out / "OpenOCRv2.txt").write_text("\n\n\n".join(openocr) + "\n", encoding="utf-8")
     std = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
     shutil.copy(std, out / "Rust standard library.html")
     shutil.copytree(pdfium / "licenses", out / "PDFium", dirs_exist_ok=True)
     shutil.copy(pdfium / "LICENSE", out / "PDFium/LICENSE.txt")
-    print(f"Licenses of {count} Rust libraries, PDFium, Pleias-OCR, the fonts and the Adobe Glyph List collected")
+    print(f"Licenses of {count} Rust libraries, PDFium, Pleias-OCR, OpenOCRv2, the fonts and the Adobe Glyph List collected")
 
 
 main()

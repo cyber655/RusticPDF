@@ -1,0 +1,19 @@
+OpenOCRv2 by the OpenOCR team, in the version for processors: ctc/int8/recognizer.onnx and the
+letters of ctc/preprocess.json
+https://huggingface.co/Yesianrohn/OpenOCRv2-CPU
+
+Used under the Apache License, Version 2.0, whose text is below. Its notice says:
+
+OpenOCRv2-CPU
+
+Derived from Yesianrohn/OpenOCRv2 under Apache-2.0.
+Base revision 8737eab03a270d2707c0b8ae7ad62b21b55650c7
+https://huggingface.co/Yesianrohn/OpenOCRv2
+https://github.com/YesianRohn/OpenOCRv2
+
+Source ONNX exports and auxiliary tensors from Yesianrohn/OpenOCRv2-TensorRT
+revision 2fcc2def00e4787cc17690d87abbb198c6ebe3b0.
+Changes include CPU-specific quantization and selective weight packing,
+ONNX inference sessions, NumPy postprocessing, CTC and AR decoding, and
+page assembly. Runtime dependencies are distributed separately under their
+respective licenses. No evaluation image or dataset is bundled.

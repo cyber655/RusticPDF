@@ -4,13 +4,17 @@
 //! MIT license): one finds the lines, the other reads them. The steps around them
 //! follow the Python code published there, for printed Latin, Greek and Cyrillic
 //! text. The models only know upright text, so pages that lie on their side or upside
-//! down are turned for them. Nobody else gets to see that.
+//! down are turned for them. Nobody else gets to see that. Lines that are not clear can
+//! be read once more by a slower model, see `again`.
+
+mod again;
 
 use crate::document::Pdf;
 use crate::edit;
 use crate::geom::{Point, Quad, quad_contains};
 use crate::pdfium::{Engine, View};
 use crate::scene::Scene;
+use again::SecondReader;
 use anyhow::{Context, Result};
 use rten::Model;
 use rten_tensor::prelude::*;
@@ -57,8 +61,10 @@ pub struct Line {
     pub words: Vec<Word>,
     /// From the top of tall letters to the bottom of letters like "g".
     pub height: f64,
-    /// From 0 to 1.
+    /// From 0 to 1, on average.
     pub confidence: f32,
+    /// The same for the least certain letter. A single wrong one hardly changes the average.
+    weakest: f32,
 }
 
 #[derive(Debug)]
@@ -75,6 +81,8 @@ pub struct Reader {
     letters: Model,
     /// What the numbers from the model for letters mean, from 2 on.
     alphabet: Vec<&'static str>,
+    /// For unclear lines, if they are to be read again.
+    second: Option<SecondReader>,
 }
 
 impl Reader {
@@ -84,31 +92,50 @@ impl Reader {
             lines: model(include_bytes!("../assets/ocr/lines.onnx"))?,
             letters: model(include_bytes!("../assets/ocr/letters.onnx"))?,
             alphabet: include_str!("../assets/ocr/letters.txt").lines().collect(),
+            second: None,
         })
+    }
+
+    /// Reads lines again that have a letter less certain than `limit`, from 0 to 1. The
+    /// higher it is, the longer it takes.
+    pub fn reading_again_below(self, limit: f32) -> Result<Reader> {
+        let second = Some(SecondReader::load(limit, &self.alphabet)?);
+        Ok(Reader { second, ..self })
     }
 
     /// All lines of a picture, in the order in which they are read. It can also lie on
     /// its side or be upside down, and then the lines do so, too.
     pub fn read(&self, page: &Gray) -> Result<Vec<Line>> {
-        let mut best = self.read_upright(page)?;
-        if is_clear(&best) {
-            return Ok(best);
+        let (quarters, mut lines) = self.read_any_way_up(page)?;
+        if let Some(second) = &self.second {
+            let turned = (quarters != 0).then(|| page.turned(quarters));
+            second.correct(turned.as_ref().unwrap_or(page), &mut lines)?;
         }
         let size = (page.width as f64, page.height as f64);
-        let mut most = (CLEARLY_MORE * clear_letters(&best)).max(SOME_LETTERS);
+        for word in lines.iter_mut().flat_map(|l| &mut l.words) {
+            word.start = before_turn(quarters, size, word.start);
+            word.end = before_turn(quarters, size, word.end);
+        }
+        Ok(lines)
+    }
+
+    /// By how many quarters a page has to be turned to the right to be upright, and its
+    /// lines then.
+    fn read_any_way_up(&self, page: &Gray) -> Result<(usize, Vec<Line>)> {
+        let mut best = (0, self.read_upright(page)?);
+        if is_clear(&best.1) {
+            return Ok(best);
+        }
+        let mut most = (CLEARLY_MORE * clear_letters(&best.1)).max(SOME_LETTERS);
         // Scans are rarely upside down, so that comes last.
         for quarters in [1, 3, 2] {
-            let mut lines = self.read_upright(&page.turned(quarters))?;
+            let lines = self.read_upright(&page.turned(quarters))?;
             let clear = clear_letters(&lines);
             if clear < most {
                 continue;
             }
             let is_done = is_clear(&lines);
-            for word in lines.iter_mut().flat_map(|l| &mut l.words) {
-                word.start = before_turn(quarters, size, word.start);
-                word.end = before_turn(quarters, size, word.end);
-            }
-            (best, most) = (lines, clear);
+            (best, most) = ((quarters, lines), clear);
             if is_done {
                 break;
             }
@@ -196,32 +223,46 @@ impl Reader {
     /// Puts a line together from the scores of all letters at each step from
     /// left to right.
     fn line_from(&self, strip: &Strip, scores: NdTensorView<f32, 2>) -> Option<Line> {
-        const NOTHING: usize = 0;
-        const UNKNOWN: usize = 1;
-        let steps = scores.size(0);
-        let mut letters: Vec<Letter> = vec![];
-        let mut confidence = 0.0;
-        let mut before = NOTHING;
-        for step in 0..steps {
-            let row = scores.slice(step);
-            let (best, top) = row.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
-            confidence += 1.0 / row.iter().map(|v| (v - top).exp()).sum::<f32>();
-            if best == before && best > UNKNOWN {
-                letters.last_mut()?.steps.end = step + 1;
-            } else if best > UNKNOWN {
-                letters.push(Letter { text: self.alphabet.get(best - 2)?, steps: step..step + 1 });
-            }
-            before = best;
-        }
+        // The first two numbers stand for no letter and for an unknown one.
+        let letter = |number: usize| self.alphabet.get(number.checked_sub(2)?).copied();
+        let steps = scores.size(0) as f64;
+        let (letters, confidence) = letters_in(scores, letter)?;
         let words = words_of(&letters);
         if words.is_empty() {
             return None;
         }
-        let place = |step: f64| strip.at(step.clamp(0.0, steps as f64) / steps as f64);
+        let place = |step: f64| strip.at(step.clamp(0.0, steps) / steps);
         let word = |(text, steps): (String, Range<f64>)| Word { text, start: place(steps.start), end: place(steps.end) };
         let words = words.into_iter().map(word).collect();
-        Some(Line { words, height: strip.line_height, confidence: confidence / steps as f32 })
+        let weakest = letters.iter().map(|l| l.certainty).fold(1.0, f32::min);
+        Some(Line { words, height: strip.line_height, confidence, weakest })
     }
+}
+
+/// The letters that a model saw from left to right, and how certain it was on average.
+/// `letter` tells what its numbers mean, and nothing for those that are no letter.
+fn letters_in(scores: NdTensorView<f32, 2>, letter: impl Fn(usize) -> Option<&'static str>) -> Option<(Vec<Letter>, f32)> {
+    let steps = scores.size(0);
+    let mut letters: Vec<Letter> = vec![];
+    let mut confidence = 0.0;
+    let mut before = None;
+    for step in 0..steps {
+        let row = scores.slice(step);
+        let (best, top) = row.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let certainty = 1.0 / row.iter().map(|v| (v - top).exp()).sum::<f32>();
+        confidence += certainty;
+        if let Some(text) = letter(best) {
+            if before == Some(best) {
+                let last = letters.last_mut()?;
+                last.steps.end = step + 1;
+                last.certainty = last.certainty.max(certainty);
+            } else {
+                letters.push(Letter { text, steps: step..step + 1, certainty });
+            }
+        }
+        before = Some(best);
+    }
+    Some((letters, confidence / steps as f32))
 }
 
 /// The models expect 1 for black and 0 for white.
@@ -256,6 +297,8 @@ fn before_turn(quarters: usize, (width, height): (f64, f64), (x, y): Point) -> P
 struct Letter {
     text: &'static str,
     steps: Range<usize>,
+    /// From 0 to 1, where it is seen best.
+    certainty: f32,
 }
 
 /// Words and the steps from their start to the start of the next one.
@@ -296,6 +339,12 @@ impl Line {
 
     fn ends(&self) -> [Point; 2] {
         [self.words[0].start, self.words[self.words.len() - 1].end]
+    }
+
+    /// The place on the lower edge of an upright line, also in front of it and behind.
+    fn lower_edge(&self, x: f64) -> Point {
+        let [a, b] = self.ends();
+        (x, a.1 + (b.1 - a.1) / (b.0 - a.0) * (x - a.0))
     }
 
     /// The direction from the lower edge to the upper one, with y down.

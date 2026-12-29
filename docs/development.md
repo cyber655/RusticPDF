@@ -43,8 +43,9 @@ Instead, [`src/edit.rs`](../src/edit.rs) replaces just the drawing commands of t
 byte of the page alone. [`src/lib.rs`](../src/lib.rs) has an overview of the modules.
 
 Two small models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) recognize the text in scans, see
-[`src/ocr.rs`](../src/ocr.rs). They are downloaded once for the build and become a part of the program, so the finished app
-downloads and sends nothing.
+[`src/ocr.rs`](../src/ocr.rs). Lines in which they are not sure of every letter are read once more by a larger and much slower
+model of [OpenOCRv2](https://huggingface.co/Yesianrohn/OpenOCRv2-CPU), see [`src/ocr/again.rs`](../src/ocr/again.rs). All three
+are downloaded once for the build and become a part of the program, so the finished app downloads and sends nothing.
 
 ## Supported systems
 
@@ -71,7 +72,7 @@ Browsers set that mark. WinGet trusts the versions that Microsoft has checked, s
 ## Licenses of others
 
 PDFium, the Adobe Glyph List, the font [Figtree](https://github.com/erikdkennedy/figtree), the
-[Phosphor](https://phosphoricons.com) icons and the models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) keep their
-own licenses, see `vendor/pdfium/LICENSE`, `vendor/pdfium/licenses`, the top of `assets/glyphlist.txt`, `assets/fonts` and
-`assets/ocr/LICENSE.txt`. The finished app contains these and the licenses of all Rust libraries in the folder `Licenses` (on a
+[Phosphor](https://phosphoricons.com) icons and the models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) and
+[OpenOCRv2](https://huggingface.co/Yesianrohn/OpenOCRv2-CPU) keep their own licenses, see `vendor/pdfium/LICENSE`,
+`vendor/pdfium/licenses`, the top of `assets/glyphlist.txt`, `assets/fonts` and `assets/ocr`. The finished app contains these and the licenses of all Rust libraries in the folder `Licenses` (on a
 Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).
