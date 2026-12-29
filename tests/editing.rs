@@ -1516,6 +1516,47 @@ fn transparent_pictures_keep_their_edges_when_they_get_smaller() {
     assert!(corner[0] < 20 && corner[1].abs_diff(128) < 5, "{corner:?}");
 }
 
+#[test]
+fn a_mask_is_sharp_enough_for_the_largest_picture_that_uses_it() {
+    use lopdf::{Object, Stream, dictionary};
+    // 800 and 100 pixels per inch.
+    let content = "q 36 0 0 36 0 0 cm /Small Do Q q 288 0 0 288 6 6 cm /Large Do Q";
+    let mut doc = lopdf::Document::load_mem(&build(helvetica(), None, &[content])).unwrap();
+    let image = |space: &str, bytes: usize| {
+        let dict = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 400, "Height" => 400, "BitsPerComponent" => 8, "ColorSpace" => space,
+        };
+        Stream::new(dict, (0..400 * 400 * bytes).map(|i| (i * i / 7) as u8).collect())
+    };
+    let mask = doc.add_object(image("DeviceGray", 1));
+    let mut all = dictionary! {};
+    for name in ["Small", "Large"] {
+        let mut picture = image("DeviceRGB", 3);
+        picture.dict.set("SMask", mask);
+        all.set(name, doc.add_object(picture));
+    }
+    for o in doc.objects.values_mut() {
+        if let Object::Dictionary(d) = o
+            && d.has(b"Font")
+        {
+            d.set("XObject", all.clone());
+        }
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    let pdf = open(&bytes);
+    // The pictures come in any order.
+    for _ in 0..20 {
+        let found = shrink::candidates(&pdf, &ENGINE.std_widths);
+        let width = |c: &shrink::Candidate| {
+            c.smaller(Quality::MEDIUM).map_or(400, |s| s.dict.get(b"Width").unwrap().as_i64().unwrap())
+        };
+        let mut all: Vec<(bool, i64)> = found.iter().map(|c| (c.id == mask, width(c))).collect();
+        all.sort_unstable();
+        assert_eq!(all, [(false, 75), (false, 400), (true, 400)], "the large picture needs all pixels of the mask");
+    }
+}
+
 // ---- blacking out --------------------------------------------------------
 
 /// Everything in a saved file that could tell what was there: strings, names

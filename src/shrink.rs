@@ -136,26 +136,41 @@ fn middle_of(mut values: Vec<(f64, f64)>) -> Option<f64> {
 /// All pictures of a file that can be made smaller. Black and white scans, print colors
 /// and rare formats stay as they are, and so does what no page shows directly.
 pub fn candidates(pdf: &Pdf, std: &StdWidths) -> Vec<Candidate> {
+    let mask_of = |picture: &Stream| picture.dict.get(b"SMask").and_then(Object::as_reference).ok();
+    let sizes = shown_sizes(pdf, std);
+    // Several pictures can have the same mask, and it has to be good enough for the largest one.
+    let mut masks: HashMap<ObjectId, (f64, f64)> = HashMap::new();
+    for (id, shown) in &sizes {
+        if let Some(Object::Stream(picture)) = pdf.doc.objects.get(id)
+            && let Some(mask) = mask_of(picture)
+        {
+            enlarge(masks.entry(mask).or_default(), *shown);
+        }
+    }
     let mut out = vec![];
-    for (id, shown) in shown_sizes(pdf, std) {
+    for (id, shown) in sizes {
         let Some(Object::Stream(picture)) = pdf.doc.objects.get(&id) else { continue };
         if picture.dict.has(PATCH) {
             continue;
         }
-        let mask = picture.dict.get(b"SMask").and_then(Object::as_reference).ok();
+        let mask = mask_of(picture);
         let candidate = Candidate::new(pdf, id, picture, shown, false);
         if candidate.is_some()
             && let Some(mask) = mask
             && let Some(Object::Stream(picture)) = pdf.doc.objects.get(&mask)
         {
-            out.extend(Candidate::new(pdf, mask, picture, shown, true));
+            out.extend(Candidate::new(pdf, mask, picture, masks[&mask], true));
         }
         out.extend(candidate);
     }
-    // Several pictures can have the same mask.
     let mut seen = HashSet::new();
     out.retain(|c| seen.insert(c.id));
     out
+}
+
+/// Make a size as large as another one, in both directions.
+fn enlarge(size: &mut (f64, f64), other: (f64, f64)) {
+    *size = (size.0.max(other.0), size.1.max(other.1));
 }
 
 /// Where pictures are on the pages, and how large at most, in points.
@@ -173,8 +188,7 @@ fn shown_sizes(pdf: &Pdf, std: &StdWidths) -> HashMap<ObjectId, (f64, f64)> {
     };
     let mut out: HashMap<ObjectId, (f64, f64)> = HashMap::new();
     for (id, (width, height)) in on_all_cores(pdf.pages(), |page| of_page(*page), || {}).into_iter().flatten() {
-        let largest = out.entry(id).or_default();
-        *largest = (largest.0.max(width), largest.1.max(height));
+        enlarge(out.entry(id).or_default(), (width, height));
     }
     out
 }
