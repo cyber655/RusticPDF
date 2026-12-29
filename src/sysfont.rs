@@ -1,7 +1,8 @@
-//! Fonts of the operating system: to choose from, and as stand-ins for letters
+//! Fonts of the operating system and those of the app: to choose from, and as stand-ins for letters
 //! a PDF font cannot draw.
 
 use crate::font::Style;
+use crate::freefonts;
 use crate::geom::Point;
 use fontdb::{Database, ID};
 use std::collections::{BTreeMap, HashMap};
@@ -10,7 +11,7 @@ use std::sync::Arc;
 
 pub struct Face {
     pub name: String,
-    data: Arc<Vec<u8>>,
+    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
     index: u32,
     /// Glyphs used so far; only these end up in the saved file.
     used: BTreeMap<u16, char>,
@@ -38,9 +39,9 @@ pub struct SystemFonts {
     families: Option<BTreeMap<String, Vec<ID>>>,
 }
 
-const SANS: &[&str] = &["Arial", "Liberation Sans", "DejaVu Sans"];
-const SERIF: &[&str] = &["Times New Roman", "Liberation Serif", "DejaVu Serif"];
-const MONO: &[&str] = &["Courier New", "Liberation Mono", "DejaVu Sans Mono"];
+const SANS: &[&str] = &["Arial", "Liberation Sans", "Arimo", "DejaVu Sans"];
+const SERIF: &[&str] = &["Times New Roman", "Liberation Serif", "Tinos", "DejaVu Serif"];
+const MONO: &[&str] = &["Courier New", "Liberation Mono", "Cousine", "DejaVu Sans Mono"];
 const LAST_RESORT: &[&str] = &["Arial Unicode MS", "Segoe UI", "Noto Sans"];
 
 /// Whether a face can be put into a PDF.
@@ -54,17 +55,10 @@ fn can_draw(face: &ttf_parser::Face, text: &str) -> bool {
     text.chars().all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
 }
 
-/// Many official documents are written in it, but hardly any computer has it.
-const NOTO_SANS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/NotoSans-Regular.ttf"),
-    include_bytes!("../assets/fonts/NotoSans-Bold.ttf"),
-    include_bytes!("../assets/fonts/NotoSans-Italic.ttf"),
-];
-
 fn load_database() -> Database {
     let mut db = Database::new();
     db.load_system_fonts();
-    for font in NOTO_SANS {
+    for font in freefonts::all() {
         db.load_font_source(fontdb::Source::Binary(Arc::new(font)));
     }
     db
@@ -73,8 +67,12 @@ fn load_database() -> Database {
 impl SystemFonts {
     fn load_face(db: &Database, id: ID) -> Option<Face> {
         let info = db.face(id)?;
-        let (data, index) = db.with_face_data(id, |d, i| (Arc::new(d.to_vec()), i))?;
-        let face = ttf_parser::Face::parse(&data, index).ok()?;
+        let (data, index): (Arc<dyn AsRef<[u8]> + Send + Sync>, u32) = match db.face_source(id)? {
+            // Those of the app are in memory already.
+            (fontdb::Source::Binary(data), index) => (data, index),
+            _ => db.with_face_data(id, |d, i| (Arc::new(d.to_vec()) as _, i))?,
+        };
+        let face = ttf_parser::Face::parse((*data).as_ref(), index).ok()?;
         if !is_usable(&face) {
             return None;
         }
@@ -119,6 +117,11 @@ impl SystemFonts {
         let id = ids.into_iter().min_by_key(distance)?;
         let face = self.faces.entry(id).or_insert_with(|| Self::load_face(db, id)).as_ref()?;
         can_draw(&face.parsed(), text).then_some(id)
+    }
+
+    /// Whether there is a font of exactly this name.
+    pub fn has(&mut self, ps_name: &str) -> bool {
+        self.db.get_or_insert_with(load_database).faces().any(|f| f.post_script_name == ps_name)
     }
 
     /// Best installed face that can draw all of `text`: the same font if it is
@@ -256,7 +259,7 @@ fn face_width(face: &ttf_parser::Face, gid: u16) -> f64 {
 
 impl Face {
     fn parsed(&self) -> ttf_parser::Face<'_> {
-        ttf_parser::Face::parse(&self.data, self.index).expect("face was parsed before")
+        ttf_parser::Face::parse((*self.data).as_ref(), self.index).expect("face was parsed before")
     }
 
     /// The page content uses original glyph ids as CIDs. The subset renumbers
@@ -274,7 +277,7 @@ impl Face {
             let hex: String = ch.encode_utf16(&mut buf).iter().map(|u| format!("{u:04X}")).collect();
             let _ = writeln!(chars, "1 beginbfchar <{gid:04X}> <{hex}> endbfchar");
         }
-        let file = subsetter::subset(&self.data, self.index, &remap).ok()?;
+        let file = subsetter::subset((*self.data).as_ref(), self.index, &remap).ok()?;
         // Six letters derived from the content, as the PDF spec asks for.
         let mut hash = self.used.keys().fold(5381u64, |h, g| h.wrapping_mul(33) ^ *g as u64);
         let tag: String = (0..6)

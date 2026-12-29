@@ -72,9 +72,14 @@ has checked, so it installs them without this warning.
 
 ## Licenses of others
 
-PDFium, the Adobe Glyph List, the fonts [Figtree](https://github.com/erikdkennedy/figtree) and
-[Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), the [Phosphor](https://phosphoricons.com) icons and the
-models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) and
+PDFium, the Adobe Glyph List, the fonts, the [Phosphor](https://phosphoricons.com) icons and the models of
+[Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) and
 [OpenOCRv2](https://huggingface.co/Yesianrohn/OpenOCRv2-CPU) keep their own licenses, see `vendor/pdfium/LICENSE`,
 `vendor/pdfium/licenses`, the top of `assets/glyphlist.txt`, `assets/fonts` and `assets/ocr`. The finished app contains these and the licenses of all Rust libraries in the folder `Licenses` (on a
 Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).
+
+The interface is written in [Figtree](https://github.com/erikdkennedy/figtree). The other fonts are for documents, see
+[`src/freefonts.rs`](../src/freefonts.rs). They are unchanged files from [Google Fonts](https://fonts.google.com),
+[Inter](https://github.com/rsms/inter) and [Noto](https://github.com/notofonts/latin-greek-cyrillic). To add one, put its
+files and its license into `assets/fonts` and its name into that list. The license has to allow that an app brings it, as the
+SIL Open Font License does.

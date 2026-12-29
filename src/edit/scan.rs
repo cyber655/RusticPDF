@@ -13,6 +13,7 @@ use super::{
 };
 use crate::document::{Pdf, Resolve, num_of};
 use crate::font::Style;
+use crate::freefonts;
 use crate::geom::{Affine, Point, quad_contains, quad_of};
 use crate::ocr;
 use crate::pdfium::{Engine, Image, StdWidths, View};
@@ -69,6 +70,9 @@ const SURE: f32 = 0.8;
 const CLEARLY: f64 = 0.6;
 /// Above this, a font is not the right one, just a similar one.
 const SIMILAR: f64 = 0.1;
+/// So many lines are compared to less common fonts, if they have at least that many letters.
+const TRIED_LINES: usize = 8;
+const TRIED_LETTERS: f64 = 12.0;
 /// Letters with more rows of pixels are first compared at half the size.
 const MANY_ROWS: usize = 32;
 /// Some letters alone that are that small, compared to the rest of the page, are
@@ -98,23 +102,41 @@ struct Face {
     id: fontdb::ID,
     name: String,
     style: Style,
-    /// Its place in [`FONTS`].
+    /// Its place in [`FONTS`], with those of [`freefonts::OTHERS`] behind them.
     family: usize,
 }
 
 impl Face {
     fn load(fonts: &mut SystemFonts) -> Vec<Face> {
-        let mut out: Vec<Face> = vec![];
+        let mut out = vec![];
         for (family, (style, names)) in FONTS.into_iter().enumerate() {
-            let styles = [style, Style { bold: true, ..style }, Style { italic: true, ..style }];
-            for (name, style) in names.into_iter().zip(styles) {
-                // Another one takes the place of a font that is missing.
-                let Some(id) = fonts.find(name, style, "").filter(|id| out.iter().all(|f| f.id != *id)) else { continue };
-                let name = fonts.face(id).map_or(name.into(), |f| f.name.clone());
-                out.push(Face { id, name, style, family });
+            let stand_in = freefonts::STAND_INS.iter().find(|(name, _)| *name == names[0] && !fonts.has(name));
+            match stand_in {
+                Some((_, free)) => Face::add(&mut out, fonts, family, free.style, free.faces.iter().map(|(name, _)| *name)),
+                None => Face::add(&mut out, fonts, family, style, names),
             }
         }
         out
+    }
+
+    /// Those that are less common.
+    fn load_others(fonts: &mut SystemFonts) -> Vec<Face> {
+        let mut out = vec![];
+        for (i, free) in freefonts::OTHERS.iter().enumerate() {
+            Face::add(&mut out, fonts, FONTS.len() + i, free.style, free.faces.iter().map(|(name, _)| *name));
+        }
+        out
+    }
+
+    /// Add the normal, bold and italic font of a family.
+    fn add(out: &mut Vec<Face>, fonts: &mut SystemFonts, family: usize, style: Style, names: impl IntoIterator<Item = &'static str>) {
+        let styles = [style, Style { bold: true, ..style }, Style { italic: true, ..style }];
+        for (name, style) in names.into_iter().zip(styles) {
+            // Another one takes the place of a font that is missing.
+            let Some(id) = fonts.find(name, style, "").filter(|id| out.iter().all(|f| f.id != *id)) else { continue };
+            let name = fonts.face(id).map_or(name.into(), |f| f.name.clone());
+            out.push(Face { id, name, style, family });
+        }
     }
 }
 
@@ -185,11 +207,18 @@ pub struct Shown {
 /// size if they are about the same, as they would be in any document. With a
 /// `backdrop`, that goes, if possible.
 pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop>, fonts: &mut SystemFonts) -> TracedPage {
-    let faces = Face::load(fonts);
+    let mut faces = Face::load(fonts);
     let lines: Vec<Option<Rough>> = read.iter().map(Rough::of_read).collect();
     let tilt = tilt_of(lines.iter().flatten());
-    let measured: Vec<Option<Measured>> =
-        lines.iter().map(|l| Measured::new(shown, l.as_ref()?, tilt, fonts, &faces).ok()).collect();
+    let measure = |fonts: &SystemFonts, faces: &[Face]| -> Vec<Option<Measured>> {
+        lines.iter().map(|l| Measured::new(shown, l.as_ref()?, tilt, fonts, faces).ok()).collect()
+    };
+    let mut measured = measure(fonts, &faces);
+    let others = other_faces(&measured, fonts, &faces);
+    if !others.is_empty() {
+        faces.extend(others);
+        measured = measure(fonts, &faces);
+    }
     let looks = agree(&measured, &faces, shown.scale, None);
     let mut out = TracedPage::default();
     for ((read, line), look) in read.into_iter().zip(measured).zip(looks) {
@@ -253,10 +282,21 @@ pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) ->
     let bytes = page_without_text(pdf, scene)?;
     let image = engine.run(move |p| p.render(&bytes, 0, view))?;
     let shown = Shown { image, left: left as usize, top: top as usize, scale };
-    let faces = Face::load(&mut pdf.fonts);
-    let measured = [Some(Measured::new(&shown, &own, tilt, &pdf.fonts, &faces)?)];
+    let mut faces = Face::load(&mut pdf.fonts);
     // It was too unclear to be sure. Then it rather has the font of the text around it.
-    let usual = usual_face(pdf, scene, &faces);
+    let usual = usual_font(pdf, scene);
+    if usual.is_some_and(|id| faces.iter().all(|f| f.id != id)) {
+        let others = Face::load_others(&mut pdf.fonts);
+        let family = others.iter().find(|f| Some(f.id) == usual).map(|f| f.family);
+        faces.extend(others.into_iter().filter(|f| Some(f.family) == family));
+    }
+    let mut measured = [Some(Measured::new(&shown, &own, tilt, &pdf.fonts, &faces)?)];
+    let others = other_faces(&measured, &mut pdf.fonts, &faces);
+    if !others.is_empty() {
+        faces.extend(others);
+        measured = [Some(Measured::new(&shown, &own, tilt, &pdf.fonts, &faces)?)];
+    }
+    let usual = usual.and_then(|id| faces.iter().position(|f| f.id == id));
     let look = agree(&measured, &faces, scale, usual).pop().flatten();
     let [measured] = measured;
     let traced = measured.zip(look).and_then(|(line, look)| line.traced(&shown, look, &pdf.fonts, &faces));
@@ -536,6 +576,9 @@ struct Measured {
     /// From there to pixels of the page.
     frame: Affine,
     is_long: bool,
+    /// Its rough size in pixels, and how much stronger its ink could be.
+    size: f64,
+    reserve: f64,
     /// How it would look in each of the fonts.
     fits: Vec<Option<Look>>,
     patch: NewPicture,
@@ -560,6 +603,16 @@ struct Look {
     usual_size: Option<f64>,
     angle: Option<f64>,
     color: Option<Rgb>,
+}
+
+impl Look {
+    /// In the font with the number `face`. `size` is about the size.
+    fn of(fonts: &SystemFonts, faces: &[Face], face: usize, shown: &Raster, words: &[String], size: f64, reserve: f64) -> Option<Look> {
+        let fit = Fit::of_line(fonts, faces, face, shown, words, size)?;
+        let error = fit.error * doubt(faces[face].style, f64::from(strength(fit.ink)), reserve);
+        let (size, is_spaced) = (fit.size, fit.spacing != 0.0);
+        Some(Look { face, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
+    }
 }
 
 impl Measured {
@@ -594,13 +647,7 @@ impl Measured {
         let letters = Letters::find(&mut strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
         let shape = letters.straight(&strip);
         let reserve = letters.reserve(&strip);
-        let look = |i: usize| {
-            let fit = Fit::of_line(fonts, faces, i, &shape, &line.words, fit.size)?;
-            let error = fit.error * doubt(faces[i].style, f64::from(strength(fit.ink)), reserve);
-            let (size, is_spaced) = (fit.size, fit.spacing != 0.0);
-            Some(Look { face: i, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
-        };
-        let fits = for_each(faces, look);
+        let fits = for_each(faces, |i| Look::of(fonts, faces, i, &shape, &line.words, fit.size, reserve));
         // Some letters may have been taken for a part of the box, or the other way around.
         let is_certain = !rough.has_box && !letters.has_box || fits.iter().flatten().any(|l| l.error < MAX_ERROR);
         ensure!(is_certain, "The letters cannot be told apart from what is behind them");
@@ -612,6 +659,8 @@ impl Measured {
             letters: shape,
             frame: letters.frame.then(&to_page),
             is_long: line.is_long(),
+            size: fit.size,
+            reserve,
             fits,
             patch,
             patch_place: patch_place.then(&to_page),
@@ -699,15 +748,43 @@ impl Measured {
     }
 }
 
-/// The font most of the real text of a page has, if a scan can have it.
-fn usual_face(pdf: &mut Pdf, scene: &Scene, faces: &[Face]) -> Option<usize> {
+/// Less common fonts that are the right ones for some lines. With all of them, a page would
+/// take several times as long. And if none is right, any of them can be the most similar one,
+/// however odd it looks. Then a common one is better.
+fn other_faces(lines: &[Option<Measured>], fonts: &mut SystemFonts, faces: &[Face]) -> Vec<Face> {
+    let error = |l: &Measured| l.fits.iter().flatten().map(|l| l.error).fold(1.0, f64::min);
+    let is_unclear = |l: &&Measured| l.weight() >= TRIED_LETTERS && error(l) > SIMILAR / 2.0;
+    let mut tried: Vec<&Measured> = lines.iter().flatten().filter(is_unclear).collect();
+    if tried.is_empty() {
+        return vec![];
+    }
+    tried.sort_by(|a, b| b.weight().total_cmp(&a.weight()));
+    tried.truncate(TRIED_LINES);
+    let mut others = Face::load_others(fonts);
+    others.retain(|f| faces.iter().all(|known| known.family != f.family && known.id != f.id));
+    let mut right: HashMap<usize, usize> = HashMap::new();
+    let needed = tried.len().min(2);
+    for line in tried {
+        // Hardly any text is only italic.
+        let of = |i: usize| Look::of(fonts, &others, i, &line.letters, &line.words, line.size, line.reserve);
+        let looks = for_each(&others, |i| (!others[i].style.italic).then(|| of(i)).flatten());
+        let best = looks.into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error));
+        if let Some(look) = best.filter(|l| l.error < SIMILAR && l.error.max(0.03) < CLEARLY * error(line)) {
+            *right.entry(others[look.face].family).or_default() += 1;
+        }
+    }
+    others.retain(|f| right.get(&f.family).is_some_and(|lines| *lines >= needed));
+    others
+}
+
+/// The font most of the real text of a page has.
+fn usual_font(pdf: &mut Pdf, scene: &Scene) -> Option<fontdb::ID> {
     let mut letters: HashMap<usize, usize> = HashMap::new();
     for run in scene.lines.iter().flat_map(|l| &l.runs).map(|r| &scene.runs[*r]) {
         *letters.entry(run.font).or_default() += run.items.len();
     }
     let (font, _) = letters.into_iter().max_by_key(|(font, count)| (*count, *font))?;
-    let id = pdf.fonts.find(&scene.fonts[font].name, scene.fonts[font].style, "")?;
-    faces.iter().position(|f| f.id == id)
+    pdf.fonts.find(&scene.fonts[font].name, scene.fonts[font].style, "")
 }
 
 /// How the lines of a page look in the font that most of them have.

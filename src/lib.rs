@@ -29,6 +29,7 @@ pub mod edit;
 pub mod flow;
 pub mod font;
 pub mod form;
+mod freefonts;
 pub mod geom;
 pub mod group;
 pub mod lexer;

@@ -171,9 +171,10 @@ Good to know:
 
 - What is real text already stays as it is, also next to a scan on the same page. Only the pictures there are read. That includes
   logos and photos with clear letters.
-- The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. Noto Sans,
-  which many official documents have, comes with the app. The text looks sharper than before. Lines, stamps and pictures stay,
-  also small ones in a line of text, such as a logo in another color or the colored squares of a legend.
+- The new text gets the most similar font, and the size, color and place it has in the scan. Next to the common ones of this
+  computer, that can be one of about 40 free fonts that come with the app, such as Noto Sans, Open Sans, Roboto and Lato. They
+  are also in the list of fonts to choose from. The text looks sharper than before. Lines, stamps and pictures stay, also small
+  ones in a line of text, such as a logo in another color or the colored squares of a legend.
 - Check numbers and names: a letter that was misread is now in the text.
 - Words in which the app is not sure of every letter are read twice, the second time more thoroughly. That finds more of the
   text in bad scans, but they take several times as long. “Read unclear words of scans twice” in the settings turns it off.
