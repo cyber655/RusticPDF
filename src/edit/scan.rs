@@ -729,7 +729,8 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
         let Some((usual, (ink, size))) = main.and_then(|m| line.fits[m]).zip(usual) else { return Some(best) };
         let is_right = best.error < if line.weight() > SHORT as f64 { SIMILAR } else { SIMILAR / 2.0 };
-        if is_right && best.error.max(0.03) < CLEARLY * usual.error {
+        // One letter alone can look like any font.
+        if is_right && line.weight() > 1.0 && best.error.max(0.03) < CLEARLY * usual.error {
             return Some(best);
         }
         let is_bold = |l: &&Look| faces[l.face].family == faces[usual.face].family && faces[l.face].style.bold && l.face != usual.face;
@@ -763,9 +764,13 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         let (Some(line), Some(look)) = (line, look) else { continue };
         let (near, turn) = if line.is_long { (0.03, 0.25) } else { (0.1, 3.0) };
         let near = if look.error > SIMILAR { 0.1 } else { near };
-        let off = |size: f64| (look.size / size - 1.0).abs();
-        let sizes = groups.iter().filter(|(face, size)| *face == look.face && off(*size) < near && !look.is_spaced);
-        look.usual_size = sizes.map(|g| g.1).min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        // A little blur already makes one letter alone look larger than it is. So it rather
+        // has the size of most others than the one that is closest.
+        let is_alone = line.weight() <= 1.0;
+        let (near, wanted) = if is_alone { (-0.03..0.2, usual_size) } else { (-near..near, look.size) };
+        let off = |size: f64, from: f64| from / size - 1.0;
+        let sizes = groups.iter().filter(|(face, size)| *face == look.face && near.contains(&off(*size, look.size)) && !look.is_spaced);
+        look.usual_size = sizes.map(|g| g.1).min_by(|a, b| off(*a, wanted).abs().total_cmp(&off(*b, wanted).abs()));
         let is_like = |own: Rgb| own.iter().zip(&color).all(|(a, b)| (a - b).abs() < 0.2);
         look.color = is_like(color_of(line, look)).then_some(color);
         look.angle = Some(angle).filter(|a| between(line.angle(), *a).abs() < turn);

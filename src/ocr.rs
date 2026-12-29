@@ -43,6 +43,11 @@ const MIN_CONFIDENCE: f32 = 0.5;
 /// Real ones are mostly below 0.1, and those that are none between 0.2 and 0.5.
 const MAYBE_NOTHING: f32 = 0.2;
 const SMALL_SIGNS: &str = ".,:;-_";
+/// A letter alone in its line has to be that certain. The model also sees some in signatures
+/// and drawings, but then it is mostly less sure than 0.7.
+const SURE_ALONE: f32 = 0.8;
+/// About how wide such a letter is, as a part of [`LINE_HEIGHT`].
+const LETTER_WIDTH: f64 = 0.4;
 /// So many clear letters are enough to know that a page is upright, if there are not
 /// many unclear ones: they are at least this part of all. The model is quite sure of what
 /// it reads upside down, too: up to 0.85 there, but mostly more than 0.9 in upright text.
@@ -113,6 +118,7 @@ impl Reader {
     /// its side or be upside down, and then the lines do so, too.
     pub fn read(&self, page: &Gray) -> Result<Vec<Line>> {
         let (quarters, mut lines) = self.read_any_way_up(page)?;
+        lines.retain(|l| !l.is_doubtful_letter());
         if let Some(second) = &self.second {
             let turned = (quarters != 0).then(|| page.turned(quarters));
             second.correct(turned.as_ref().unwrap_or(page), &mut lines)?;
@@ -234,7 +240,7 @@ impl Reader {
         let steps = scores.size(0) as f64;
         let (letters, confidence) = letters_in(scores, letter)?;
         let letters = without_doubtful_signs(letters);
-        let words = words_of(&letters);
+        let words = words_of(&letters, LETTER_WIDTH * LINE_HEIGHT as f64 * steps / strip.width as f64);
         if words.is_empty() {
             return None;
         }
@@ -336,8 +342,9 @@ fn certainty_of(letters: &[Letter]) -> f32 {
     letters.iter().filter(counts).map(|l| l.certainty).fold(1.0, f32::min)
 }
 
-/// Words and the steps from their start to the start of the next one.
-fn words_of(letters: &[Letter]) -> Vec<(&[Letter], Range<f64>)> {
+/// Words and the steps from their start to the start of the next one. If there is only one
+/// letter, its width cannot be measured, and it is `usual`.
+fn words_of(letters: &[Letter], usual: f64) -> Vec<(&[Letter], Range<f64>)> {
     let is_space = |l: &Letter| l.text.trim().is_empty();
     let words: Vec<&[Letter]> = letters.split(is_space).filter(|w| !w.is_empty()).collect();
     let (Some(first), Some(last)) = (words.first().map(|w| &w[0]), words.last().and_then(|w| w.last())) else {
@@ -346,6 +353,7 @@ fn words_of(letters: &[Letter]) -> Vec<(&[Letter], Range<f64>)> {
     // The model names a letter when it has seen all of it.
     let end = |l: &Letter| (l.steps.start + l.steps.end) as f64 / 2.0;
     let width = (end(last) - end(first)) / letters.len().max(2) as f64;
+    let width = if width > 0.0 { width } else { usual };
     let start = |i: usize| words.get(i).map_or(end(last), |w| end(&w[0]) - width);
     words.iter().enumerate().map(|(i, w)| (*w, start(i)..start(i + 1))).collect()
 }
@@ -369,6 +377,14 @@ fn sort_for_reading(mut lines: Vec<Line>) -> Vec<Line> {
 impl Line {
     fn letters(&self) -> f64 {
         self.words.iter().map(|w| w.text.chars().count()).sum::<usize>() as f64
+    }
+
+    /// Whether this is a single letter that may as well be a part of a drawing.
+    fn is_doubtful_letter(&self) -> bool {
+        let [word] = &self.words[..] else { return false };
+        let mut letters = word.text.chars();
+        let (first, others) = (letters.next(), letters.next());
+        others.is_none() && (word.certainty < SURE_ALONE || !first.is_some_and(char::is_alphanumeric))
     }
 
     fn ends(&self) -> [Point; 2] {
@@ -696,7 +712,7 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gray, Letter, certainty_of, whiten, without_doubtful_signs};
+    use super::{Gray, Letter, Line, Word, certainty_of, whiten, without_doubtful_signs, words_of};
 
     #[test]
     fn only_unclear_letters_and_digits_make_a_word_unclear() {
@@ -719,6 +735,26 @@ mod tests {
         assert_eq!(read(&[("C", 0.0), (":", 0.4), (" ", 0.0), ("F", 0.0), (".", 0.1)]), "C F.");
         assert_eq!(read(&[("a", 0.0), (".", 0.4), ("b", 0.0), (" ", 0.0), ("-", 0.4)]), "a.b -", "not behind a word");
         assert_eq!(read(&[("%", 0.0), (")", 0.4)]), "%)");
+    }
+
+    #[test]
+    fn a_letter_alone_in_its_line_has_a_width() {
+        let letter = |text, step| Letter { text, steps: step..step + 1, certainty: 1.0, nothing: 0.0 };
+        let places = |letters: &[Letter]| words_of(letters, 6.0).into_iter().map(|(_, steps)| steps).collect::<Vec<_>>();
+        assert_eq!(places(&[letter("M", 8)]), [2.5..8.5]);
+        assert_eq!(places(&[letter("M", 8), letter(" ", 12)]), [2.5..8.5]);
+        assert_eq!(places(&[letter("a", 8), letter("b", 12)]), [6.5..12.5]);
+    }
+
+    #[test]
+    fn a_letter_alone_in_its_line_has_to_be_clear() {
+        let is_doubtful = |words: &[(&str, f32)]| {
+            let word = |(text, certainty): &(&str, f32)| Word { text: (*text).into(), start: (0.0, 0.0), end: (9.0, 0.0), certainty: *certainty };
+            Line { words: words.iter().map(word).collect(), height: 10.0, confidence: 1.0 }.is_doubtful_letter()
+        };
+        assert!(is_doubtful(&[("A", 0.6)]) && is_doubtful(&[("—", 1.0)]));
+        assert!(!is_doubtful(&[("M", 0.97)]) && !is_doubtful(&[("7", 0.99)]));
+        assert!(!is_doubtful(&[("co", 0.5)]) && !is_doubtful(&[("A", 0.6), ("B", 0.6)]));
     }
 
     #[test]
