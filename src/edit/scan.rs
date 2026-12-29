@@ -41,6 +41,15 @@ const HEIGHT: (f64, f64) = (-0.25, 0.94);
 const BOX: f64 = 0.62;
 /// What is not wider than twice this is a stroke of a letter, in parts of the size.
 const STROKE: f64 = 0.1;
+/// Ink that covers so much of its area is as solid as the square of a legend.
+const SOLID: f64 = 0.93;
+/// How large a small picture between letters is, in parts of the size. What is smaller may
+/// be a dot or a stroke.
+const SMALL: f64 = 0.3;
+const LARGE: f64 = 2.0;
+/// Two colors of ink are the same if they are at least that similar, up to 1. Black and red
+/// have 0.8, and blue and yellow 0.6.
+const SAME_COLOR: f32 = 0.9;
 /// If letters are that much wider than high, compared to a font, they are spaced out.
 const SPACED: f64 = 1.3;
 /// Lines longer than that show how they are tilted, in parts of the size.
@@ -467,17 +476,26 @@ struct Rough {
     size: f64,
 }
 
+/// Whether a word is only a sign like "■" or "☐", but no bullet. That is what a small
+/// picture is read as, whatever it shows, so it stays one.
+fn is_sign(word: &str) -> bool {
+    word.chars().all(|c| ('\u{2580}'..='\u{27bf}').contains(&c) && !"▪◦●○".contains(c))
+}
+
 impl Rough {
     fn of_read(line: &ocr::Line) -> Option<Rough> {
-        let (frame, length, size) = super::place_of(line)?;
-        Some(Rough { words: line.words.iter().map(|w| w.text.clone()).collect(), frame, length, size })
+        let is_text = |w: &&ocr::Word| !is_sign(&w.text);
+        let words: Vec<ocr::Word> = line.words.iter().filter(is_text).cloned().collect();
+        let line = ocr::Line { words, ..*line };
+        let (frame, length, size) = super::place_of(&line)?;
+        Some(Rough { words: line.words.into_iter().map(|w| w.text).collect(), frame, length, size })
     }
 
     fn of_line(scene: &Scene, l: &Line) -> Rough {
         let (x0, x1) = l.extent(&(0..l.units.len()));
         let text: String = l.units.iter().map(|u| &u.text[..]).collect();
         let frame = Affine::translate(x0, 0.0).then(&l.frame).then(&scene.page_box.to_view());
-        Rough { words: text.split_whitespace().map(str::to_string).collect(), frame, length: x1 - x0, size: l.size }
+        Rough { words: text.split_whitespace().filter(|w| !is_sign(w)).map(str::to_string).collect(), frame, length: x1 - x0, size: l.size }
     }
 
     fn is_long(&self) -> bool {
@@ -553,10 +571,24 @@ impl Measured {
         let (length, size) = (line.length * scale, line.size * scale);
         // The size and place are only known well enough after a first look. Without
         // them, letters of the line above would be taken for a part of this one.
-        let rough = Letters::find(&mut strip, &frame, (0.0, length), size)?;
-        let shape = rough.straight(&strip);
-        let fits = for_each(faces, |f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
-        let fit = fits.into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).context("No suitable font was found on this computer")?;
+        let look = |strip: &mut Strip| -> Result<(Letters, Option<Fit>)> {
+            let letters = Letters::find(strip, &frame, (0.0, length), size)?;
+            let shape = letters.straight(strip);
+            let fits = for_each(faces, |f| Fit::of_line(fonts, faces, f, &shape, &line.words, size));
+            Ok((letters, fits.into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error))))
+        };
+        let (mut rough, mut fit) = look(&mut strip)?;
+        // Small pictures between the letters stay if the text fits clearly better without them.
+        if !rough.odd.is_empty() {
+            let before = strip.beyond.clone();
+            strip.leave_out(&rough.odd);
+            let error = fit.as_ref().map_or(1.0, |f| f.error);
+            match look(&mut strip) {
+                Ok((letters, Some(better))) if better.error < CLEARLY * error => (rough, fit) = (letters, Some(better)),
+                _ => strip.beyond = before,
+            }
+        }
+        let fit = fit.context("No suitable font was found on this computer")?;
         let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
         let letters = Letters::find(&mut strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
         let shape = letters.straight(&strip);
@@ -834,6 +866,44 @@ impl Strip {
         self.box_color = Some(color);
     }
 
+    /// Take some ink for something else than letters.
+    fn leave_out(&mut self, ink: &[usize]) {
+        let mut area = vec![false; self.light.len()];
+        ink.iter().for_each(|i| area[*i] = true);
+        // With its soft edge.
+        let area = self.grown(&area, 2);
+        self.beyond.iter_mut().zip(area).for_each(|(beyond, is_near)| *beyond |= is_near);
+    }
+
+    /// The pixels of some kind that are next to each other.
+    fn pieces(&self, is_meant: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; self.light.len()];
+        let mut out = vec![];
+        for first in 0..seen.len() {
+            if seen[first] || !is_meant(first) {
+                continue;
+            }
+            seen[first] = true;
+            let mut piece = vec![first];
+            let mut next = 0;
+            while let Some(i) = piece.get(next).copied() {
+                next += 1;
+                for n in self.neighbors(i) {
+                    if !seen[n] && is_meant(n) {
+                        seen[n] = true;
+                        piece.push(n);
+                    }
+                }
+            }
+            out.push(piece);
+        }
+        out
+    }
+
+    fn mean_color(&self, of: &[usize]) -> [f32; 3] {
+        std::array::from_fn(|c| of.iter().map(|i| self.rgb[*i][c]).sum::<f32>() / of.len().max(1) as f32)
+    }
+
     fn middle(&self, i: usize) -> Point {
         ((i % self.width) as f64 + 0.5, (i / self.width) as f64 + 0.5)
     }
@@ -888,6 +958,33 @@ fn usual_around(values: &[f32], width: usize, height: usize, tile: usize) -> Vec
     out
 }
 
+/// What looks like small pictures between the letters: it has another color than most of the
+/// ink, or is solid. Both can be paler than the letters, down to `faint`.
+fn odd_ones(strip: &Strip, ink: &[f32], faint: f32, inside: &[bool], place: impl Fn(usize) -> Point, size: f64) -> Vec<usize> {
+    let paper: Vec<usize> = (0..ink.len()).filter(|i| inside[*i] && ink[*i].abs() < faint).collect();
+    let paper = strip.mean_color(&paper);
+    // Each piece with what its ink takes away from the paper, however strong that is, and
+    // whether it can be a picture.
+    let look = |piece: Vec<usize>| {
+        let most = piece.iter().map(|i| ink[*i]).fold(0.0, f32::max);
+        let full: Vec<usize> = piece.iter().copied().filter(|i| ink[*i] > 0.5 * most).collect();
+        let own = strip.mean_color(&full);
+        let gone: [f32; 3] = std::array::from_fn(|c| paper[c] - own[c]);
+        let length = gone.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        let area = bounds_of(&full.iter().map(|i| place(*i)).collect::<Vec<_>>());
+        let (wide, high) = ((area.x1 - area.x0) / size, (area.y1 - area.y0) / size);
+        let is_solid = full.len() as f64 > SOLID * wide * high * size * size;
+        let is_small = wide.min(high) > SMALL && wide.max(high) < LARGE;
+        (piece, gone.map(|v| v / length), is_small, is_solid)
+    };
+    let pieces: Vec<_> = strip.pieces(|i| inside[i] && ink[i] > faint).into_iter().map(look).collect();
+    let is_same = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() > SAME_COLOR;
+    let alike = |color: &[f32; 3]| pieces.iter().filter(|(_, c, ..)| is_same(c, color)).map(|(p, ..)| p.len()).sum::<usize>();
+    let Some((_, usual, ..)) = pieces.iter().max_by_key(|(_, color, ..)| alike(color)) else { return vec![] };
+    let is_odd = |(_, color, is_small, is_solid): &&(Vec<usize>, [f32; 3], bool, bool)| *is_small && (*is_solid || !is_same(color, usual));
+    pieces.iter().filter(is_odd).flat_map(|(piece, ..)| piece).copied().collect()
+}
+
 /// The ink of the line.
 struct Letters {
     /// For each pixel, 0 for paper and 1 for ink.
@@ -895,6 +992,9 @@ struct Letters {
     /// What belongs to the letters, and what to something else.
     own: Vec<bool>,
     other: Vec<bool>,
+    /// What belongs to the letters, but looks like a small picture between them: a heart in
+    /// another color, or the square of a legend.
+    odd: Vec<usize>,
     /// What has to be hidden.
     hidden: Vec<bool>,
     /// Along the baseline and up from it → pixels of the strip.
@@ -940,25 +1040,10 @@ impl Letters {
         let ink: Vec<f32> = differences.iter().map(|d| sign * d / level).collect();
 
         // Pieces of ink, which are letters or parts of them.
-        let (mut own, mut other, mut seen) = (vec![false; count], strip.beyond.clone(), vec![false; count]);
+        let (mut own, mut other) = (vec![false; count], strip.beyond.clone());
         let mut has_box = strip.box_color.is_some();
         let mut points: Vec<Point> = vec![];
-        for first in 0..count {
-            if seen[first] || ink[first] <= INK {
-                continue;
-            }
-            seen[first] = true;
-            let mut piece = vec![first];
-            let mut next = 0;
-            while let Some(i) = piece.get(next).copied() {
-                next += 1;
-                for n in strip.neighbors(i) {
-                    if !seen[n] && ink[n] > INK {
-                        seen[n] = true;
-                        piece.push(n);
-                    }
-                }
-            }
+        for piece in strip.pieces(|i| ink[i] > INK) {
             let places: Vec<Point> = piece.iter().map(|i| place(*i)).collect();
             let area = bounds_of(&places);
             let (wide, high) = ((area.x1 - area.x0) / size, (area.y1 - area.y0) / size);
@@ -992,6 +1077,7 @@ impl Letters {
         let near_other = strip.grown(&other, 2);
         let faint = (3.5 * noise / level).max(0.12);
         let is_faint = |i: usize| inside[i] && ink[i] > faint && !near_other[i];
+        let odd = odd_ones(strip, &ink, faint, &inside, place, size);
         let hidden: Vec<bool> = (0..count).map(|i| own[i] || is_faint(i)).collect();
         let mut hidden = strip.grown(&hidden, (0.06 * size).round().clamp(1.0, 5.0) as usize);
         hidden.iter_mut().zip(&other).for_each(|(hidden, other)| *hidden &= !other);
@@ -999,7 +1085,7 @@ impl Letters {
         let turn = tilt(&points, size);
         let back = turn.invert().context("This text is too flat")?;
         let straight: Vec<Point> = points.iter().map(|p| back.apply(*p)).collect();
-        Ok(Letters { ink, own, other, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size, has_box })
+        Ok(Letters { ink, own, other, odd, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size, has_box })
     }
 
     /// The letters as if they were written straight.
@@ -1606,7 +1692,7 @@ impl Fit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Letters, Strip, continue_lines, fill_gaps};
+    use super::{Letters, Strip, continue_lines, fill_gaps, is_sign};
     use crate::geom::Affine;
 
     const DARK: [u8; 3] = [30, 45, 65];
@@ -1647,6 +1733,33 @@ mod tests {
         let letters = find(&mut strip, 128.0);
         assert!(letters.has_box && strip.box_color.is_none());
         assert!((0..strip.light.len()).all(|i| letters.own[i] == is_letter(i % 160, i / 160)));
+    }
+
+    #[test]
+    fn small_pictures_between_letters_can_stay() {
+        let is_letter = |x: usize, y: usize| x < 80 && is_stroke(x, y);
+        // One in another color, which is paler than the letters, and one that is solid.
+        let is_ring = |x: usize, y: usize| {
+            (94..108).contains(&x) && (22..36).contains(&y) && !((97..105).contains(&x) && (25..33).contains(&y))
+        };
+        let is_picture = |x: usize, y: usize| is_ring(x, y) || (114..126).contains(&x) && (23..35).contains(&y);
+        let mut strip = strip(|x, y| is_letter(x, y) || is_picture(x, y));
+        let ring: Vec<usize> = (0..strip.light.len()).filter(|i| is_ring(i % 160, i / 160)).collect();
+        ring.iter().for_each(|i| strip.rgb[*i] = [225.0, 195.0, 60.0]);
+        strip = Strip::new(160, strip.rgb, 20.0);
+        let letters = find(&mut strip, 111.0);
+        assert!((0..strip.light.len()).all(|i| letters.odd.contains(&i) == is_picture(i % 160, i / 160)));
+        strip.leave_out(&letters.odd);
+        let letters = find(&mut strip, 111.0);
+        assert!(letters.odd.is_empty());
+        assert!((0..strip.light.len()).all(|i| letters.own[i] == is_letter(i % 160, i / 160)));
+        assert!((0..strip.light.len()).all(|i| !letters.hidden[i] || !is_picture(i % 160, i / 160)));
+    }
+
+    #[test]
+    fn signs_that_stand_for_pictures_are_no_words() {
+        assert!(["■", "☐", "✓"].iter().all(|w| is_sign(w)));
+        assert!(["▪", "•", "-", "A", "■A"].iter().all(|w| !is_sign(w)));
     }
 
     #[test]
