@@ -1254,5 +1254,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save_window();
+        #[cfg(not(target_os = "macos"))]
+        crate::print::remove_copies();
     }
 }

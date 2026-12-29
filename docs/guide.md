@@ -214,7 +214,8 @@ left, so keep the old file if you may need them.
 **Passwords.** The editor asks for the password when you open a protected PDF, and keeps it when you save. “Save with
 password…”, behind the arrow next to “Save” or in the menu “File”, asks for a new password and then where to save the file. For
 a protected file, you can change or remove the password there. The file is encrypted with AES-256, which current PDF programs can open. To insert a protected PDF into another one,
-save it without its password first. On Windows and Linux, the copy that opens for printing is not encrypted.
+save it without its password first. On Windows and Linux, the copy that opens for printing is not encrypted. The app
+removes it the next time it is closed, started or prints, but not within the first minute.
 
 **Opening from other places.** Right-click a PDF in the Finder or in the Windows Explorer and choose RusticPDF under “Open With”.
 On a Mac, it opens in a new tab. On Windows and Linux, it gets its own window: use “Open…” there to have it in a tab.

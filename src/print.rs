@@ -179,6 +179,7 @@ pub use native::{show_dialog, to_file};
 #[cfg(not(target_os = "macos"))]
 pub fn show_dialog(pdf: &[u8], title: &str) -> anyhow::Result<()> {
     use anyhow::Context as _;
+    remove_copies();
     let path = private_folder()?.join(std::path::Path::new(title).file_name().unwrap_or("Document.pdf".as_ref()));
     std::fs::write(&path, pdf)?;
     let viewer = if cfg!(windows) { "explorer" } else { "xdg-open" };
@@ -186,15 +187,68 @@ pub fn show_dialog(pdf: &[u8], title: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The folders with the copies are called this and two numbers.
+#[cfg(any(not(target_os = "macos"), test))]
+const COPY: &str = "rusticpdf-";
+
+/// Remove the copies that were made for printing. They are not protected, even if the
+/// file has a password. The viewer may be about to open the latest ones, so these stay
+/// until the next time.
+#[cfg(not(target_os = "macos"))]
+pub fn remove_copies() {
+    remove_old_copies(&std::env::temp_dir(), std::time::Duration::from_secs(60));
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn remove_old_copies(temp: &std::path::Path, age: std::time::Duration) {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_copy = |name: &str| {
+        let numbers = name.strip_prefix(COPY).and_then(|n| n.split_once('-'));
+        numbers.is_some_and(|(process, time)| is_number(process) && is_number(time))
+    };
+    for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let is_old = || {
+            let made = folder.metadata().and_then(|m| m.modified());
+            made.is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age))
+        };
+        if folder.file_name().to_str().is_some_and(is_copy) && is_old() {
+            // Windows does not allow it while a viewer still has the file open.
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
 /// A new folder for temporary files that other users cannot look into.
 #[cfg(not(target_os = "macos"))]
 fn private_folder() -> std::io::Result<std::path::PathBuf> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let folder = std::env::temp_dir().join(format!("rusticpdf-{}-{now}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("{COPY}{}-{now}", std::process::id()));
     #[allow(unused_mut)]
     let mut new = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
     new.create(&folder)?;
     Ok(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_old_copies;
+    use std::time::Duration;
+
+    #[test]
+    fn only_old_copies_are_removed() {
+        let temp = std::env::temp_dir().join(format!("rusticpdf-copies-{}", std::process::id()));
+        let names = ["rusticpdf-12-345", "rusticpdf-12", "rusticpdf-settings-12", "rusticpdf-12-a", "other-12-345"];
+        for name in names {
+            std::fs::create_dir_all(temp.join(name)).unwrap();
+            std::fs::write(temp.join(name).join("Letter.pdf"), "text").unwrap();
+        }
+        let left = || names.map(|n| temp.join(n).join("Letter.pdf").exists());
+        remove_old_copies(&temp, Duration::from_secs(60));
+        assert_eq!(left(), [true; 5], "a viewer may still need them");
+        remove_old_copies(&temp, Duration::ZERO);
+        assert_eq!(left(), [false, true, true, true, true]);
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
 }

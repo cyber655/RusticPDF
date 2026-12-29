@@ -16,6 +16,9 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    // Copies for printing that had to stay when the app was closed.
+    #[cfg(not(target_os = "macos"))]
+    rusticpdf::print::remove_copies();
     let files: Vec<_> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the icon is a valid PNG");
     let options = eframe::NativeOptions {
