@@ -216,11 +216,15 @@ mod tests {
 
     #[test]
     fn long_lines_are_divided_between_words() {
-        let parts = |widths: &[f64]| parts_of(&line(&widths.iter().map(|w| ("word", *w)).collect::<Vec<_>>()));
+        // The numbers of the first word of each part and of the one behind it.
+        let parts = |widths: &[f64]| -> Vec<(usize, usize)> {
+            let line = line(&widths.iter().map(|w| ("word", *w)).collect::<Vec<_>>());
+            parts_of(&line).into_iter().map(|part| (part.start, part.end)).collect()
+        };
         // About 240 fit.
-        assert_eq!(parts(&[100.0, 100.0]), [0..2]);
-        assert_eq!(parts(&[100.0, 100.0, 100.0, 100.0, 100.0]), [0..2, 2..4, 4..5]);
-        assert_eq!(parts(&[900.0, 100.0]), [0..1, 1..2], "a word is never divided");
+        assert_eq!(parts(&[100.0, 100.0]), [(0, 2)]);
+        assert_eq!(parts(&[100.0, 100.0, 100.0, 100.0, 100.0]), [(0, 2), (2, 4), (4, 5)]);
+        assert_eq!(parts(&[900.0, 100.0]), [(0, 1), (1, 2)], "a word is never divided");
     }
 
     #[test]
