@@ -1423,9 +1423,6 @@ impl Flow {
         }
     }
 
-    /// Break the lines again. Takes the words of every line of the flow, and
-    /// which lines have to be filled again because of a change. Returns how far
-    /// each word moves, and the words (line, word) that lose their hyphen.
     /// The same text in a box with these sides.
     pub fn with_sides(&self, (left, right): (f64, f64)) -> Flow {
         let mut flow = self.clone();
@@ -1449,6 +1446,9 @@ impl Flow {
         page_extent(scene, frame)
     }
 
+    /// Break the lines again. Takes the words of every line of the flow, and
+    /// which lines have to be filled again because of a change. Returns how far
+    /// each word moves, and the words (line, word) that lose their hyphen.
     pub fn arrange(&self, words: &[Vec<Word>], changed: &[bool]) -> (Vec<Vec<Shift>>, Vec<WordAt>) {
         if self.blocks.is_empty() { self.arrange_lines(words, changed) } else { self.arrange_list(words, changed) }
     }
