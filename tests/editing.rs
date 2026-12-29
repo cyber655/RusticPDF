@@ -1222,6 +1222,26 @@ fn a_word_longer_than_a_line_stays_one_word() {
 }
 
 #[test]
+fn stretched_letters_have_a_height_and_a_width() {
+    use rusticpdf::flow::{Flow, paragraph};
+    let content = "BT /F 12 Tf 1.5 0 0 1 20 200 Tm (Wide letters in a box) Tj ET";
+    let mut pdf = open(&build(helvetica(), None, &[content]));
+    let s = scene(&pdf, 0);
+    let run = &s.runs[0];
+    assert_eq!((run.scale(), run.visible_size(), run.em_along_line()), (1.5, 12.0, 18.0));
+    assert_eq!(s.lines[0].size, 12.0);
+    // The width of a box is saved in parts of the font size, and has to come back the same.
+    let flow = Flow::whole(&s, &paragraph(&s, 0));
+    let format = edit::Format { sides: Some((0.0, 90.0)), ..edit::Format::default() };
+    edit::retype(&mut pdf, &s, &flow, &flow.segments(&s), &format, None).unwrap();
+    assert!(pdf.commit("box"));
+    let now = scene(&pdf, 0);
+    assert!(now.lines.len() > 1, "{:?}", lines(&now));
+    let text_box = now.text_box(0).unwrap();
+    assert!((text_box.width - 5.0).abs() < 1e-9 && (now.box_width(0).unwrap() - 90.0).abs() < 0.01, "{text_box:?}");
+}
+
+#[test]
 fn spacing_that_is_taken_back_behind_every_letter_does_not_count() {
     use rusticpdf::flow::Flow;
     // The spacing is four times as wide as the letters are high. The second text needs it.

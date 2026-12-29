@@ -707,12 +707,11 @@ impl<'a> FlowText<'a> {
             let mut word_before = None;
             for (ri, planned) in runs.into_iter().enumerate() {
                 let run = &scene.runs[planned.run];
-                let m = run.matrix_at(0.0);
-                let scale = m.a.hypot(m.b);
+                let scale = run.scale();
                 let start = left + line.run_x[ri] + planned.moved;
                 // Also for lines that are new in a box.
                 let text_box = width.filter(|_| is_edited);
-                let text_box = text_box.map(|w| TextBox { id, width: w / run.visible_size().max(1e-6) });
+                let text_box = text_box.map(|w| TextBox { id, width: w / run.em_along_line().max(1e-6) });
                 let mut parts: Vec<Part> = vec![];
                 let (mut x, mut last, mut shorter) = (0.0, None, false);
                 for p in planned.items {
@@ -995,10 +994,7 @@ fn plan<'a>(
         pieces: Vec<Piece>,
     }
     let line = &scene.lines[line_index];
-    let scale = |ri: usize| {
-        let m = scene.runs[line.runs[ri]].matrix_at(0.0);
-        m.a.hypot(m.b)
-    };
+    let scale = |ri: usize| scene.runs[line.runs[ri]].scale();
     let mut result = Retyped::default();
     let mut changes = vec![];
     let mut delta = 0.0;
@@ -1331,7 +1327,7 @@ impl<'a> Bullet<'a> {
             },
             _ => None,
         };
-        Some(Bullet { word, run, font, object: font.object?, code, size: size_of(run) })
+        Some(Bullet { word, run, font, object: font.object?, code, size: run.visible_size() })
     }
 
     /// The glyphs for a bullet of this kind in front of the text of a run.
@@ -1344,18 +1340,12 @@ impl<'a> Bullet<'a> {
                 font: self.object,
                 code,
                 width: self.font.width(code),
-                size: self.size / size_of(host),
+                size: self.size / host.visible_size(),
                 color,
             })
         };
         word.chars().map(glyph).collect()
     }
-}
-
-/// Font size of a run as it appears on the page.
-fn size_of(run: &Run) -> f64 {
-    let m = run.matrix_at(0.0);
-    (m.det() / m.a.hypot(m.b) * run.size).abs()
 }
 
 impl Piece {
@@ -1581,7 +1571,7 @@ fn shape(
     let em = run.size * run.h_scale / 1000.0;
     let advance = |p: &Piece| match p {
         Piece::Original(Item::Glyph(c)) => {
-            let word = if c.len == 1 && c.code == 32 { run.word_space } else { 0.0 };
+            let word = if c.takes_word_space() { run.word_space } else { 0.0 };
             font.width(*c) * em + (run.char_space + word) * run.h_scale
         }
         Piece::Original(Item::Adjust(a)) => -a * em,

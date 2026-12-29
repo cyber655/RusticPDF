@@ -499,8 +499,7 @@ fn space_width(scene: &Scene, line: &Line) -> Option<f64> {
     let run = &scene.runs[line.runs[0]];
     let font = &scene.fonts[run.font];
     let width = font.width(font.encode(' ')?);
-    let m = run.matrix_at(0.0);
-    let space = (width / 1000.0 * run.size + run.char_space) * run.h_scale * m.a.hypot(m.b);
+    let space = (width / 1000.0 * run.size + run.char_space) * run.h_scale * run.scale();
     (space > 0.1 * line.size).then_some(space)
 }
 
@@ -1857,9 +1856,7 @@ fn looks_alike(scene: &Scene, upper: usize, lower: usize) -> bool {
 fn text_size(scene: &Scene, line: &Line) -> f64 {
     let measure = |r: &usize| {
         let run = &scene.runs[*r];
-        let m = run.matrix_at(0.0);
-        let stretch = m.a.hypot(m.b);
-        (run.visible_width(&scene.fonts) * stretch, (m.det() / stretch * run.size).abs())
+        (run.visible_width(&scene.fonts) * run.scale(), run.visible_size())
     };
     let runs: Vec<(f64, f64)> = line.runs.iter().map(measure).collect();
     let width_of = |size: f64| runs.iter().filter(|r| (r.1 - size).abs() < 0.1).map(|r| r.0).sum::<f64>();

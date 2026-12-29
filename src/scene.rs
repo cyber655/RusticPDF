@@ -137,7 +137,7 @@ impl Run {
     pub fn advance(&self, fonts: &[Font], item: &Item) -> f64 {
         match item {
             Item::Glyph(c) => {
-                let word = if c.len == 1 && c.code == 32 { self.word_space } else { 0.0 };
+                let word = if c.takes_word_space() { self.word_space } else { 0.0 };
                 (fonts[self.font].width(*c) / 1000.0 * self.size + self.char_space + word) * self.h_scale
             }
             Item::Adjust(a) => -a / 1000.0 * self.size * self.h_scale,
@@ -156,10 +156,21 @@ impl Run {
         self.width - behind.map_or(0.0, |i| self.advance(fonts, i).max(0.0))
     }
 
-    /// Font size as it appears on the page.
-    pub fn visible_size(&self) -> f64 {
+    /// How long something of length 1 in text space is along the baseline, in points.
+    pub fn scale(&self) -> f64 {
         let m = self.matrix_at(0.0);
-        (m.a.hypot(m.b) * self.size).abs()
+        m.a.hypot(m.b)
+    }
+
+    /// Font size as it appears on the page: how high the letters are.
+    pub fn visible_size(&self) -> f64 {
+        (self.matrix_at(0.0).det() / self.scale() * self.size).abs()
+    }
+
+    /// The font size along the baseline instead. It differs from the visible size if the
+    /// letters are stretched. The widths of text boxes are saved in parts of this.
+    pub fn em_along_line(&self) -> f64 {
+        (self.scale() * self.size).abs()
     }
 
     /// Text space at offset `x` into the run → page space.
@@ -491,7 +502,7 @@ impl Scene {
     /// Width of that box in points.
     pub fn box_width(&self, line: usize) -> Option<f64> {
         let run = self.lines[line].runs.iter().map(|r| &self.runs[*r]).find(|r| r.text_box.is_some())?;
-        Some(run.text_box?.width * run.visible_size())
+        Some(run.text_box?.width * run.em_along_line())
     }
 
     /// Whether every letter in the range has a known meaning.
@@ -719,8 +730,7 @@ impl Scene {
         }
         let mut open: Vec<Open> = vec![];
         for (i, run) in runs.iter().enumerate() {
-            let m = run.matrix_at(0.0);
-            let len = m.a.hypot(m.b);
+            let (m, len) = (run.matrix_at(0.0), run.scale());
             if len.is_nan() || len <= 1e-9 || m.det().abs() < 1e-12 {
                 continue;
             }
@@ -728,7 +738,7 @@ impl Scene {
             let flip = if m.det() * run.size < 0.0 { -1.0 } else { 1.0 };
             let origin = m.apply((0.0, run.rise));
             let frame = Affine::new(ux, uy, -uy * flip, ux * flip, origin.0, origin.1);
-            let size = (m.det() / len * run.size).abs();
+            let size = run.visible_size();
             let widths = [run.width, run.visible_width(&self.fonts)].map(|w| w * len);
             let Some(inverse) = frame.invert() else { continue };
 
@@ -778,8 +788,7 @@ impl Scene {
         let ends_with_space = |u: &[Unit]| u.last().is_none_or(|u: &Unit| u.text.ends_with(' '));
         for (ri, &(run_index, start)) in members.iter().enumerate() {
             let run = &runs[run_index];
-            let m = run.matrix_at(0.0);
-            let scale = m.a.hypot(m.b);
+            let scale = run.scale();
             let mut x = start;
             if let Some(last) = units.last().map(|u| u.x1) {
                 let next_is_space = run.items.iter().find_map(|i| match i {
@@ -866,7 +875,7 @@ fn with_gaps(items: Vec<Item>, t: &TextState) -> Vec<Item> {
             (Item::Adjust(more), Some(Item::Adjust(gap))) => *gap += more,
             (Item::Adjust(_), _) => out.push(item),
             (Item::Glyph(c), _) => {
-                let word = if c.len == 1 && c.code == 32 { t.word_space } else { 0.0 };
+                let word = if c.takes_word_space() { t.word_space } else { 0.0 };
                 out.extend([item, Item::Adjust(-1000.0 * (t.char_space + word) / t.size)]);
             }
         }

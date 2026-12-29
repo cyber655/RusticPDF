@@ -234,6 +234,13 @@ pub struct Code {
     pub len: u8,
 }
 
+impl Code {
+    /// The space between words (`Tw`) is only added to this code, whatever it shows.
+    pub fn takes_word_space(self) -> bool {
+        self.len == 1 && self.code == 32
+    }
+}
+
 pub const UNKNOWN: &str = "\u{FFFD}";
 
 impl Font {
