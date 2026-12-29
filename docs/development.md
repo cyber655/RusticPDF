@@ -72,8 +72,9 @@ has checked, so it installs them without this warning.
 
 ## Licenses of others
 
-PDFium, the Adobe Glyph List, the font [Figtree](https://github.com/erikdkennedy/figtree), the
-[Phosphor](https://phosphoricons.com) icons and the models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) and
+PDFium, the Adobe Glyph List, the fonts [Figtree](https://github.com/erikdkennedy/figtree) and
+[Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), the [Phosphor](https://phosphoricons.com) icons and the
+models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) and
 [OpenOCRv2](https://huggingface.co/Yesianrohn/OpenOCRv2-CPU) keep their own licenses, see `vendor/pdfium/LICENSE`,
 `vendor/pdfium/licenses`, the top of `assets/glyphlist.txt`, `assets/fonts` and `assets/ocr`. The finished app contains these and the licenses of all Rust libraries in the folder `Licenses` (on a
 Mac inside the app, in `Contents/Resources`), collected by [`licenses.py`](../licenses.py).

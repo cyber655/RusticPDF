@@ -79,7 +79,7 @@ const NORMAL: Style = Style { serif: false, mono: false, bold: false, italic: fa
 const SERIF: Style = Style { serif: true, ..NORMAL };
 const MONO: Style = Style { mono: true, ..NORMAL };
 /// What most documents are written in: normal, bold and italic.
-const FONTS: [(Style, [&str; 3]); 10] = [
+const FONTS: [(Style, [&str; 3]); 11] = [
     (NORMAL, ["ArialMT", "Arial-BoldMT", "Arial-ItalicMT"]),
     (SERIF, ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT"]),
     (MONO, ["CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT"]),
@@ -90,6 +90,7 @@ const FONTS: [(Style, [&str; 3]); 10] = [
     (NORMAL, ["Tahoma", "Tahoma-Bold", "Tahoma"]),
     (NORMAL, ["TrebuchetMS", "TrebuchetMS-Bold", "TrebuchetMS-Italic"]),
     (NORMAL, ["SegoeUI", "SegoeUI-Bold", "SegoeUI-Italic"]),
+    (NORMAL, ["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic"]),
 ];
 
 /// A font that a scan may show, and that this computer has.

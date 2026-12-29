@@ -54,9 +54,19 @@ fn can_draw(face: &ttf_parser::Face, text: &str) -> bool {
     text.chars().all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
 }
 
+/// Many official documents are written in it, but hardly any computer has it.
+const NOTO_SANS: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/NotoSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/NotoSans-Italic.ttf"),
+];
+
 fn load_database() -> Database {
     let mut db = Database::new();
     db.load_system_fonts();
+    for font in NOTO_SANS {
+        db.load_font_source(fontdb::Source::Binary(Arc::new(font)));
+    }
     db
 }
 
