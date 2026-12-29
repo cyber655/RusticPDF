@@ -2515,6 +2515,27 @@ fn the_sides_of_a_box_line_up_with_other_text() {
     assert!((left - 72.0).abs() < 0.1 && (right - goal).abs() < 0.1, "{left} {right}");
 }
 
+#[test]
+fn boxes_line_up_with_the_letters_behind_spaces() {
+    let indented = "A line with spaces in front of it, which nobody can see";
+    let spaces = format!("      {indented}");
+    let texts = [(72.0, 700.0, 12.0, &spaces[..]), (100.0, 500.0, 12.0, "Some more words that are in a box of their own and long")];
+    let mut h = open_paragraph("box_spaces", 0, &texts);
+    let goal = extent(&mut h, indented).1;
+    let p = word(&mut h, "more");
+    click(&mut h, p);
+    let [_, low, high, _] = frame_corners(&mut h);
+    let (from, zoom) = (low + (high - low) / 2.0, (on_page(&mut h, 0, 1.0, 0.0) - on_page(&mut h, 0, 0.0, 0.0)).x);
+    // Released 4 beside the goal.
+    let to = on_page(&mut h, 0, goal + 4.0, 338.0).x + 10.0_f32.max(0.3 * 12.0 * zoom);
+    drag(&mut h, from, &[from + vec2(-20.0, 0.0), Pos2::new(to, from.y)]);
+    settle(&mut h);
+    let s = scene(&mut h, 0);
+    let line = (0..s.lines.len()).find(|l| s.box_width(*l).is_some()).expect("a box");
+    let right = start_of_line(&mut h, 0, line).0 + s.box_width(line).unwrap();
+    assert!((right - goal).abs() < 0.1, "{right}, not {goal}");
+}
+
 /// Bottom left, bottom right, top right and top left of the frame around text.
 fn frame_corners(h: &mut Ui) -> [Pos2; 4] {
     let app = app(h);

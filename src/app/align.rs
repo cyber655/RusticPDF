@@ -6,10 +6,10 @@ use super::text_box::Side;
 use super::{ACCENT, App};
 use crate::edit::NewText;
 use crate::geom::{Affine, Point};
-use crate::flow;
 use crate::scene::{Scene, Selection};
 use eframe::egui::{Pos2, Rect, Shape, Stroke, Ui};
 use lopdf::ObjectId;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// Text this close (screen points) to a place where it lines up goes there.
@@ -61,14 +61,20 @@ fn start_of(scene: &Scene, sel: &Selection) -> Option<Point> {
     (dx > 0.0 && dy.abs() < 1e-3 * dx).then(|| to_view.apply((first.x0, 0.0)))
 }
 
-/// Left and right end of the letters of a line, and its height. Nothing for
-/// turned text.
-fn ends_of(scene: &Scene, line: usize) -> Option<(f64, f64, f64)> {
+/// Left and right end of the letters in a part of a line, and its height. Spaces
+/// around them do not count. Nothing for turned text.
+fn ends_of(scene: &Scene, line: usize, units: &Range<usize>) -> Option<(f64, f64, f64)> {
     let l = &scene.lines[line];
-    let units = flow::visible_units(l);
-    let (left, y) = start_of(scene, &Selection::Text { line, units: units.clone() })?;
-    let (from, to) = l.extent(&units);
+    let first = units.clone().find(|u| !l.units[*u].is_space())?;
+    let last = units.clone().rfind(|u| !l.units[*u].is_space())?;
+    let letters = first..last + 1;
+    let (from, to) = l.extent(&letters);
+    let (left, y) = start_of(scene, &Selection::Text { line, units: letters })?;
     Some((left, left + to - from, y))
+}
+
+fn ends_of_line(scene: &Scene, line: usize) -> Option<(f64, f64, f64)> {
+    ends_of(scene, line, &(0..scene.lines[line].units.len()))
 }
 
 /// Right edges of the text on a page, without some of its lines: where the
@@ -76,7 +82,7 @@ fn ends_of(scene: &Scene, line: usize) -> Option<(f64, f64, f64)> {
 /// the page as the text is on the left.
 fn rights_of(scene: &Scene, without: &[usize]) -> Vec<f64> {
     let lines = (0..scene.lines.len()).filter(|i| !without.contains(i));
-    let lines: Vec<(usize, (f64, f64, f64))> = lines.filter_map(|i| Some((i, ends_of(scene, i)?))).collect();
+    let lines: Vec<(usize, (f64, f64, f64))> = lines.filter_map(|i| Some((i, ends_of_line(scene, i)?))).collect();
     let is_widest = |(i, (left, right, y)): &(usize, (f64, f64, f64))| {
         let near = 2.0 * scene.lines[*i].size;
         !lines.iter().any(|(_, (l, r, other))| (other - y).abs() < near && *l < *right && *r > right + SAME && r > left)
@@ -92,15 +98,7 @@ fn rights_of(scene: &Scene, without: &[usize]) -> Vec<f64> {
 /// chosen width.
 fn own_rights(scene: &Scene, sel: &Selection) -> Vec<f64> {
     let parts = scene.parts(sel);
-    let ends = parts.iter().filter_map(|(line, units)| {
-        let l = &scene.lines[*line];
-        let last = units.clone().rev().find(|u| !l.units[*u].is_space())?;
-        let (left, _) = start_of(scene, &Selection::Text { line: *line, units: units.start..last + 1 })?;
-        let first = units.clone().find(|u| !l.units[*u].is_space())?;
-        let (from, to) = l.extent(&(first..last + 1));
-        Some((left, left + to - from))
-    });
-    let ends: Vec<(f64, f64)> = ends.collect();
+    let ends: Vec<(f64, f64, f64)> = parts.iter().filter_map(|(line, units)| ends_of(scene, *line, units)).collect();
     let left = ends.iter().map(|e| e.0).reduce(f64::min);
     let right = ends.iter().map(|e| e.1).reduce(f64::max);
     let width = parts.first().filter(|_| matches!(sel, Selection::Paragraph(_))).and_then(|(l, _)| scene.box_width(*l));
@@ -115,7 +113,7 @@ fn closest(places: &[f64], x: f64, reach: f64) -> Option<f64> {
 impl Edges {
     fn add(&mut self, scene: &Scene, without: &[usize]) {
         let lines = (0..scene.lines.len()).filter(|i| !without.contains(i));
-        self.lefts.extend(lines.filter_map(|i| Some(ends_of(scene, i)?.0)));
+        self.lefts.extend(lines.filter_map(|i| Some(ends_of_line(scene, i)?.0)));
         self.rights.extend(rights_of(scene, without));
     }
 
