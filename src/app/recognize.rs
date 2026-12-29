@@ -207,7 +207,7 @@ impl App {
     fn recognize_text(&mut self, pages: Vec<ObjectId>, removes_background: bool) {
         self.finish_edits();
         let waiting = VecDeque::from(pages);
-        let reader = match Reader::load() {
+        let reader = match self.reader() {
             Ok(reader) => reader,
             Err(e) => return self.error(e),
         };
@@ -226,6 +226,14 @@ impl App {
         let total = waiting.len();
         let (reading, done, had_text, failed) = (None, vec![], false, None);
         self.recognition = Some(Recognition { waiting, total, reading, done, had_text, removes_background, failed, scans, results });
+    }
+
+    fn reader(&self) -> Result<Reader> {
+        let reader = Reader::load()?;
+        if !self.settings.reads_twice {
+            return Ok(reader);
+        }
+        reader.reading_again_below(f32::from(self.settings.certainty) / 100.0)
     }
 
     /// Take what was read, and go on with the next page.

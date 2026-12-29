@@ -1,8 +1,12 @@
 //! The window "Settings", for what applies to the whole app. How pages are
 //! edited is in the menu "Edit" instead.
 
+use super::settings::CERTAINTY_RANGE;
 use super::{App, theme};
-use eframe::egui::{self, Align, Layout, Ui, ViewportCommand};
+use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui, ViewportCommand};
+
+/// Above this, much more is read twice, and clear pages do not get better, but rather worse.
+const VERY_CERTAIN: u8 = 90;
 
 enum Choice {
     Close,
@@ -36,9 +40,24 @@ impl App {
     }
 
     fn all_settings(&mut self, ui: &mut Ui) -> Option<Choice> {
-        let mut choice = None;
         ui.heading("Settings");
         ui.add_space(8.0);
+        // The smallest window is not high enough for all of them.
+        let height = ui.ctx().content_rect().height() - 160.0;
+        let area = ScrollArea::vertical().max_height(height).auto_shrink([false, true]);
+        let mut choice = area.show(ui, |ui| self.each_setting(ui)).inner;
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary(ui, "Close").clicked() {
+                    choice = Some(Choice::Close);
+                }
+            });
+        });
+        choice
+    }
+
+    fn each_setting(&mut self, ui: &mut Ui) -> Option<Choice> {
         if theme::checkbox(ui, &mut self.settings.look_for_updates, "Check for updates once a day").changed() {
             self.settings.save();
         }
@@ -57,19 +76,31 @@ impl App {
         }
         ui.weak("If you have folded it away. It closes again when the search ends.");
         ui.add_space(10.0);
+        self.scan_settings(ui);
+        ui.add_space(10.0);
         let can_be_default = self.default_app.system.is_some();
         let button = ui.add_enabled(can_be_default, egui::Button::new("Make RusticPDF the default PDF app"));
-        if button.on_disabled_hover_text("Only possible once RusticPDF is installed").clicked() {
-            choice = Some(Choice::MakeDefault);
+        let button = button.on_disabled_hover_text("Only possible once RusticPDF is installed");
+        button.clicked().then_some(Choice::MakeDefault)
+    }
+
+    fn scan_settings(&mut self, ui: &mut Ui) {
+        if theme::checkbox(ui, &mut self.settings.reads_twice, "Read unclear lines of scans twice").changed() {
+            self.settings.save();
         }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::primary(ui, "Close").clicked() {
-                    choice = Some(Choice::Close);
-                }
-            });
-        });
-        choice
+        ui.weak("Finds more of the text in bad scans, but they take several times as long.");
+        if !self.settings.reads_twice {
+            return;
+        }
+        let slider = theme::percent_slider(ui, "Certainty", &mut self.settings.certainty, CERTAINTY_RANGE);
+        // Not at every step on the way.
+        if slider.drag_stopped() || slider.changed() && !slider.dragged() {
+            self.settings.save();
+        }
+        let note = "A line is read again if the app is less certain of one of its letters. The higher you set this, \
+            the longer it takes. Above 90\u{a0}%, clear pages can even get worse.";
+        let p = theme::palette(ui);
+        let is_high = self.settings.certainty > VERY_CERTAIN;
+        ui.label(RichText::new(note).color(if is_high { p.danger } else { p.weak }));
     }
 }

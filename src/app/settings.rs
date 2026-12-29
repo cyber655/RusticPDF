@@ -3,6 +3,7 @@
 use super::window::WindowPlace;
 use crate::scene::Granularity;
 use crate::shrink::Quality;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 pub struct Settings {
@@ -24,6 +25,10 @@ pub struct Settings {
     pub default_app_asked: String,
     /// How small the pictures were when somebody last used "Save as".
     pub picture_quality: Quality,
+    /// Whether unclear lines of scans are read once more, by a slower model.
+    pub reads_twice: bool,
+    /// A line is unclear if the app is less certain of one of its letters, in percent.
+    pub certainty: u8,
     /// Where the window was last.
     pub window: Option<WindowPlace>,
 }
@@ -41,16 +46,23 @@ impl Default for Settings {
             updates_checked: String::new(),
             default_app_asked: String::new(),
             picture_quality: Quality::Original,
+            reads_twice: true,
+            certainty: 80,
             window: None,
         }
     }
 }
+
+/// What can be chosen for [`Settings::certainty`].
+pub const CERTAINTY_RANGE: RangeInclusive<u8> = 10..=100;
 
 const PANEL_CLOSED: &str = "panel=closed";
 const NO_SEARCH_PANEL: &str = "search_panel=stays";
 const NO_ROOM: &str = "text_below=stays";
 const NO_UPDATES: &str = "updates=off";
 const NO_RECENT: &str = "recent_files=off";
+const READ_ONCE: &str = "unclear_text=read_once";
+const CERTAINTY: &str = "certainty=";
 const UPDATES_CHECKED: &str = "updates_checked=";
 const DEFAULT_APP_ASKED: &str = "default_app_asked=";
 const WINDOW: &str = "window=";
@@ -82,6 +94,7 @@ impl Settings {
         let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
         let quality = QUALITY.iter().find(|(_, name)| has(name)).map(|(q, _)| *q);
         let step = || value(QUALITY_STEP)?.parse::<u8>().ok();
+        let certainty = value(CERTAINTY).and_then(|v| v.parse().ok()).unwrap_or(Self::default().certainty);
         Self {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
@@ -91,6 +104,8 @@ impl Settings {
             make_room: !has(NO_ROOM),
             look_for_updates: !has(NO_UPDATES),
             show_recent: !has(NO_RECENT),
+            reads_twice: !has(READ_ONCE),
+            certainty: certainty.clamp(*CERTAINTY_RANGE.start(), *CERTAINTY_RANGE.end()),
             updates_checked: value(UPDATES_CHECKED).unwrap_or_default().into(),
             default_app_asked: value(DEFAULT_APP_ASKED).unwrap_or_default().into(),
             window: value(WINDOW).and_then(WindowPlace::from_text),
@@ -120,10 +135,12 @@ impl Settings {
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };
+        let unclear = if self.reads_twice { "unclear_text=read_twice" } else { READ_ONCE };
+        let scans = format!("{unclear}\n{CERTAINTY}{}", self.certainty);
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{days}\n{window}");
+        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{scans}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

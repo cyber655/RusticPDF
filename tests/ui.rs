@@ -6113,6 +6113,49 @@ fn scans_become_text_that_can_be_found_and_edited() {
 }
 
 #[test]
+fn unclear_lines_of_a_scan_are_read_twice() {
+    let mut h = open_scan("twice");
+    let page = scene(&mut h, 0);
+    let scan = Scan::of(&app(&mut h).open.as_ref().unwrap().pdf, &page).unwrap();
+    let title = |reader: Reader| {
+        let lines = scan.read(&ENGINE, &reader).unwrap();
+        let says = |l: &rusticpdf::ocr::Line| l.words.iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+        lines.into_iter().find(|l| says(l) == "Quarterly report").expect("the title is read").words.iter().map(|w| w.start).collect::<Vec<_>>()
+    };
+    let once = title(Reader::load().unwrap());
+    // No letter is that certain, so this is every line.
+    let twice = title(Reader::load().unwrap().reading_again_below(1.1).unwrap());
+    assert_eq!(once, twice, "the words stay where they are");
+}
+
+#[test]
+fn reading_scans_twice_can_be_turned_off() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-twice-{}/settings.txt", std::process::id()));
+    let mut h = start_with(None, || Settings::load_from(path.clone()));
+    let (send, _state) = app(&mut h).connect_menu();
+    send.send(Command::Settings).unwrap();
+    settle(&mut h);
+    shot(&mut h, "settings-scans");
+    let is_shown = |h: &Ui| h.query_by_label_contains("The higher you set this").is_some();
+    assert!(is_shown(&h));
+    h.get_by_label("Read unclear lines of scans twice").click();
+    h.run_steps(3);
+    assert!(!is_shown(&h));
+    let mut settings = Settings::load_from(path.clone());
+    assert!(!settings.reads_twice && settings.certainty == 80);
+    (settings.reads_twice, settings.certainty) = (true, 65);
+    settings.save();
+    let settings = Settings::load_from(path.clone());
+    assert!(settings.reads_twice && settings.certainty == 65);
+    // Somebody may have changed the file.
+    for (text, certainty) in [("certainty=3", 10), ("certainty=101", 100), ("certainty=high", 80)] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Settings::load_from(path.clone()).certainty, certainty);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn scans_on_their_side_and_upside_down_are_read_too() {
     for degrees in [90, 180, 270] {
         let mut h = open_scan(&format!("turned_{degrees}"));

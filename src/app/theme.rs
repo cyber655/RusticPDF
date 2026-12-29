@@ -6,6 +6,7 @@ use eframe::egui::{
     Frame, IntoAtoms, Margin, Pos2, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle,
     Theme, Ui, Vec2, WidgetInfo, epaint::text::VariationCoords, vec2,
 };
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 /// For what is selected on a page, so that it differs from the black lines and
@@ -459,6 +460,20 @@ pub fn slider_below(ui: &mut Ui, segments: u8, steps: u8, value: &mut u8) -> Res
     inside.visuals_mut().widgets.inactive.bg_fill = palette(ui).field_pressed;
     let slider = egui::Slider::new(value, 0..=(segments - 1) * steps);
     inside.add(slider.show_value(false).handle_shape(egui::style::HandleShape::Circle))
+}
+
+/// A slider for percents, with the number beside it. That can also be typed.
+pub fn percent_slider(ui: &mut Ui, name: &str, value: &mut u8, range: RangeInclusive<u8>) -> Response {
+    let rail = palette(ui).field_pressed;
+    ui.scope(|ui| {
+        // The rail has the same color as the handle.
+        ui.visuals_mut().widgets.inactive.bg_fill = rail;
+        ui.spacing_mut().slider_rail_height = 4.0;
+        ui.spacing_mut().slider_width = 200.0;
+        let slider = egui::Slider::new(value, range).suffix(" %").text(name).update_while_editing(false);
+        ui.add(slider.handle_shape(egui::style::HandleShape::Circle))
+    })
+    .inner
 }
 
 /// Background of a field, and its outline while it has the keyboard focus.
