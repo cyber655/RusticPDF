@@ -86,10 +86,17 @@ impl Recognition {
         self.reading.is_some() || !self.waiting.is_empty()
     }
 
-    /// The number of the page it is at.
+    /// The number of the page it is at, among those to read.
     fn at(&self) -> usize {
         self.total - self.waiting.len()
     }
+}
+
+/// Says which page could not be read, with its number in the document.
+fn unreadable(pages: &[ObjectId], id: ObjectId) -> String {
+    // It may have been deleted meanwhile.
+    let page = if pages.contains(&id) { page_numbers(pages, &HashSet::from([id])) } else { "A page".into() };
+    format!("{page} could not be read")
 }
 
 /// The page indexes for "2-6", or for several of these with commas in between. There
@@ -242,7 +249,10 @@ impl App {
         if let Some((id, version)) = work.reading {
             match work.results.try_recv() {
                 Ok(Ok(text)) => work.done.push(Page { id, version, text }),
-                Ok(Err(e)) => work.failed = Some(e.context(format!("Page {} could not be read", work.at()))),
+                Ok(Err(e)) => {
+                    let pages = self.open.as_ref().map_or(&[][..], |o| o.pdf.pages());
+                    work.failed = Some(e.context(unreadable(pages, id)));
+                }
                 Err(TryRecvError::Empty) => {
                     self.recognition = Some(work);
                     return;
@@ -396,7 +406,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::page_indexes;
+    use super::{page_indexes, unreadable};
+
+    #[test]
+    fn an_unreadable_page_has_its_number_in_the_document() {
+        let pages: Vec<lopdf::ObjectId> = (1..=9).map(|n| (n, 0)).collect();
+        assert_eq!(unreadable(&pages, (5, 0)), "Page 5 could not be read");
+        assert_eq!(unreadable(&pages, (12, 0)), "A page could not be read");
+    }
 
     #[test]
     fn pages_to_scan_can_be_typed() {
