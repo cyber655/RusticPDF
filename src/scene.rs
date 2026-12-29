@@ -995,11 +995,8 @@ impl Builder<'_> {
                 }
                 b"gs" => {
                     let doc = self.doc;
-                    let state = doc
-                        .look(&self.scene.streams[me].resources, b"ExtGState")
-                        .and_then(|o| doc.dict(o))
-                        .and_then(|d| doc.look(d, op.name_arg()?))
-                        .and_then(|o| doc.dict(o));
+                    let resources = &self.scene.streams[me].resources;
+                    let state = op.name_arg().and_then(|n| doc.resource(resources, b"ExtGState", n)).and_then(|o| doc.dict(o));
                     if state.is_some_and(|d| d.has(b"Font")) {
                         // Nameless font: rare enough to simply leave alone.
                         g.text.font = None;
@@ -1164,8 +1161,7 @@ impl Builder<'_> {
         if matches!(name, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") {
             return Paintbrush::BLACK;
         }
-        let spaces = self.doc.look(&self.scene.streams[stream].resources, b"ColorSpace").and_then(|o| self.doc.dict(o));
-        let kind = match spaces.and_then(|d| self.doc.look(d, name)) {
+        let kind = match self.doc.resource(&self.scene.streams[stream].resources, b"ColorSpace", name) {
             Some(Object::Array(a)) => name_of(a.first().map(|o| self.doc.deref(o))),
             _ => None,
         };
@@ -1208,19 +1204,13 @@ impl Builder<'_> {
                 let own = doc.look(&s.dict, b"Resources").and_then(|o| o.as_dict().ok()).cloned();
                 let resources = own.unwrap_or_else(|| self.scene.streams[me].resources.clone());
                 let mut g = g.clone();
-                if let Some(Object::Array(m)) = doc.look(&s.dict, b"Matrix") {
-                    let m: Vec<f64> = m.iter().filter_map(|o| num_of(Some(doc.deref(o)))).collect();
-                    if let [a, b, c, d, e, f] = m[..] {
-                        g.ctm = Affine::new(a, b, c, d, e, f).then(&g.ctm);
-                    }
+                if let Some([a, b, c, d, e, f]) = doc.numbers(&s.dict, b"Matrix") {
+                    g.ctm = Affine::new(a, b, c, d, e, f).then(&g.ctm);
                 }
-                if let Some(Object::Array(b)) = doc.look(&s.dict, b"BBox") {
-                    let b: Vec<f64> = b.iter().filter_map(|o| num_of(Some(doc.deref(o)))).collect();
-                    if let [x0, y0, x1, y1] = b[..] {
-                        let mut bounds = Bounds::EMPTY;
-                        bounds.add(&quad_of(&g.ctm, x0, y0, x1, y1));
-                        g.clip = g.clip.intersect(&bounds);
-                    }
+                if let Some([x0, y0, x1, y1]) = doc.numbers(&s.dict, b"BBox") {
+                    let mut bounds = Bounds::EMPTY;
+                    bounds.add(&quad_of(&g.ctm, x0, y0, x1, y1));
+                    g.clip = g.clip.intersect(&bounds);
                 }
                 self.stream(data, resources, Some(OpRef { stream: me, op: oi }), id, g, depth + 1);
             }

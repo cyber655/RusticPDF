@@ -287,8 +287,7 @@ pub fn sharpness(pdf: &Pdf, scene: &Scene, at: Option<Point>) -> f64 {
     let (page_w, page_h) = scene.page_box.size();
     let of_picture = |(i, p): (usize, &crate::scene::Picture)| {
         let ctx = &scene.streams[p.stream];
-        let all = pdf.doc.look(&ctx.resources, b"XObject").and_then(|o| pdf.doc.dict(o))?;
-        let picture = pdf.doc.look(all, ctx.ops[p.op].name_arg()?).and_then(|o| pdf.doc.dict(o))?;
+        let picture = pdf.doc.resource(&ctx.resources, b"XObject", ctx.ops[p.op].name_arg()?).and_then(|o| pdf.doc.dict(o))?;
         let width = num_of(pdf.doc.look(picture, b"Width"))?;
         let is_meant = match at {
             Some(at) => quad_contains(&scene.quad(&Selection::Picture(i)), at, 0.0),

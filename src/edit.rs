@@ -2827,9 +2827,7 @@ fn assemble(pdf: &mut Pdf, scene: &Scene, mut edits: StreamEdits, content: Conte
 /// A form shows nothing outside its box, so that has to include what was moved.
 fn grow_box(pdf: &Pdf, form: &mut Dictionary, ctx: &StreamCtx, reach: &Bounds) {
     let Some(inverse) = ctx.base.invert() else { return };
-    let Some(Object::Array(old)) = pdf.doc.look(form, b"BBox") else { return };
-    let n: Vec<f64> = old.iter().filter_map(|o| num_of(Some(pdf.doc.deref(o)))).collect();
-    let [x0, y0, x1, y1] = n[..] else { return };
+    let Some([x0, y0, x1, y1]) = pdf.doc.numbers(form, b"BBox") else { return };
     let mut all = Bounds::EMPTY;
     all.add(&[(x0, y0), (x1, y1)]);
     let before = all;

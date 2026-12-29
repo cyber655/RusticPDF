@@ -27,6 +27,10 @@ pub trait Resolve {
     fn deref<'a>(&'a self, o: &'a Object) -> &'a Object;
     fn look<'a>(&'a self, d: &'a Dictionary, key: &[u8]) -> Option<&'a Object>;
     fn dict<'a>(&'a self, o: &'a Object) -> Option<&'a Dictionary>;
+    /// The numbers of a list, such as the sides of an area. `None` if there are more or fewer.
+    fn numbers<const N: usize>(&self, d: &Dictionary, key: &[u8]) -> Option<[f64; N]>;
+    /// What the content of a page means by a name.
+    fn resource<'a>(&'a self, resources: &'a Dictionary, category: &[u8], name: &[u8]) -> Option<&'a Object>;
     fn stream_data(&self, o: &Object) -> Option<Vec<u8>>;
     /// How a stream with this dictionary is packed, for [`unpacked`].
     fn filters(&self, d: &Dictionary) -> Dictionary;
@@ -50,6 +54,17 @@ impl Resolve for Document {
             Object::Stream(s) => Some(&s.dict),
             _ => None,
         }
+    }
+
+    fn numbers<const N: usize>(&self, d: &Dictionary, key: &[u8]) -> Option<[f64; N]> {
+        let Object::Array(all) = self.look(d, key)? else { return None };
+        let all: Vec<f64> = all.iter().filter_map(|o| num_of(Some(self.deref(o)))).collect();
+        all.try_into().ok()
+    }
+
+    fn resource<'a>(&'a self, resources: &'a Dictionary, category: &[u8], name: &[u8]) -> Option<&'a Object> {
+        let all = self.look(resources, category).and_then(|o| self.dict(o))?;
+        self.look(all, name)
     }
 
     /// `None` if it is no stream or cannot be unpacked.
@@ -449,9 +464,7 @@ impl Pdf {
     pub fn page_box(&self, id: ObjectId) -> PageBox {
         let page = self.page_dict(id);
         let rect = |key: &[u8]| -> Option<[f64; 4]> {
-            let Object::Array(a) = self.doc.look(page, key)? else { return None };
-            let v: Vec<f64> = a.iter().filter_map(|o| num_of(Some(self.doc.deref(o)))).collect();
-            let [a, b, c, d] = v[..] else { return None };
+            let [a, b, c, d] = self.doc.numbers(page, key)?;
             let r = [a.min(c), b.min(d), a.max(c), b.max(d)];
             (r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0).then_some(r)
         };
@@ -1178,9 +1191,7 @@ impl<'a> Copier<'a> {
     /// PDFium draws every tile of a pattern. If they are almost on top of each
     /// other, that would go on for hours, and nothing else could be drawn.
     fn widen_steps(&self, tile: &Dictionary, copy: &mut Dictionary) {
-        let Some(Object::Array(sides)) = self.src.look(tile, b"BBox") else { return };
-        let sides: Vec<f64> = sides.iter().filter_map(|o| num_of(Some(self.src.deref(o)))).collect();
-        let [x0, y0, x1, y1] = sides[..] else { return };
+        let Some([x0, y0, x1, y1]) = self.src.numbers(tile, b"BBox") else { return };
         for (key, size) in [(&b"XStep"[..], x1 - x0), (b"YStep", y1 - y0)] {
             let least = MIN_TILE_STEP * size.abs();
             if let Some(step) = num_of(self.src.look(tile, key)).filter(|s| s.abs() < least) {

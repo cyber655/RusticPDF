@@ -5,7 +5,7 @@
 //! All positions are in the coordinates of the edited line: x along its
 //! baseline, y upwards. "Below" therefore works for turned pages as well.
 
-use crate::document::{Pdf, Resolve, num_of};
+use crate::document::{Pdf, Resolve};
 use crate::flow::piece;
 use crate::geom::{Affine, Point, Quad, quad_center, quad_contains};
 use crate::scene::{Bounds, Line, OpRef, Picture, Scene};
@@ -248,10 +248,8 @@ impl<'a> Page<'a> {
         }
         self.items.extend(found.into_iter().filter(|(s, _)| open[*s]).map(|(_, item)| item));
         for (i, (_, dict)) in annotations(pdf, scene).iter().enumerate() {
-            let rect = dict.as_ref().and_then(|d| pdf.doc.look(d, b"Rect")).and_then(|r| r.as_array().ok());
-            let Some(rect) = rect else { continue };
-            let n: Vec<f64> = rect.iter().filter_map(|o| num_of(Some(pdf.doc.deref(o)))).collect();
-            let [x0, y0, x1, y1] = n[..] else { continue };
+            let rect = dict.as_ref().and_then(|d| pdf.doc.numbers(d, b"Rect"));
+            let Some([x0, y0, x1, y1]) = rect else { continue };
             let area = seen_from(&self.inverse, &Bounds { x0, y0, x1, y1 }.corners());
             self.items.push(Item { element: Element::Annotation(i), area });
         }

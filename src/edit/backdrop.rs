@@ -98,8 +98,8 @@ fn order(scene: &Scene, mut stream: usize, op: usize) -> Vec<usize> {
 
 fn is_bilevel(pdf: &Pdf, scene: &Scene, picture: &Picture) -> bool {
     let ctx = &scene.streams[picture.stream];
-    let all = pdf.doc.look(&ctx.resources, b"XObject").and_then(|o| pdf.doc.dict(o));
-    let dict = ctx.ops[picture.op].name_arg().and_then(|n| pdf.doc.look(all?, n)).and_then(|o| pdf.doc.dict(o));
+    let name = ctx.ops[picture.op].name_arg();
+    let dict = name.and_then(|n| pdf.doc.resource(&ctx.resources, b"XObject", n)).and_then(|o| pdf.doc.dict(o));
     dict.is_some_and(|d| {
         let is_stencil = matches!(pdf.doc.look(d, b"ImageMask"), Some(Object::Boolean(true)));
         is_stencil || num_of(pdf.doc.look(d, b"BitsPerComponent")) == Some(1.0)

@@ -146,8 +146,7 @@ fn owner(pdf: &Pdf, widget: ObjectId) -> ObjectId {
 }
 
 fn rect(pdf: &Pdf, dict: &Dictionary) -> Option<Bounds> {
-    let n: Vec<f64> = pdf.doc.look(dict, b"Rect")?.as_array().ok()?.iter().filter_map(|o| num_of(Some(pdf.doc.deref(o)))).collect();
-    let [x0, y0, x1, y1] = n[..] else { return None };
+    let [x0, y0, x1, y1] = pdf.doc.numbers(dict, b"Rect")?;
     let area = Bounds { x0: x0.min(x1), y0: y0.min(y1), x1: x0.max(x1), y1: y0.max(y1) };
     (area.x1 - area.x0 > 0.5 && area.y1 - area.y0 > 0.5).then_some(area)
 }

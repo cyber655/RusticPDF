@@ -264,16 +264,11 @@ fn is_text_op(name: &[u8]) -> bool {
     matches!(name, b"Tj" | b"TJ" | b"'" | b"\"" | b"Td" | b"TD" | b"Tm" | b"T*" | b"BT" | b"ET")
 }
 
-fn resource<'a>(pdf: &'a Pdf, resources: &'a Dictionary, category: &[u8], name: &[u8]) -> Option<&'a Object> {
-    let all = pdf.doc.look(resources, category).and_then(|o| pdf.doc.dict(o))?;
-    pdf.doc.look(all, name)
-}
-
 /// Whether the content uses a pattern that repeats a drawing, and that drawing
 /// could tell something.
 fn has_telling_pattern(pdf: &Pdf, ctx: &StreamCtx) -> bool {
     ctx.ops.iter().filter(|op| matches!(&op.name[..], b"scn" | b"SCN")).any(|op| {
-        let pattern = op.name_arg().and_then(|n| resource(pdf, &ctx.resources, b"Pattern", n));
+        let pattern = op.name_arg().and_then(|n| pdf.doc.resource(&ctx.resources, b"Pattern", n));
         // The other kind is a gradient.
         pattern.is_some_and(|p| matches!(p, Object::Stream(_)) && !is_plain(pdf, p, 0))
     })
@@ -282,19 +277,12 @@ fn has_telling_pattern(pdf: &Pdf, ctx: &StreamCtx) -> bool {
 /// Whether a mask that starts here is in the area and could tell something. It
 /// is a drawing of its own that decides what can be seen of the page.
 fn is_telling_mask(pdf: &Pdf, ctx: &StreamCtx, name: &[u8], ctm: &Affine, area: &Bounds) -> bool {
-    let state = resource(pdf, &ctx.resources, b"ExtGState", name).and_then(|o| pdf.doc.dict(o));
+    let state = pdf.doc.resource(&ctx.resources, b"ExtGState", name).and_then(|o| pdf.doc.dict(o));
     let Some(Object::Dictionary(mask)) = state.and_then(|s| pdf.doc.look(s, b"SMask")) else { return false };
     let Some(group @ Object::Stream(form)) = pdf.doc.look(mask, b"G") else { return true };
-    let numbers = |key: &[u8]| -> Vec<f64> {
-        let all = pdf.doc.look(&form.dict, key).and_then(|o| o.as_array().ok());
-        all.into_iter().flatten().filter_map(|o| num_of(Some(pdf.doc.deref(o)))).collect()
-    };
-    let matrix = if let [a, b, c, d, e, f] = numbers(b"Matrix")[..] { Affine::new(a, b, c, d, e, f) } else { Affine::IDENTITY };
-    let is_elsewhere = if let [x0, y0, x1, y1] = numbers(b"BBox")[..] {
-        !overlaps(&quad_of(&matrix.then(ctm), x0, y0, x1, y1), area)
-    } else {
-        false
-    };
+    let matrix = pdf.doc.numbers(&form.dict, b"Matrix").map_or(Affine::IDENTITY, |[a, b, c, d, e, f]| Affine::new(a, b, c, d, e, f));
+    let sides = pdf.doc.numbers(&form.dict, b"BBox");
+    let is_elsewhere = sides.is_some_and(|[x0, y0, x1, y1]| !overlaps(&quad_of(&matrix.then(ctm), x0, y0, x1, y1), area));
     !is_elsewhere && !is_plain(pdf, group, 0)
 }
 
@@ -305,7 +293,7 @@ fn is_plain(pdf: &Pdf, drawing: &Object, depth: usize) -> bool {
     let has_mask = |s: &Object| pdf.doc.dict(s).and_then(|d| pdf.doc.look(d, b"SMask")).is_some_and(|m| pdf.doc.dict(m).is_some());
     let mut pieces = 0;
     parse(&data).iter().all(|op| {
-        let used = |category: &[u8]| resource(pdf, resources?, category, op.name_arg()?);
+        let used = |category: &[u8]| pdf.doc.resource(resources?, category, op.name_arg()?);
         match &op.name[..] {
             b"Tj" | b"TJ" | b"'" | b"\"" | b"BI" => false,
             b"Do" => used(b"XObject").is_none_or(|o| {
@@ -403,7 +391,7 @@ fn plain_marks(pdf: &Pdf, ctx: &StreamCtx) -> Vec<(usize, Vec<u8>)> {
                 digits.map(|d| d.map(|b| *b as char).collect::<String>()).filter(|d| !d.is_empty())
             }
             Token::Name(name) => {
-                let found = resource(pdf, &ctx.resources, b"Properties", name).and_then(|o| pdf.doc.dict(o));
+                let found = pdf.doc.resource(&ctx.resources, b"Properties", name).and_then(|o| pdf.doc.dict(o));
                 // Layers have no such text, and are needed.
                 let Some(dict) = found.filter(|d| DESCRIPTIONS.iter().any(|k| d.has(k))) else { continue };
                 num_of(pdf.doc.look(dict, b"MCID")).map(|n| (n as i64).to_string())
@@ -427,7 +415,7 @@ fn plain_marks(pdf: &Pdf, ctx: &StreamCtx) -> Vec<(usize, Vec<u8>)> {
 /// A copy of a picture with the area blacked out. `None` if that is not possible.
 fn blackened(pdf: &mut Pdf, ctx: &StreamCtx, op: usize, matrix: &Affine, area: &Bounds, engine: &Engine) -> Result<Option<ObjectId>> {
     let op = &ctx.ops[op];
-    let Some(Object::Stream(old)) = op.name_arg().filter(|_| op.name == b"Do").and_then(|n| resource(pdf, &ctx.resources, b"XObject", n)) else {
+    let Some(Object::Stream(old)) = op.name_arg().filter(|_| op.name == b"Do").and_then(|n| pdf.doc.resource(&ctx.resources, b"XObject", n)) else {
         return Ok(None);
     };
     let old = old.clone();
@@ -686,9 +674,8 @@ fn remove_annotations(pdf: &mut Pdf, page: ObjectId, area: &Bounds) {
     }
     let all = pdf.doc.look(&dict, b"Annots").and_then(|o| o.as_array().ok()).cloned().unwrap_or_default();
     let is_covered = |o: &Object| {
-        let rect = pdf.doc.dict(o).and_then(|d| pdf.doc.look(d, b"Rect")).and_then(|r| r.as_array().ok());
-        let n: Vec<f64> = rect.into_iter().flatten().filter_map(|o| num_of(Some(pdf.doc.deref(o)))).collect();
-        let [x0, y0, x1, y1] = n[..] else { return false };
+        let rect = pdf.doc.dict(o).and_then(|d| pdf.doc.numbers(d, b"Rect"));
+        let Some([x0, y0, x1, y1]) = rect else { return false };
         let mut b = Bounds::EMPTY;
         b.add(&[(x0, y0), (x1, y1)]);
         meets(&b, area)
