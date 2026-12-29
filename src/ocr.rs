@@ -39,6 +39,10 @@ const BATCH_WIDTH: usize = 8192;
 const LIGHT_LETTERS: f32 = 30.0;
 /// Below this, it is more likely a part of a photo than text.
 const MIN_CONFIDENCE: f32 = 0.5;
+/// Small signs behind a word are left out if it is at least that likely that there is nothing.
+/// Real ones are mostly below 0.1, and those that are none between 0.2 and 0.5.
+const MAYBE_NOTHING: f32 = 0.2;
+const SMALL_SIGNS: &str = ".,:;-_";
 /// So many clear letters are enough to know that a page is upright, if there are not
 /// many unclear ones: they are at least this part of all. The model is quite sure of what
 /// it reads upside down, too: up to 0.85 there, but mostly more than 0.9 in upright text.
@@ -229,6 +233,7 @@ impl Reader {
         let letter = |number: usize| self.alphabet.get(number.checked_sub(2)?).copied();
         let steps = scores.size(0) as f64;
         let (letters, confidence) = letters_in(scores, letter)?;
+        let letters = without_doubtful_signs(letters);
         let words = words_of(&letters);
         if words.is_empty() {
             return None;
@@ -246,7 +251,8 @@ impl Reader {
 }
 
 /// The letters that a model saw from left to right, and how certain it was on average.
-/// `letter` tells what its numbers mean, and nothing for those that are no letter.
+/// `letter` tells what its numbers mean, and nothing for those that are no letter. The
+/// first one always is none.
 fn letters_in(scores: NdTensorView<f32, 2>, letter: impl Fn(usize) -> Option<&'static str>) -> Option<(Vec<Letter>, f32)> {
     let steps = scores.size(0);
     let mut letters: Vec<Letter> = vec![];
@@ -256,14 +262,16 @@ fn letters_in(scores: NdTensorView<f32, 2>, letter: impl Fn(usize) -> Option<&'s
         let row = scores.slice(step);
         let (best, top) = row.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let certainty = 1.0 / row.iter().map(|v| (v - top).exp()).sum::<f32>();
+        let nothing = (row[[0]] - top).exp() * certainty;
         confidence += certainty;
         if let Some(text) = letter(best) {
             if before == Some(best) {
                 let last = letters.last_mut()?;
                 last.steps.end = step + 1;
                 last.certainty = last.certainty.max(certainty);
+                last.nothing = last.nothing.min(nothing);
             } else {
-                letters.push(Letter { text, steps: step..step + 1, certainty });
+                letters.push(Letter { text, steps: step..step + 1, certainty, nothing });
             }
         }
         before = Some(best);
@@ -305,6 +313,20 @@ struct Letter {
     steps: Range<usize>,
     /// From 0 to 1, where it is seen best.
     certainty: f32,
+    /// How likely there is no letter at all, in the same way.
+    nothing: f32,
+}
+
+/// Leave out small signs behind words that may just as well be nothing. The model often
+/// sees some at the end of a line, above all in a gray row of a table.
+fn without_doubtful_signs(letters: Vec<Letter>) -> Vec<Letter> {
+    let is_space = |l: Option<&Letter>| l.is_none_or(|l| l.text.trim().is_empty());
+    let is_kept = |i: usize| {
+        let is_behind_word = i > 0 && !is_space(letters.get(i - 1)) && is_space(letters.get(i + 1));
+        !is_behind_word || !SMALL_SIGNS.contains(letters[i].text) || letters[i].nothing < MAYBE_NOTHING
+    };
+    let is_kept: Vec<bool> = (0..letters.len()).map(is_kept).collect();
+    letters.into_iter().zip(is_kept).filter(|(_, is_kept)| *is_kept).map(|(l, _)| l).collect()
 }
 
 /// How certain the least certain letter or digit is. Other signs do not count: the model is
@@ -674,17 +696,29 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gray, Letter, certainty_of, whiten};
+    use super::{Gray, Letter, certainty_of, whiten, without_doubtful_signs};
 
     #[test]
     fn only_unclear_letters_and_digits_make_a_word_unclear() {
         let word = |letters: &[(&'static str, f32)]| {
-            let letters: Vec<Letter> = letters.iter().map(|(text, certainty)| Letter { text, steps: 0..1, certainty: *certainty }).collect();
+            let letters: Vec<Letter> = letters.iter().map(|(text, certainty)| Letter { text, steps: 0..1, certainty: *certainty, nothing: 0.0 }).collect();
             certainty_of(&letters)
         };
         assert_eq!(word(&[("C", 0.9), ("O", 0.6), ("0", 0.7)]), 0.6);
         assert_eq!(word(&[("r", 0.9), ("’", 0.3), ("s", 1.0)]), 0.9);
         assert_eq!(word(&[("■", 0.4)]), 1.0);
+    }
+
+    #[test]
+    fn small_signs_that_may_be_nothing_are_left_out() {
+        let read = |letters: &[(&'static str, f32)]| -> String {
+            let letter = |(text, nothing): &(&'static str, f32)| Letter { text, steps: 0..1, certainty: 0.5, nothing: *nothing };
+            without_doubtful_signs(letters.iter().map(letter).collect()).iter().map(|l| l.text).collect()
+        };
+        assert_eq!(read(&[(".", 0.0), ("C", 0.0), ("O", 0.0), (":", 0.4)]), ".CO");
+        assert_eq!(read(&[("C", 0.0), (":", 0.4), (" ", 0.0), ("F", 0.0), (".", 0.1)]), "C F.");
+        assert_eq!(read(&[("a", 0.0), (".", 0.4), ("b", 0.0), (" ", 0.0), ("-", 0.4)]), "a.b -", "not behind a word");
+        assert_eq!(read(&[("%", 0.0), (")", 0.4)]), "%)");
     }
 
     #[test]
