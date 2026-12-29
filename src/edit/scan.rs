@@ -805,10 +805,13 @@ impl Typical {
     /// Whether a line is bold, though most others are not.
     fn is_too_thick(&self, normal: &Look, bold: &Look) -> bool {
         let wanted = f64::from(normal.ink / bold.ink);
-        let is_thick = f64::from(normal.ink) / self.ink > 1.0 + 0.6 * (wanted - 1.0).max(0.2);
+        let is_thicker = |part: f64| f64::from(normal.ink) / self.ink > 1.0 + part * (wanted - 1.0).max(0.2);
+        if self.error < SIMILAR && bold.error < SIMILAR.min(normal.error) && is_thicker(0.3) {
+            return true;
+        }
         // If the page really has this font, bold letters also have the shape of the bold one.
         let has_shape = self.error > SIMILAR || bold.error < 1.5 * normal.error;
-        normal.error > SIMILAR / 2.0 && normal.size > 0.85 * self.size && is_thick && has_shape
+        normal.error > SIMILAR / 2.0 && normal.size > 0.85 * self.size && is_thicker(0.6) && has_shape
     }
 }
 
@@ -1900,6 +1903,10 @@ mod tests {
         let known = Typical { ink: 1.05, size: 10.0, error: 0.04 };
         assert!(known.is_too_thick(&look(1.37, 0.2), &look(0.99, 0.28)));
         assert!(!known.is_too_thick(&look(1.31, 0.17), &look(1.03, 0.39)));
+        // Less is enough if it even fits better.
+        let blurred = Typical { ink: 1.14, ..known };
+        assert!(blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.029)));
+        assert!(!blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.08)));
         // The letters say nothing if it is just a similar font.
         let similar = Typical { error: 0.3, ..known };
         assert!(similar.is_too_thick(&look(1.42, 0.22), &look(1.09, 0.53)));
