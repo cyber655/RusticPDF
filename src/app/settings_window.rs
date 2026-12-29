@@ -85,7 +85,7 @@ impl App {
     }
 
     fn scan_settings(&mut self, ui: &mut Ui) {
-        if theme::checkbox(ui, &mut self.settings.reads_twice, "Read unclear lines of scans twice").changed() {
+        if theme::checkbox(ui, &mut self.settings.reads_twice, "Read unclear words of scans twice").changed() {
             self.settings.save();
         }
         ui.weak("Finds more of the text in bad scans, but they take several times as long.");
@@ -97,7 +97,7 @@ impl App {
         if slider.drag_stopped() || slider.changed() && !slider.dragged() {
             self.settings.save();
         }
-        let note = "A line is read again if the app is less certain of one of its letters. The higher you set this, \
+        let note = "A word is read again if the app is less certain of one of its letters. The higher you set this, \
             the longer it takes. Above 90\u{a0}%, clear pages can even get worse.";
         let p = theme::palette(ui);
         let is_high = self.settings.certainty > VERY_CERTAIN;

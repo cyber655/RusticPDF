@@ -1,10 +1,12 @@
-//! Reads lines once more in which the fast models were not sure of every letter.
+//! Reads words once more if the fast models were not sure of one of their letters.
 //!
 //! Uses a model of OpenOCRv2 (<https://huggingface.co/Yesianrohn/OpenOCRv2-CPU>, Apache
-//! license). It knows worn and blurred letters better, but it is much slower, and not
-//! better at clear ones. The lines are still found by the fast models.
+//! license). It knows worn and blurred letters better, but it is much slower. It is not
+//! better at clear ones, leaves out spaces, and does not care which quotation marks and
+//! dashes it sees. So it reads whole lines, but only changes the unclear words in them.
+//! The lines are still found by the fast models.
 
-use super::{Gray, Line, MIN_CONFIDENCE, Point, Word, letters_in, words_of};
+use super::{Gray, Line, MIN_CONFIDENCE, Word, letters_in};
 use anyhow::{Context, Result};
 use rten::Model;
 use rten_tensor::NdTensor;
@@ -31,7 +33,7 @@ pub(super) struct SecondReader {
     known: HashSet<char>,
     /// The letters that the fast model knows.
     expected: HashSet<char>,
-    /// Lines with a letter that is less certain are read again, from 0 to 1.
+    /// Words with a letter that is less certain are read again, from 0 to 1.
     limit: f32,
 }
 
@@ -49,42 +51,45 @@ impl SecondReader {
         })
     }
 
-    /// Reads the unclear ones of these lines again. They have to be upright.
+    /// Reads the unclear words of these lines again. They have to be upright.
     pub(super) fn correct(&self, page: &Gray, lines: &mut [Line]) -> Result<()> {
-        for line in lines.iter_mut().filter(|l| l.weakest < self.limit) {
-            if let Some((words, confidence)) = self.read(page, line)? {
-                (line.words, line.confidence) = (words, confidence);
+        for line in lines {
+            // From the last one on, because one word can become several.
+            for part in parts_of(line).into_iter().rev() {
+                let is_unclear = line.words[part.clone()].iter().any(|w| w.certainty < self.limit);
+                if is_unclear && let Some(text) = self.read_part(page, line, part.clone())? {
+                    let words = self.corrected(&line.words[part.clone()], &text);
+                    line.words.splice(part, words);
+                }
             }
         }
         Ok(())
     }
 
-    /// Returns nothing if the first reading is more likely to be right.
-    fn read(&self, page: &Gray, line: &Line) -> Result<Option<(Vec<Word>, f32)>> {
-        let [start, end] = line.ends();
-        // Letters that this model does not know would get lost, such as "²".
-        if end.0 - start.0 < 1.0 || !only_has(&line.words, &self.known) {
-            return Ok(None);
-        }
-        let parts = parts_of(line);
-        let (mut words, mut confidence) = (vec![], 0.0);
-        for part in &parts {
-            let Some((read, sure)) = self.read_part(page, line, part.clone())? else { return Ok(None) };
-            words.extend(read);
-            confidence += sure / parts.len() as f32;
-        }
+    /// Some words, with the unclear ones as this model has read them.
+    fn corrected(&self, words: &[Word], text: &str) -> Vec<Word> {
+        let new = matched(words, text);
+        let word = |(old, new): (&Word, &String)| if self.is_better(old, new) { divided(old, new) } else { vec![old.clone()] };
+        words.iter().zip(&new).flat_map(word).collect()
+    }
+
+    fn is_better(&self, old: &Word, new: &str) -> bool {
+        let only_has = |text: &str, letters: &HashSet<char>| text.chars().all(|c| letters.contains(&c) || c == ' ');
         // It also knows Chinese, and sees that in dirt.
-        let is_likely = confidence >= MIN_CONFIDENCE && only_has(&words, &self.expected);
-        Ok(is_likely.then_some((words, confidence)))
+        let can_be_right = only_has(&old.text, &self.known) && only_has(new, &self.expected);
+        old.certainty < self.limit && can_be_right && !plain(new).is_empty() && plain(new) != plain(&old.text)
     }
 
     /// Reads some of the words of a line.
-    fn read_part(&self, page: &Gray, line: &Line, part: Range<usize>) -> Result<Option<(Vec<Word>, f32)>> {
-        let old = &line.words[part.clone()];
+    fn read_part(&self, page: &Gray, line: &Line, part: Range<usize>) -> Result<Option<String>> {
+        let [start, end] = line.ends();
+        if end.0 - start.0 < 1.0 {
+            return Ok(None);
+        }
         let front = if part.start == 0 { FRONT } else { BETWEEN };
-        let from = old[0].start.0 - front * line.height;
-        let last = old[old.len() - 1].end;
-        let to = line.words.get(part.end).map_or(last.0 + BEHIND * line.height, |next| next.start.0 - BETWEEN * line.height);
+        let from = line.words[part.start].start.0 - front * line.height;
+        let last = line.words[part.end - 1].end.0;
+        let to = line.words.get(part.end).map_or(last + BEHIND * line.height, |next| next.start.0 - BETWEEN * line.height);
         let picture = cut(page, line, from, to);
         let mut input = NdTensor::<f32, 4>::zeros([1, 3, LINE_HEIGHT, picture.width]);
         for (at, value) in picture.pixels.iter().enumerate() {
@@ -95,30 +100,76 @@ impl SecondReader {
         let (ids, out) = (self.model.input_ids(), self.model.output_ids());
         let [scores] = self.model.run_n(vec![(ids[0], input.into())], [out[0]], None)?;
         let scores: NdTensor<f32, 3> = scores.try_into()?;
-        let steps = scores.size(1) as f64;
         // The first number stands for no letter.
         let letter = |number: usize| self.alphabet.get(number.checked_sub(1)?).copied();
-        let Some((letters, confidence)) = letters_in(scores.slice(0), letter) else { return Ok(None) };
-        let read = words_of(&letters);
-        if read.is_empty() {
-            return Ok(None);
-        }
-        // The fast model tells more exactly where words start. Only if this one divides the
-        // text into others, its own places are needed.
-        let mut starts: Vec<Point> = if read.len() == old.len() {
-            old.iter().map(|w| w.start).collect()
-        } else {
-            read.iter().map(|(_, place)| line.lower_edge(from + (to - from) * place.start / steps)).collect()
-        };
-        starts[0] = old[0].start;
-        let end = |i: usize| starts.get(i + 1).copied().unwrap_or(last);
-        let words = read.into_iter().enumerate().map(|(i, (text, _))| Word { text, start: starts[i], end: end(i) });
-        Ok(Some((words.collect(), confidence)))
+        let read = letters_in(scores.slice(0), letter).filter(|(_, confidence)| *confidence >= MIN_CONFIDENCE);
+        Ok(read.map(|(letters, _)| letters.iter().map(|l| l.text).collect()))
     }
 }
 
-fn only_has(words: &[Word], letters: &HashSet<char>) -> bool {
-    words.iter().flat_map(|w| w.text.chars()).all(|c| letters.contains(&c))
+/// Without the signs that this model does not tell apart.
+fn plain(text: &str) -> String {
+    text.trim().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect()
+}
+
+/// What another reading of the same words says in place of each of them. It is found by
+/// turning one text into the other with as few changes as possible.
+fn matched(words: &[Word], text: &str) -> Vec<String> {
+    // Each letter with the number of its word. A space belongs to the word before it.
+    let letters = |(i, w): (usize, &Word)| w.text.chars().chain([' ']).map(move |c| (i, c)).collect::<Vec<_>>();
+    let mut old: Vec<(usize, char)> = words.iter().enumerate().flat_map(letters).collect();
+    old.pop();
+    let new: Vec<char> = text.trim().chars().collect();
+    // Leaving one out and adding the other is cheaper than turning a space into a letter.
+    let change = |a: char, b: char| if a == b { 0 } else if a == ' ' || b == ' ' { 3 } else { 1 };
+    // How many changes the rest of both takes, from each place on.
+    let mut rest = vec![vec![0; new.len() + 1]; old.len() + 1];
+    for i in (0..=old.len()).rev() {
+        for j in (0..=new.len()).rev() {
+            rest[i][j] = match (old.get(i), new.get(j)) {
+                (Some((_, a)), Some(b)) => (rest[i + 1][j + 1] + change(*a, *b)).min(rest[i + 1][j] + 1).min(rest[i][j + 1] + 1),
+                _ => old.len() - i + new.len() - j,
+            };
+        }
+    }
+    let mut out = vec![String::new(); words.len()];
+    let (mut i, mut j) = (0, 0);
+    while j < new.len() {
+        match old.get(i) {
+            Some((word, a)) if rest[i][j] == rest[i + 1][j + 1] + change(*a, new[j]) => {
+                if *a != ' ' {
+                    out[*word].push(new[j]);
+                }
+                (i, j) = (i + 1, j + 1);
+            }
+            Some(_) if rest[i][j] == rest[i + 1][j] + 1 => i += 1,
+            at => {
+                out[at.map_or(words.len() - 1, |(word, _)| *word)].push(new[j]);
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A word with another text. If that has spaces, it becomes several words.
+fn divided(old: &Word, text: &str) -> Vec<Word> {
+    let count = text.trim().chars().count() as f64;
+    let at = |letter: usize| {
+        let along = |a: f64, b: f64| a + (b - a) * letter as f64 / count;
+        (along(old.start.0, old.end.0), along(old.start.1, old.end.1))
+    };
+    let mut from = 0;
+    let mut words = text.trim().split(' ').peekable();
+    let mut out = vec![];
+    while let Some(word) = words.next() {
+        let to = from + word.chars().count() + usize::from(words.peek().is_some());
+        if !word.is_empty() {
+            out.push(Word { text: word.into(), start: at(from), end: at(to), certainty: old.certainty });
+        }
+        from = to;
+    }
+    out
 }
 
 /// Which words of a line are read together, because all of them would be too long.
@@ -151,22 +202,44 @@ fn cut(page: &Gray, line: &Line, from: f64, to: f64) -> Gray {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, Word, parts_of};
+    use super::{Line, Word, divided, matched, parts_of};
+
+    fn line(words: &[(&str, f64)]) -> Line {
+        let mut x = 5.0;
+        let word = |(text, width): &(&str, f64)| {
+            let start = (x, 50.0);
+            x += width;
+            Word { text: (*text).into(), start, end: (x, 50.0), certainty: 1.0 }
+        };
+        Line { words: words.iter().map(word).collect(), height: 10.0, confidence: 1.0 }
+    }
 
     #[test]
     fn long_lines_are_divided_between_words() {
-        let line = |widths: &[f64]| {
-            let mut x = 5.0;
-            let word = |width: &f64| {
-                let start = (x, 50.0);
-                x += width;
-                Word { text: "word".into(), start, end: (x, 50.0) }
-            };
-            Line { words: widths.iter().map(word).collect(), height: 10.0, confidence: 1.0, weakest: 0.5 }
-        };
+        let parts = |widths: &[f64]| parts_of(&line(&widths.iter().map(|w| ("word", *w)).collect::<Vec<_>>()));
         // About 240 fit.
-        assert_eq!(parts_of(&line(&[100.0, 100.0])), [0..2]);
-        assert_eq!(parts_of(&line(&[100.0, 100.0, 100.0, 100.0, 100.0])), [0..2, 2..4, 4..5]);
-        assert_eq!(parts_of(&line(&[900.0, 100.0])), [0..1, 1..2], "a word is never divided");
+        assert_eq!(parts(&[100.0, 100.0]), [0..2]);
+        assert_eq!(parts(&[100.0, 100.0, 100.0, 100.0, 100.0]), [0..2, 2..4, 4..5]);
+        assert_eq!(parts(&[900.0, 100.0]), [0..1, 1..2], "a word is never divided");
+    }
+
+    #[test]
+    fn each_word_gets_what_the_second_reading_says_there() {
+        let matched = |old: &str, new: &str| {
+            let words: Vec<(&str, f64)> = old.split(' ').map(|w| (w, 10.0)).collect();
+            matched(&line(&words).words, new)
+        };
+        assert_eq!(matched("das ist aicht oneinander", "das ist nicht voneinander"), ["das", "ist", "nicht", "voneinander"]);
+        // It leaves out spaces, and signs that it does not know.
+        assert_eq!(matched("■ Uniper STOXX MDAX", "UnperSTOXXMDAX"), ["", "Unper", "STOXX", "MDAX"]);
+        assert_eq!(matched("ist aufder Seite", "ist auf der Seite"), ["ist", "auf der", "Seite"]);
+        assert_eq!(matched("a b", ""), ["", ""]);
+    }
+
+    #[test]
+    fn a_word_that_was_two_is_divided() {
+        let words = divided(&line(&[("aufder", 70.0)]).words[0], "auf der");
+        let places: Vec<(&str, f64, f64)> = words.iter().map(|w| (&w.text[..], w.start.0, w.end.0)).collect();
+        assert_eq!(places, [("auf", 5.0, 45.0), ("der", 45.0, 75.0)]);
     }
 }

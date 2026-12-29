@@ -6156,7 +6156,7 @@ fn scans_become_text_that_can_be_found_and_edited() {
 }
 
 #[test]
-fn unclear_lines_of_a_scan_are_read_twice() {
+fn unclear_words_of_a_scan_are_read_twice() {
     let mut h = open_scan("twice");
     let page = scene(&mut h, 0);
     let scan = Scan::of(&app(&mut h).open.as_ref().unwrap().pdf, &page).unwrap();
@@ -6166,7 +6166,7 @@ fn unclear_lines_of_a_scan_are_read_twice() {
         lines.into_iter().find(|l| says(l) == "Quarterly report").expect("the title is read").words.iter().map(|w| w.start).collect::<Vec<_>>()
     };
     let once = title(Reader::load().unwrap());
-    // No letter is that certain, so this is every line.
+    // No letter is that certain, so this is every word.
     let twice = title(Reader::load().unwrap().reading_again_below(1.1).unwrap());
     assert_eq!(once, twice, "the words stay where they are");
 }
@@ -6181,7 +6181,7 @@ fn reading_scans_twice_can_be_turned_off() {
     shot(&mut h, "settings-scans");
     let is_shown = |h: &Ui| h.query_by_label_contains("The higher you set this").is_some();
     assert!(is_shown(&h));
-    h.get_by_label("Read unclear lines of scans twice").click();
+    h.get_by_label("Read unclear words of scans twice").click();
     h.run_steps(3);
     assert!(!is_shown(&h));
     let mut settings = Settings::load_from(path.clone());

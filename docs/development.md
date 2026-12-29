@@ -43,7 +43,7 @@ Instead, [`src/edit.rs`](../src/edit.rs) replaces just the drawing commands of t
 byte of the page alone. [`src/lib.rs`](../src/lib.rs) has an overview of the modules.
 
 Two small models of [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) recognize the text in scans, see
-[`src/ocr.rs`](../src/ocr.rs). Lines in which they are not sure of every letter are read once more by a larger and much slower
+[`src/ocr.rs`](../src/ocr.rs). Words in which they are not sure of every letter are read once more by a larger and much slower
 model of [OpenOCRv2](https://huggingface.co/Yesianrohn/OpenOCRv2-CPU), see [`src/ocr/again.rs`](../src/ocr/again.rs). All three
 are downloaded once for the build and become a part of the program, so the finished app downloads and sends nothing.
 

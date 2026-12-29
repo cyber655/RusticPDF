@@ -174,9 +174,9 @@ Good to know:
 - The new text gets the most similar common font of this computer, and the size, color and place it has in the scan. It looks
   sharper than before. Lines, stamps and pictures stay.
 - Check numbers and names: a letter that was misread is now in the text.
-- Lines in which the app is not sure of every letter are read twice, the second time more thoroughly. That finds more of the
-  text in bad scans, but they take several times as long. “Read unclear lines of scans twice” in the settings turns it off.
-  “Certainty” below it tells how sure the app has to be, 80 % at first. The higher it is, the more lines are read twice, and
+- Words in which the app is not sure of every letter are read twice, the second time more thoroughly. That finds more of the
+  text in bad scans, but they take several times as long. “Read unclear words of scans twice” in the settings turns it off.
+  “Certainty” below it tells how sure the app has to be, 80 % at first. The higher it is, the more words are read twice, and
   the longer it takes. Above 90 %, clear pages can even get worse.
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
 - If such a line is below a text that gets longer, nothing moves down for that text: the line belongs to the scan and stays.

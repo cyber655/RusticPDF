@@ -25,9 +25,9 @@ pub struct Settings {
     pub default_app_asked: String,
     /// How small the pictures were when somebody last used "Save as".
     pub picture_quality: Quality,
-    /// Whether unclear lines of scans are read once more, by a slower model.
+    /// Whether unclear words of scans are read once more, by a slower model.
     pub reads_twice: bool,
-    /// A line is unclear if the app is less certain of one of its letters, in percent.
+    /// A word is unclear if the app is less certain of one of its letters, in percent.
     pub certainty: u8,
     /// Where the window was last.
     pub window: Option<WindowPlace>,

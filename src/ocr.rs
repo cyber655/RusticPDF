@@ -4,7 +4,7 @@
 //! MIT license): one finds the lines, the other reads them. The steps around them
 //! follow the Python code published there, for printed Latin, Greek and Cyrillic
 //! text. The models only know upright text, so pages that lie on their side or upside
-//! down are turned for them. Nobody else gets to see that. Lines that are not clear can
+//! down are turned for them. Nobody else gets to see that. Words that are not clear can
 //! be read once more by a slower model, see `again`.
 
 mod again;
@@ -63,17 +63,17 @@ pub struct Line {
     pub height: f64,
     /// From 0 to 1, on average.
     pub confidence: f32,
-    /// The same for the least certain letter. A single wrong one hardly changes the average.
-    weakest: f32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Word {
     pub text: String,
     /// On the lower edge of the line.
     pub start: Point,
     /// Where the next word starts, or the line ends.
     pub end: Point,
+    /// That of its least certain letter or digit, from 0 to 1.
+    certainty: f32,
 }
 
 pub struct Reader {
@@ -81,7 +81,7 @@ pub struct Reader {
     letters: Model,
     /// What the numbers from the model for letters mean, from 2 on.
     alphabet: Vec<&'static str>,
-    /// For unclear lines, if they are to be read again.
+    /// For unclear words, if they are to be read again.
     second: Option<SecondReader>,
 }
 
@@ -96,7 +96,7 @@ impl Reader {
         })
     }
 
-    /// Reads lines again that have a letter less certain than `limit`, from 0 to 1. The
+    /// Reads words again that have a letter less certain than `limit`, from 0 to 1. The
     /// higher it is, the longer it takes.
     pub fn reading_again_below(self, limit: f32) -> Result<Reader> {
         let second = Some(SecondReader::load(limit, &self.alphabet)?);
@@ -232,10 +232,14 @@ impl Reader {
             return None;
         }
         let place = |step: f64| strip.at(step.clamp(0.0, steps) / steps);
-        let word = |(text, steps): (String, Range<f64>)| Word { text, start: place(steps.start), end: place(steps.end) };
+        let word = |(letters, steps): (&[Letter], Range<f64>)| Word {
+            text: letters.iter().map(|l| l.text).collect(),
+            start: place(steps.start),
+            end: place(steps.end),
+            certainty: certainty_of(letters),
+        };
         let words = words.into_iter().map(word).collect();
-        let weakest = letters.iter().map(|l| l.certainty).fold(1.0, f32::min);
-        Some(Line { words, height: strip.line_height, confidence, weakest })
+        Some(Line { words, height: strip.line_height, confidence })
     }
 }
 
@@ -301,8 +305,15 @@ struct Letter {
     certainty: f32,
 }
 
+/// How certain the least certain letter or digit is. Other signs do not count: the model is
+/// often not sure whether it sees "’" or "'", or what a small box is.
+fn certainty_of(letters: &[Letter]) -> f32 {
+    let counts = |l: &&Letter| l.text.chars().any(char::is_alphanumeric);
+    letters.iter().filter(counts).map(|l| l.certainty).fold(1.0, f32::min)
+}
+
 /// Words and the steps from their start to the start of the next one.
-fn words_of(letters: &[Letter]) -> Vec<(String, Range<f64>)> {
+fn words_of(letters: &[Letter]) -> Vec<(&[Letter], Range<f64>)> {
     let is_space = |l: &Letter| l.text.trim().is_empty();
     let words: Vec<&[Letter]> = letters.split(is_space).filter(|w| !w.is_empty()).collect();
     let (Some(first), Some(last)) = (words.first().map(|w| &w[0]), words.last().and_then(|w| w.last())) else {
@@ -312,8 +323,7 @@ fn words_of(letters: &[Letter]) -> Vec<(String, Range<f64>)> {
     let end = |l: &Letter| (l.steps.start + l.steps.end) as f64 / 2.0;
     let width = (end(last) - end(first)) / letters.len().max(2) as f64;
     let start = |i: usize| words.get(i).map_or(end(last), |w| end(&w[0]) - width);
-    let text = |w: &[Letter]| w.iter().map(|l| l.text).collect();
-    words.iter().enumerate().map(|(i, w)| (text(w), start(i)..start(i + 1))).collect()
+    words.iter().enumerate().map(|(i, w)| (*w, start(i)..start(i + 1))).collect()
 }
 
 /// Column by column, each from top to bottom.
@@ -658,7 +668,18 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gray, whiten};
+    use super::{Gray, Letter, certainty_of, whiten};
+
+    #[test]
+    fn only_unclear_letters_and_digits_make_a_word_unclear() {
+        let word = |letters: &[(&'static str, f32)]| {
+            let letters: Vec<Letter> = letters.iter().map(|(text, certainty)| Letter { text, steps: 0..1, certainty: *certainty }).collect();
+            certainty_of(&letters)
+        };
+        assert_eq!(word(&[("C", 0.9), ("O", 0.6), ("0", 0.7)]), 0.6);
+        assert_eq!(word(&[("r", 0.9), ("’", 0.3), ("s", 1.0)]), 0.9);
+        assert_eq!(word(&[("■", 0.4)]), 1.0);
+    }
 
     #[test]
     fn pictures_are_turned_to_the_right() {
