@@ -6179,21 +6179,21 @@ fn reading_scans_twice_can_be_turned_off() {
     send.send(Command::Settings).unwrap();
     settle(&mut h);
     shot(&mut h, "settings-scans");
-    let is_shown = |h: &Ui| h.query_by_label_contains("The higher you set this").is_some();
+    let is_shown = |h: &Ui| h.query_by_label_contains("The lower you set it").is_some();
     assert!(is_shown(&h));
     h.get_by_label("Read unclear words of scans twice").click();
     h.run_steps(3);
     assert!(!is_shown(&h));
     let mut settings = Settings::load_from(path.clone());
-    assert!(!settings.reads_twice && settings.certainty == 80);
-    (settings.reads_twice, settings.certainty) = (true, 65);
+    assert!(!settings.reads_twice && settings.uncertainty == 20);
+    (settings.reads_twice, settings.uncertainty) = (true, 35);
     settings.save();
     let settings = Settings::load_from(path.clone());
-    assert!(settings.reads_twice && settings.certainty == 65);
+    assert!(settings.reads_twice && settings.uncertainty == 35);
     // Somebody may have changed the file.
-    for (text, certainty) in [("certainty=3", 10), ("certainty=101", 100), ("certainty=high", 80)] {
+    for (text, uncertainty) in [("uncertainty=0", 0), ("uncertainty=95", 90), ("uncertainty=high", 20)] {
         std::fs::write(&path, text).unwrap();
-        assert_eq!(Settings::load_from(path.clone()).certainty, certainty);
+        assert_eq!(Settings::load_from(path.clone()).uncertainty, uncertainty);
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

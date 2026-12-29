@@ -240,7 +240,7 @@ impl App {
         if !self.settings.reads_twice {
             return Ok(reader);
         }
-        reader.reading_again_below(f32::from(self.settings.certainty) / 100.0)
+        reader.reading_again_below(1.0 - f32::from(self.settings.uncertainty) / 100.0)
     }
 
     /// Take what was read, and go on with the next page.

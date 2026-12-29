@@ -1,12 +1,9 @@
 //! The window "Settings", for what applies to the whole app. How pages are
 //! edited is in the menu "Edit" instead.
 
-use super::settings::CERTAINTY_RANGE;
+use super::settings::{UNCERTAINTY_RANGE, USUAL_UNCERTAINTY};
 use super::{App, theme};
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui, ViewportCommand};
-
-/// Above this, much more is read twice, and clear pages do not get better, but rather worse.
-const VERY_CERTAIN: u8 = 90;
 
 enum Choice {
     Close,
@@ -92,15 +89,22 @@ impl App {
         if !self.settings.reads_twice {
             return;
         }
-        let slider = theme::percent_slider(ui, "Certainty", &mut self.settings.certainty, CERTAINTY_RANGE);
+        let p = theme::palette(ui);
+        let is_slow = self.settings.uncertainty < USUAL_UNCERTAINTY;
+        let slider = ui.scope(|ui| {
+            if is_slow {
+                ui.visuals_mut().override_text_color = Some(p.danger);
+            }
+            theme::percent_slider(ui, "Allowed uncertainty", &mut self.settings.uncertainty, UNCERTAINTY_RANGE)
+        });
+        let slider = slider.inner;
         // Not at every step on the way.
         if slider.drag_stopped() || slider.changed() && !slider.dragged() {
             self.settings.save();
         }
-        let note = "A word is read again if the app is less certain of one of its letters. The higher you set this, \
-            the longer it takes. Above 90\u{a0}%, clear pages can even get worse.";
-        let p = theme::palette(ui);
-        let is_high = self.settings.certainty > VERY_CERTAIN;
-        ui.label(RichText::new(note).color(if is_high { p.danger } else { p.weak }));
+        ui.weak("A word is read again if the app is more unsure than this of one of its letters. The lower you set it, the longer it takes.");
+        // Always there, or the slider would move while it is dragged.
+        let warning = format!("Below {USUAL_UNCERTAINTY}\u{a0}%, it can take much longer. Below 10\u{a0}%, clear pages can even get worse.");
+        ui.label(RichText::new(warning).color(if is_slow { p.danger } else { p.weak }));
     }
 }

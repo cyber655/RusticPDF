@@ -177,8 +177,8 @@ Good to know:
 - Check numbers and names: a letter that was misread is now in the text.
 - Words in which the app is not sure of every letter are read twice, the second time more thoroughly. That finds more of the
   text in bad scans, but they take several times as long. “Read unclear words of scans twice” in the settings turns it off.
-  “Certainty” below it tells how sure the app has to be, 80 % at first. The higher it is, the more words are read twice, and
-  the longer it takes. Above 90 %, clear pages can even get worse.
+  “Allowed uncertainty” below it tells how unsure the app may be of a letter before it reads the word again, 20 % at first.
+  The lower it is, the more words are read twice, and the longer it takes. Below 10 %, clear pages can even get worse.
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
 - If such a line is below a text that gets longer, nothing moves down for that text: the line belongs to the scan and stays.
 - With “Keep”, the old letters are only covered, so they are still in the file. To remove something for good, black it out.
