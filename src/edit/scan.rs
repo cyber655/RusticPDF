@@ -76,8 +76,9 @@ const TRIED_LETTERS: f64 = 12.0;
 /// Letters with more rows of pixels are first compared at half the size.
 const MANY_ROWS: usize = 32;
 /// Some letters alone that are that small, compared to the rest of the page, are
-/// rather other signs that were read as letters.
+/// rather other signs that were read as letters. Numbers of lines and footnotes are small.
 const TINY: f64 = 0.6;
+const TINY_NUMBER: f64 = 0.45;
 
 const NORMAL: Style = Style { serif: false, mono: false, bold: false, italic: false };
 const SERIF: Style = Style { serif: true, ..NORMAL };
@@ -847,13 +848,20 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
         let Some((usual, typical)) = main.and_then(|m| line.fits[m]).zip(typical.as_ref()) else { return Some(best) };
         let is_right = best.error < if line.weight() > SHORT as f64 { SIMILAR } else { SIMILAR / 2.0 };
-        // One letter alone can look like any font.
-        if is_right && line.weight() > 1.0 && best.error.max(0.03) < CLEARLY * usual.error {
+        let other = sibling(usual.face).and_then(|f| line.fits[f]);
+        let own = match other {
+            Some(other) if faces[best.face].family != faces[usual.face].family => usual.error.min(other.error),
+            _ => usual.error,
+        };
+        // One letter alone can look like any font, and some can look like many.
+        let is_enough = line.weight() > if own < SIMILAR { SHORT as f64 } else { 1.0 };
+        if is_right && is_enough && best.error.max(0.03) < CLEARLY * own {
             return Some(best);
         }
-        let other = sibling(usual.face).and_then(|f| line.fits[f]).filter(|other| {
+        let other = other.filter(|other| {
             if faces[usual.face].style.bold {
-                typical.is_too_thin(&usual, other)
+                // The ink of small letters spreads so much that only their shape tells it.
+                typical.is_too_thin(&usual, other) || other.error.max(0.03) < CLEARLY * usual.error
             } else {
                 line.weight() > SHORT as f64 && typical.is_too_thick(&usual, other)
             }
@@ -896,7 +904,10 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         look.angle = Some(angle).filter(|a| between(line.angle(), *a).abs() < turn);
     }
     for (line, look) in lines.iter().zip(&mut looks) {
-        let is_sign = |line: &Measured, look: &Look| line.weight() <= SHORT as f64 && look.size < TINY * usual_size;
+        let is_sign = |line: &Measured, look: &Look| {
+            let is_number = line.words.concat().bytes().all(|b| b.is_ascii_digit());
+            line.weight() <= SHORT as f64 && look.size < if is_number { TINY_NUMBER } else { TINY } * usual_size
+        };
         if line.as_ref().zip(look.as_ref()).is_some_and(|(line, look)| is_sign(line, look)) {
             *look = None;
         }
@@ -1616,6 +1627,18 @@ impl Raster {
         let place = |x: usize| self.x0 + x as f64;
         columns.chunk_by(|a, b| a + 1 == *b).map(|c| (place(c[0]), place(c[c.len() - 1] + 1))).collect()
     }
+
+    /// The same places, but they also end within a column: the less ink it has, the closer the
+    /// end is to the rest.
+    fn exact(&self, pieces: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        let ink = |x: f64| {
+            let column = Some(x - self.x0).filter(|x| (0.0..self.width as f64).contains(x));
+            column.map_or(0.0, |x| self.values.iter().skip(x as usize).step_by(self.width).copied().fold(0.0, f32::max))
+        };
+        let inwards = |last: f64, outside: f64| 1.0 - f64::from(ink(last) + ink(outside));
+        let exact = |(a, b): &(f64, f64)| (a + inwards(*a, a - 1.0), b - inwards(b - 1.0, *b));
+        pieces.iter().map(|p| Some(exact(p)).filter(|(a, b)| a < b).unwrap_or(*p)).collect()
+    }
 }
 
 /// Where the words are, if there are gaps for all of them. `widths` are those they
@@ -1743,7 +1766,13 @@ impl Fit {
     /// `known` is the size, if other lines tell.
     fn best(fonts: &SystemFonts, shown: &Raster, words: &[(usize, String)], faces: &[Face], usual: f64, known: Option<f64>) -> Option<Fit> {
         let pieces = shown.pieces();
-        let of = |words: &[(usize, String)]| Fit::of(fonts, shown, &pieces, words, faces, usual, known);
+        // One pixel is much for some small letters, but it does not matter in a longer line.
+        let is_short = words.iter().map(|w| w.1.chars().count()).sum::<usize>() <= SHORT;
+        let exact = is_short.then(|| shown.exact(&pieces));
+        let of = |words: &[(usize, String)]| {
+            let of = |pieces: &[(f64, f64)]| Fit::of(fonts, shown, pieces, words, faces, usual, known);
+            [of(&pieces), exact.as_deref().and_then(of)].into_iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error))
+        };
         let apart = of(words);
         // The gaps that were found may not be the ones between the words.
         let whole = (words.len() > 1 && apart.as_ref().is_none_or(|f| f.error > 0.5)).then(|| {
@@ -1820,7 +1849,7 @@ impl Fit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Letters, Look, Strip, Typical, continue_lines, fill_gaps, is_sign};
+    use super::{Letters, Look, Raster, Strip, Typical, continue_lines, fill_gaps, is_sign};
     use crate::geom::Affine;
 
     const DARK: [u8; 3] = [30, 45, 65];
@@ -1911,6 +1940,18 @@ mod tests {
         let similar = Typical { error: 0.3, ..known };
         assert!(similar.is_too_thick(&look(1.42, 0.22), &look(1.09, 0.53)));
         assert!(!similar.is_too_thick(&look(1.1, 0.22), &look(0.85, 0.53)));
+    }
+
+    #[test]
+    fn letters_can_end_within_a_pixel() {
+        let row = |values: &[f32]| Raster { x0: 10.0, y0: 0.0, width: values.len(), height: 1, values: values.to_vec() };
+        let ends = |values: &[f32]| {
+            let row = row(values);
+            row.exact(&row.pieces())
+        };
+        assert_eq!(ends(&[0.0, 1.0, 1.0, 0.0]), [(11.0, 13.0)]);
+        assert_eq!(ends(&[0.0, 0.5, 1.0, 0.25]), [(11.5, 13.25)]);
+        assert_eq!(ends(&[1.0, 0.0, 0.5]), [(10.0, 11.0), (12.0, 13.0)], "too narrow to tell");
     }
 
     #[test]
