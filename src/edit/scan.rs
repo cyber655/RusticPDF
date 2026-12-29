@@ -37,9 +37,19 @@ const INK: f32 = 0.4;
 /// the baseline. What is higher belongs to the line above.
 const HEIGHT: (f64, f64) = (-0.25, 0.94);
 
-/// Ink that is wider than some letters and covers more than this part of its area is
-/// no text. Even bold letters that touch each other leave more paper between them.
+/// Ink that is wider than some letters and covers more than this part of its area may be a
+/// box. But letters that touch each other do so, too, above all if they are blurred.
 const BOX: f64 = 0.62;
+/// So much of the upper and the lower edge of a box is straight.
+const STRAIGHT: f64 = 0.95;
+/// A box with letters on it is higher than that, in parts of the size. Any other one has the
+/// same color everywhere: this part of it is about as dark as most of it.
+const LETTERS_ON_BOX: f64 = 0.85;
+const EVEN: f64 = 0.88;
+/// What is lower than that is a line, and no letters.
+const LINE: f64 = 0.25;
+/// If letters go on that far behind the end of a line, only a part of a word was read.
+const GOES_ON: f64 = 0.7;
 /// What is not wider than twice this is a stroke of a letter, in parts of the size.
 const STROKE: f64 = 0.1;
 /// Ink that covers so much of its area is as solid as the square of a legend.
@@ -643,6 +653,7 @@ impl Measured {
                 _ => strip.beyond = before,
             }
         }
+        ensure!(rough.goes_on < GOES_ON * size, "Only a part of this word could be read");
         let fit = fit.context("No suitable font was found on this computer")?;
         let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
         let letters = Letters::find(&mut strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
@@ -1097,6 +1108,40 @@ fn usual_around(values: &[f32], width: usize, height: usize, tile: usize) -> Vec
     out
 }
 
+/// How far values are from the usual one: half of them are at most that far away. The usual one
+/// does not have to be the middle one, as blurred letters can cover more than the paper does.
+fn spread(values: &mut [f32]) -> f32 {
+    values.sort_unstable_by(f32::total_cmp);
+    let half = values.len() / 2;
+    let widths = values.iter().zip(&values[half..]).map(|(from, to)| to - from);
+    widths.min_by(f32::total_cmp).map_or(0.0, |width| width / 2.0)
+}
+
+/// Whether a wide piece of ink is a box, and no letters that touch each other. `places` are
+/// those of its pixels along the line, and `ink` is how dark they are.
+fn is_box(places: &[Point], area: &Bounds, size: f64, ink: impl Iterator<Item = f32>) -> bool {
+    let high = area.y1 - area.y0;
+    if high < LINE * size {
+        return true;
+    }
+    let mut ends = vec![(f64::MAX, f64::MIN); (area.x1 - area.x0) as usize + 1];
+    for (x, y) in places {
+        let (low, top) = &mut ends[(x - area.x0) as usize];
+        (*low, *top) = (low.min(*y), top.max(*y));
+    }
+    ends.retain(|(low, top)| low <= top);
+    let part = |is_there: &dyn Fn(&(f64, f64)) -> bool| ends.iter().filter(|e| is_there(e)).count() as f64 / ends.len() as f64;
+    let near = 0.2 * high;
+    if part(&|e| e.0 < area.y0 + near).min(part(&|e| e.1 > area.y1 - near)) < STRAIGHT {
+        return false;
+    }
+    let mut ink: Vec<f32> = ink.collect();
+    let middle = ink.len() / 2;
+    let usual = *ink.select_nth_unstable_by(middle, f32::total_cmp).1;
+    let even = ink.iter().filter(|v| **v > 0.8 * usual).count() as f64 / ink.len() as f64;
+    high > LETTERS_ON_BOX * size || even > EVEN
+}
+
 /// What looks like small pictures between the letters: it has another color than most of the
 /// ink, or is solid. Both can be paler than the letters, down to `faint`.
 fn odd_ones(strip: &Strip, ink: &[f32], faint: f32, inside: &[bool], place: impl Fn(usize) -> Point, size: f64) -> Vec<usize> {
@@ -1143,6 +1188,8 @@ struct Letters {
     size: f64,
     /// Whether there is a box behind the letters or beside them, hardly larger than they are.
     has_box: bool,
+    /// How far letters go on behind one of the ends of what was read.
+    goes_on: f64,
 }
 
 impl Letters {
@@ -1172,9 +1219,8 @@ impl Letters {
         let few = sorted.len() * 3 / 100;
         let (bright, dark) = (-sorted[few], sorted[sorted.len() - 1 - few]);
         let (sign, level) = if bright > dark { (-1.0, bright) } else { (1.0, dark) };
-        let mut noise: Vec<f32> = (0..count).filter(|i| !strip.beyond[*i]).map(|i| differences[i].abs()).collect();
-        let middle = noise.len() / 2;
-        let noise = 1.5 * *noise.select_nth_unstable_by(middle, f32::total_cmp).1;
+        let mut noise: Vec<f32> = (0..count).step_by(3).filter(|i| !strip.beyond[*i]).map(|i| differences[i]).collect();
+        let noise = 1.5 * spread(&mut noise);
         ensure!(level > 20.0 && level > 4.0 * noise, "The letters are too pale to be edited");
         let ink: Vec<f32> = differences.iter().map(|d| sign * d / level).collect();
 
@@ -1182,6 +1228,7 @@ impl Letters {
         let (mut own, mut other) = (vec![false; count], strip.beyond.clone());
         let mut has_box = strip.box_color.is_some();
         let mut points: Vec<Point> = vec![];
+        let mut goes_on = 0.0f64;
         for piece in strip.pieces(|i| ink[i] > INK) {
             let places: Vec<Point> = piece.iter().map(|i| place(*i)).collect();
             let area = bounds_of(&places);
@@ -1191,7 +1238,7 @@ impl Letters {
             let is_rule = wide > 3.0 && high < 0.2 || wide < 0.15 && high > 1.3 || wide > 2.0 && filled < 0.18 || high > 1.4;
             let sum = places.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
             let is_in_line = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
-            let is_box = wide > 2.0 && filled > BOX;
+            let is_box = wide > 2.0 && filled > BOX && is_box(&places, &area, size, piece.iter().map(|i| ink[*i]));
             // White letters on a narrow dark box: it is their paper, and not the ink.
             if is_box && strip.box_color.is_none() && is_behind(&area, &places) {
                 strip.lie_on(&piece, size);
@@ -1206,6 +1253,9 @@ impl Letters {
             }
             let list = if is_own { &mut own } else { &mut other };
             piece.iter().for_each(|i| list[*i] = true);
+            // Only where all letters are, as a line below them may be longer.
+            let is_middle = |p: &&Point| is_own && (0.1 * size..0.5 * size).contains(&p.1);
+            goes_on = places.iter().filter(is_middle).fold(goes_on, |most, p| most.max(x0 - p.0).max(p.0 - x1));
             // Dust says nothing about the letters.
             if is_own && piece.len() as f64 > 0.004 * size * size {
                 points.extend(places);
@@ -1224,7 +1274,7 @@ impl Letters {
         let turn = tilt(&points, size);
         let back = turn.invert().context("This text is too flat")?;
         let straight: Vec<Point> = points.iter().map(|p| back.apply(*p)).collect();
-        Ok(Letters { ink, own, other, odd, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size, has_box })
+        Ok(Letters { ink, own, other, odd, hidden, frame: turn.then(frame), extent: bounds_of(&straight), size, has_box, goes_on })
     }
 
     /// The letters as if they were written straight.
@@ -1849,7 +1899,7 @@ impl Fit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Letters, Look, Raster, Strip, Typical, continue_lines, fill_gaps, is_sign};
+    use super::{Letters, Look, Raster, Strip, Typical, continue_lines, fill_gaps, is_sign, spread};
     use crate::geom::Affine;
 
     const DARK: [u8; 3] = [30, 45, 65];
@@ -1890,6 +1940,32 @@ mod tests {
         let letters = find(&mut strip, 128.0);
         assert!(letters.has_box && strip.box_color.is_none());
         assert!((0..strip.light.len()).all(|i| letters.own[i] == is_letter(i % 160, i / 160)));
+    }
+
+    #[test]
+    fn letters_that_touch_each_other_are_no_box() {
+        // Like a blurred word: only some of its letters are high.
+        let is_word = |x: usize, y: usize| (20..80).contains(&x) && (if x % 15 < 4 { 20 } else { 26 }..36).contains(&y);
+        let mut strip = strip(is_word);
+        let letters = find(&mut strip, 60.0);
+        assert!(!letters.has_box);
+        assert!((0..strip.light.len()).all(|i| letters.own[i] == is_word(i % 160, i / 160)));
+    }
+
+    #[test]
+    fn a_word_that_was_only_read_in_part_goes_on() {
+        let is_joined = |x: usize, y: usize| (20..131).contains(&x) && (28..30).contains(&y);
+        let word = |length| find(&mut strip(|x, y| is_stroke(x, y) || is_joined(x, y)), length).goes_on;
+        assert!(word(111.0) < 5.0 && word(60.0) > 40.0);
+        let is_underlined = |x: usize, y: usize| x < 80 && is_stroke(x, y) || (20..131).contains(&x) && (36..38).contains(&y);
+        assert!(find(&mut strip(is_underlined), 60.0).goes_on < 5.0);
+    }
+
+    #[test]
+    fn noise_is_measured_on_the_paper_and_not_on_blurred_letters() {
+        // More than half of it is paper that is a little brighter than was thought.
+        let mut values: Vec<f32> = (0..60).map(|i| -10.0 + (i % 5) as f32).chain((0..40).map(|i| 2.0 * i as f32)).collect();
+        assert!(spread(&mut values) <= 2.0);
     }
 
     #[test]
