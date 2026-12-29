@@ -11,7 +11,7 @@
 
 <p>
 <b>Mac: <code>brew install cyber655/tap/rusticpdf</code></b><br>
-<b>Windows: <a href="#windows">Install it with one command</a></b> (WinGet is coming soon)<br>
+<b>Windows: <a href="#windows">Install with one command</a></b><br>
 <b>Linux: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
 </p>
 
@@ -63,59 +63,52 @@ The [guide](docs/guide.md) explains everything and lists the keyboard shortcuts.
 
 ## Install
 
-### Mac
+Paste the command into the **Terminal**. It works on macOS 13 or newer with an M chip, and on Windows 10 and 11.
 
-You need macOS 13 and an M1 chip, or newer. Enter this in the **Terminal**, with [Homebrew](https://brew.sh):
+### Mac
 
 ```sh
 brew install cyber655/tap/rusticpdf
 ```
 
-Or without Homebrew:
+Without [Homebrew](https://brew.sh):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-macos.sh | sh
 ```
 
-You can also download the `.dmg` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest). macOS then
-blocks the editor the first time: click **Open Anyway** under **System Settings → Privacy & Security**.
-
 ### Windows
 
-You need Windows 10 or 11. Enter this in the **Terminal** or the **Command Prompt**:
-
 ```sh
-powershell -c "irm https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-windows.ps1 | iex"
+powershell -c "irm https://github.com/cyber655/rusticpdf/raw/main/install-windows.ps1 | iex"
 ```
 
-**Coming soon:** `winget install cyber655.RusticPDF`. This does not work yet, because Microsoft is still checking the editor.
-
-Or download `windows-x64-setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open
-it. The file is not signed and still new, so there may be two warnings:
-
-- **Edge** says that it “isn't commonly downloaded”: choose **Keep** in the menu **…** next to it, then **Show more** and
-  **Keep anyway**.
-- **“Windows protected your PC”**: click **More info**, then **Run anyway**.
-
-To use the editor without installing it, take the `.zip`.
+Coming soon: `winget install cyber655.RusticPDF`
 
 ### Linux
 
-Download the file from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest):
+Download the [latest release](https://github.com/cyber655/rusticpdf/releases/latest): `.deb` for Ubuntu, Debian and Mint, `.tar.gz`
+for [others](docs/development.md#supported-systems).
 
-- **Ubuntu, Debian, Mint**: open `linux-x64.deb` with the app center. Ubuntu warns about apps that are not from its own store
-  and asks you to confirm.
-- **Others**: unpack `linux-x64.tar.gz` and start `rusticpdf`.
+<details>
+<summary><b>Download for Mac and Windows</b></summary>
+<br>
 
-On Windows and Linux computers with an ARM processor, take the file with `arm64` instead of `x64`. Older systems may not work:
-see [supported systems](docs/development.md#supported-systems).
+Take the `.dmg` or `setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest), or the `.zip` to use
+the editor on Windows without installing it. Your system may warn you, because the editor is not signed:
+
+- **Mac**: System Settings → Privacy & Security → **Open Anyway**
+- **Windows**: More info → **Run anyway**
+- **Edge**: … → Keep → Show more → **Keep anyway**
+
+Files with `arm64` are for ARM processors and Macs, those with `x64` for Intel and AMD.
+
+</details>
 
 ### Updates
 
-The editor looks for a new version once a day and tells you about it. It sends nothing about your files, and you can turn
-this off under **Settings…**, on a Mac in the menu **RusticPDF**, elsewhere in the menu **File**. On a Mac, one click installs
-it. Or enter `brew upgrade rusticpdf`, if you use Homebrew.
-On Windows, quit the editor and enter the [command from above](#windows) again.
+The editor tells you about new versions. On a Mac, one click installs them. On Windows and Linux, install it again the same way.
+The daily check sends nothing about your files, and you can turn it off in the settings.
 
 ## License
 

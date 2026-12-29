@@ -1,5 +1,5 @@
 # Installs the newest version of the editor on Windows, or replaces an older one:
-#   powershell -c "irm https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-windows.ps1 | iex"
+#   powershell -c "irm https://github.com/cyber655/rusticpdf/raw/main/install-windows.ps1 | iex"
 # Windows only warns about new apps without a signature when they are marked as
 # downloaded. Browsers set that mark, PowerShell does not. This switches nothing
 # off: the virus scanner still checks the file.
