@@ -48,6 +48,11 @@ const LETTERS_ON_BOX: f64 = 0.85;
 const EVEN: f64 = 0.88;
 /// What is lower than that is a line, and no letters.
 const LINE: f64 = 0.25;
+/// A line that touches letters is at least that long without any of them, not thicker than this,
+/// and hardly turned: so much up or down for each step along the text.
+const RULE: f64 = 2.0;
+const RULE_THICKNESS: f64 = 0.2;
+const RULE_TURN: f64 = 0.05;
 /// If letters go on that far behind the end of a line, only a part of a word was read.
 const GOES_ON: f64 = 0.7;
 /// What is not wider than twice this is a stroke of a letter, in parts of the size.
@@ -1142,6 +1147,101 @@ fn is_box(places: &[Point], area: &Bounds, size: f64, ink: impl Iterator<Item = 
     high > LETTERS_ON_BOX * size || even > EVEN
 }
 
+/// A piece of ink in columns along the text. Each has some runs of pixels that are next to each
+/// other, as numbers of `places`.
+struct Columns<'a> {
+    places: &'a [Point],
+    runs: Vec<Vec<Vec<usize>>>,
+}
+
+impl Columns<'_> {
+    fn new<'a>(places: &'a [Point], area: &Bounds) -> Columns<'a> {
+        let mut columns: Vec<Vec<usize>> = vec![vec![]; (area.x1 - area.x0) as usize + 1];
+        (0..places.len()).for_each(|i| columns[(places[i].0 - area.x0) as usize].push(i));
+        let runs_of = |mut column: Vec<usize>| {
+            column.sort_unstable_by(|a, b| places[*a].1.total_cmp(&places[*b].1));
+            column.chunk_by(|a, b| places[*b].1 - places[*a].1 < 1.6).map(<[usize]>::to_vec).collect()
+        };
+        Columns { places, runs: columns.into_iter().map(runs_of).collect() }
+    }
+
+    fn middle(&self, run: &[usize]) -> f64 {
+        (self.places[run[0]].1 + self.places[run[run.len() - 1]].1) / 2.0
+    }
+
+    fn thickness(&self, run: &[usize]) -> f64 {
+        self.places[run[run.len() - 1]].1 - self.places[run[0]].1 + 1.0
+    }
+
+    /// The run of a column that is at this height.
+    fn at(&self, column: usize, y: f64) -> Option<&[usize]> {
+        let far = |run: &[usize]| (self.middle(run) - y).abs() - self.thickness(run) / 2.0;
+        let near = self.runs.get(column)?.iter().map(|r| &r[..]).filter(|r| far(r) < 1.0);
+        near.min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    /// How a run goes on in the next columns, as far as nothing touches it.
+    fn free_from<'a>(&'a self, column: usize, start: &'a [usize], size: f64) -> Vec<&'a [usize]> {
+        let mut free = vec![start];
+        let mut y = self.middle(start);
+        while let Some(run) = self.at(column + free.len(), y) {
+            let next = self.middle(run);
+            if self.thickness(run) >= RULE_THICKNESS * size || (next - y).abs() > 1.0 {
+                break;
+            }
+            free.push(run);
+            y = next;
+        }
+        free
+    }
+
+    /// Follow a line from a height in a column to one of its ends, also behind what touches it.
+    fn follow(&self, mut column: usize, mut y: f64, step: isize, turn: f64, usual: f64, on_rule: &mut [bool]) {
+        let mut missing = 0;
+        while missing < 3 {
+            let run = self.at(column, y);
+            missing = if run.is_some() { 0 } else { missing + 1 };
+            let run = run.unwrap_or_default();
+            let is_free = !run.is_empty() && self.thickness(run) < usual + 1.6;
+            run.iter().filter(|i| is_free || (self.places[**i].1 - y).abs() <= usual / 2.0).for_each(|i| on_rule[*i] = true);
+            if is_free {
+                y = (y + self.middle(run)) / 2.0;
+            }
+            y += turn * step as f64;
+            let Some(next) = column.checked_add_signed(step) else { return };
+            column = next;
+        }
+    }
+}
+
+/// Which pixels of a piece of ink are a long line that other ink touches, such as the letters
+/// it is under. `places` are those of the pixels along the text.
+fn rules_in(places: &[Point], area: &Bounds, size: f64) -> Vec<bool> {
+    let columns = Columns::new(places, area);
+    let mut on_rule = vec![false; places.len()];
+    for (column, runs) in columns.runs.iter().enumerate() {
+        for start in runs.iter().filter(|r| columns.thickness(r) < RULE_THICKNESS * size) {
+            if on_rule[start[0]] {
+                continue;
+            }
+            let free = columns.free_from(column, start, size);
+            let from = columns.middle(start);
+            let turn = (columns.middle(free[free.len() - 1]) - from) / free.len() as f64;
+            let is_on_it = |(i, run): (usize, &&[usize])| (from + turn * i as f64 - columns.middle(run)).abs() < 1.0 + 0.05 * size;
+            let is_long = free.len() as f64 >= RULE * size;
+            if !is_long || turn.abs() > RULE_TURN || !free.iter().enumerate().all(is_on_it) {
+                continue;
+            }
+            let usual = middle_of(free.iter().map(|r| (columns.thickness(r), 1.0)).collect());
+            let half = free.len() / 2;
+            for step in [1, -1] {
+                columns.follow(column + half, columns.middle(free[half]), step, turn, usual, &mut on_rule);
+            }
+        }
+    }
+    on_rule
+}
+
 /// What looks like small pictures between the letters: it has another color than most of the
 /// ink, or is solid. Both can be paler than the letters, down to `faint`.
 fn odd_ones(strip: &Strip, ink: &[f32], faint: f32, inside: &[bool], place: impl Fn(usize) -> Point, size: f64) -> Vec<usize> {
@@ -1224,12 +1324,33 @@ impl Letters {
         ensure!(level > 20.0 && level > 4.0 * noise, "The letters are too pale to be edited");
         let ink: Vec<f32> = differences.iter().map(|d| sign * d / level).collect();
 
+        // Lines that touch letters would make one piece with them.
+        let mut on_rule = vec![false; count];
+        for piece in strip.pieces(|i| ink[i] > INK) {
+            let places: Vec<Point> = piece.iter().map(|i| place(*i)).collect();
+            let area = bounds_of(&places);
+            if area.x1 - area.x0 < RULE * size || area.y1 - area.y0 < RULE_THICKNESS * size {
+                continue;
+            }
+            for (i, is_rule) in piece.iter().zip(rules_in(&places, &area, size)) {
+                on_rule[*i] = is_rule;
+            }
+        }
+        let touches = |piece: &[usize], area: &[bool]| piece.iter().any(|i| strip.neighbors(*i).any(|n| area[n]));
+        // They are not equally thick everywhere.
+        for piece in strip.pieces(|i| ink[i] > INK && !on_rule[i]) {
+            if (piece.len() as f64) < 0.01 * size * size && touches(&piece, &on_rule) {
+                piece.iter().for_each(|i| on_rule[*i] = true);
+            }
+        }
+
         // Pieces of ink, which are letters or parts of them.
         let (mut own, mut other) = (vec![false; count], strip.beyond.clone());
+        other.iter_mut().zip(&on_rule).for_each(|(other, on_rule)| *other |= on_rule);
         let mut has_box = strip.box_color.is_some();
         let mut points: Vec<Point> = vec![];
         let mut goes_on = 0.0f64;
-        for piece in strip.pieces(|i| ink[i] > INK) {
+        for piece in strip.pieces(|i| ink[i] > INK && !on_rule[i]) {
             let places: Vec<Point> = piece.iter().map(|i| place(*i)).collect();
             let area = bounds_of(&places);
             let (wide, high) = ((area.x1 - area.x0) / size, (area.y1 - area.y0) / size);
@@ -1237,7 +1358,10 @@ impl Letters {
             let filled = piece.len() as f64 / (wide * high * size * size).max(1.0);
             let is_rule = wide > 3.0 && high < 0.2 || wide < 0.15 && high > 1.3 || wide > 2.0 && filled < 0.18 || high > 1.4;
             let sum = places.iter().fold((0.0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
-            let is_in_line = !is_rule && is_inside((sum.0 / places.len() as f64, sum.1 / places.len() as f64));
+            let center = (sum.0 / places.len() as f64, sum.1 / places.len() as f64);
+            // The side of a table that is next to the text.
+            let is_side = (wide < 0.15 && high > 0.9 || !(x0..x1).contains(&center.0)) && touches(&piece, &on_rule);
+            let is_in_line = !is_rule && !is_side && is_inside(center);
             let is_box = wide > 2.0 && filled > BOX && is_box(&places, &area, size, piece.iter().map(|i| ink[*i]));
             // White letters on a narrow dark box: it is their paper, and not the ink.
             if is_box && strip.box_color.is_none() && is_behind(&area, &places) {
@@ -1959,6 +2083,20 @@ mod tests {
         assert!(word(111.0) < 5.0 && word(60.0) > 40.0);
         let is_underlined = |x: usize, y: usize| x < 80 && is_stroke(x, y) || (20..131).contains(&x) && (36..38).contains(&y);
         assert!(find(&mut strip(is_underlined), 60.0).goes_on < 5.0);
+    }
+
+    #[test]
+    fn a_long_line_stays_where_letters_touch_it() {
+        // One of them goes through it, and it is a little lower at its other end.
+        let is_letter = |x: usize, y: usize| x < 80 && is_stroke(x, y) || (56..59).contains(&x) && (36..41).contains(&y);
+        let is_line = |x: usize, y: usize| (10..150).contains(&x) && (if x < 100 { 36..38 } else { 37..39 }).contains(&y);
+        let mut strip = strip(|x, y| is_letter(x, y) || is_line(x, y));
+        let letters = find(&mut strip, 60.0);
+        for (i, (own, hidden)) in letters.own.iter().zip(&letters.hidden).enumerate() {
+            let (x, y) = (i % 160, i / 160);
+            assert_eq!(*own, is_letter(x, y) && !is_line(x, y), "{x} {y}");
+            assert!(!hidden || !is_line(x, y), "{x} {y}");
+        }
     }
 
     #[test]
