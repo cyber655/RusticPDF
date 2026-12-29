@@ -48,6 +48,9 @@ const SMALL_SIGNS: &str = ".,:;-_";
 const SURE_ALONE: f32 = 0.8;
 /// About how wide such a letter is, as a part of [`LINE_HEIGHT`].
 const LETTER_WIDTH: f64 = 0.4;
+/// How high digits and what is below them are, as parts of the height of their line.
+const DIGITS: f64 = 0.67;
+const BELOW: f64 = 0.2;
 /// So many clear letters are enough to know that a page is upright, if there are not
 /// many unclear ones: they are at least this part of all. The model is quite sure of what
 /// it reads upside down, too: up to 0.85 there, but mostly more than 0.9 in upright text.
@@ -156,20 +159,43 @@ impl Reader {
     }
 
     fn read_upright(&self, page: &Gray) -> Result<Vec<Line>> {
-        let mut strips: Vec<Strip> = self.find_lines(page)?.iter().filter_map(|q| Strip::cut(page, q)).collect();
+        let strips: Vec<Strip> = self.find_lines(page)?.iter().filter_map(|q| Strip::cut(page, q)).collect();
+        let mut lines = self.read_all(&strips)?;
+        // A small number above the baseline is a line of its own: it has another size, and is
+        // too small to be read next to the others.
+        let divided = strips.iter().enumerate().filter_map(|(i, s)| Some((i, s.raised_start()?)));
+        let (numbers, parts): (Vec<usize>, Vec<[Quad; 2]>) = divided.unzip();
+        let parts: Vec<Strip> = parts.as_flattened().iter().map(|q| Strip::cut(page, q)).collect::<Option<_>>().unwrap_or_default();
+        let mut parts = self.read_all(&parts)?.into_iter();
+        for i in numbers {
+            if let (Some(Some(number)), Some(Some(rest))) = (parts.next(), parts.next())
+                && number.is_clear_number()
+                && !lines[i].as_ref().is_some_and(|whole| whole.starts_with_digits_of(&number, &rest))
+            {
+                lines[i] = Some(rest);
+                lines.push(Some(number));
+            }
+        }
+        let lines = lines.into_iter().flatten().filter(|l| l.confidence >= MIN_CONFIDENCE).collect();
+        Ok(sort_for_reading(lines))
+    }
+
+    /// What each of the strips says.
+    fn read_all(&self, strips: &[Strip]) -> Result<Vec<Option<Line>>> {
+        let mut out: Vec<Option<Line>> = strips.iter().map(|_| None).collect();
         // Similar lengths together, because all of a batch are as long as the longest.
-        strips.sort_by_key(|s| s.width);
-        let mut lines = vec![];
-        let mut rest = &strips[..];
+        let mut order: Vec<usize> = (0..strips.len()).collect();
+        order.sort_by_key(|i| strips[*i].width);
+        let mut rest = &order[..];
         while !rest.is_empty() {
-            let fits = |n: usize| n <= 64 && n * rest[n - 1].width <= BATCH_WIDTH;
+            let fits = |n: usize| n <= 64 && n * strips[rest[n - 1]].width <= BATCH_WIDTH;
             let count = (1..=rest.len()).take_while(|n| fits(*n)).last().unwrap_or(1);
             let (batch, others) = rest.split_at(count);
-            lines.extend(self.read_strips(batch)?);
+            let lines = self.read_strips(&batch.iter().map(|i| &strips[*i]).collect::<Vec<_>>())?;
+            batch.iter().zip(lines).for_each(|(i, line)| out[*i] = line);
             rest = others;
         }
-        lines.retain(|l| l.confidence >= MIN_CONFIDENCE);
-        Ok(sort_for_reading(lines))
+        Ok(out)
     }
 
     /// The outlines of all lines, starting at the top left.
@@ -212,7 +238,7 @@ impl Reader {
         Ok(LineMap { scale, is_text: is_text.try_into()?, reach: reach.try_into()? })
     }
 
-    fn read_strips(&self, strips: &[Strip]) -> Result<Vec<Line>> {
+    fn read_strips(&self, strips: &[&Strip]) -> Result<Vec<Option<Line>>> {
         let width = strips.iter().map(|s| s.width).max().unwrap_or(0).next_multiple_of(4);
         let mut input = NdTensor::<f32, 4>::zeros([strips.len(), 1, LINE_HEIGHT, width]);
         for (i, strip) in strips.iter().enumerate() {
@@ -225,11 +251,11 @@ impl Reader {
         let inputs = vec![(ids[0], input.into()), (ids[1], widths.into())];
         let [scores, lengths] = self.letters.run_n(inputs, [out[0], out[1]], None)?;
         let (scores, lengths): (NdTensor<f32, 3>, NdTensor<i32, 1>) = (scores.try_into()?, lengths.try_into()?);
-        let line = |(i, strip): (usize, &Strip)| {
+        let line = |(i, strip): (usize, &&Strip)| {
             let steps = (lengths[[i]].max(0) as usize).min(scores.size(1));
             self.line_from(strip, scores.slice((i, ..steps)))
         };
-        Ok(strips.iter().enumerate().filter_map(line).collect())
+        Ok(strips.iter().enumerate().map(line).collect())
     }
 
     /// Puts a line together from the scores of all letters at each step from
@@ -387,6 +413,20 @@ impl Line {
         others.is_none() && (word.certainty < SURE_ALONE || !first.is_some_and(char::is_alphanumeric))
     }
 
+    /// Whether this is a number of a line or a footnote, without any doubt.
+    fn is_clear_number(&self) -> bool {
+        let [word] = &self.words[..] else { return false };
+        let digits = word.text.trim_end_matches(')');
+        (1..=3).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && word.certainty >= SURE_ALONE
+    }
+
+    /// Whether this line has a single number where two parts of it have one each. Then a
+    /// pale digit only looks as if it was above the baseline.
+    fn starts_with_digits_of(&self, number: &Line, rest: &Line) -> bool {
+        let [first, number, next] = [self, number, rest].map(|l| &l.words[0].text);
+        next.starts_with(|c: char| c.is_ascii_digit()) && *first == format!("{number}{next}")
+    }
+
     fn ends(&self) -> [Point; 2] {
         [self.words[0].start, self.words[self.words.len() - 1].end]
     }
@@ -510,7 +550,8 @@ fn blobs(is_set: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>> {
 struct Strip {
     width: usize,
     pixels: Vec<f32>,
-    /// Lower edge of the line on the page, as wide as the strip.
+    /// Upper edge of the strip and lower edge of the line on the page, as wide as the strip.
+    upper: [Point; 2],
     lower: [Point; 2],
     line_height: f64,
 }
@@ -562,7 +603,55 @@ impl Strip {
             }
         }
         whiten(&mut pixels);
-        Some(Strip { width, pixels, lower: [corner(d, -side, 0.0), corner(line[2], side, 0.0)], line_height: h })
+        let (upper, lower) = ([top_left, top_right], [corner(d, -side, 0.0), corner(line[2], side, 0.0)]);
+        Some(Strip { width, pixels, upper, lower, line_height: h })
+    }
+
+    /// If the line starts with something small that ends above the baseline, with some space
+    /// behind it, the outlines of this and of the rest.
+    fn raised_start(&self) -> Option<[Quad; 2]> {
+        // Pixels of the strip for one of the page, and where the line is in the strip.
+        let enlarged = self.width as f64 / (self.upper[1].0 - self.upper[0].0).hypot(self.upper[1].1 - self.upper[0].1);
+        let height = self.line_height * enlarged;
+        let bottom = (self.lower[0].1 - self.upper[0].1) * enlarged;
+        let rows = (bottom - height).max(0.0) as usize..(bottom.ceil() as usize).min(LINE_HEIGHT);
+        // Columns with ink next to each other, and the rows they have it in.
+        let mut pieces: Vec<(Range<usize>, Range<usize>)> = vec![];
+        for x in 0..self.width {
+            let is_ink = |y: &usize| self.pixels[y * self.width + x] < 128.0;
+            let (Some(top), Some(last)) = (rows.clone().find(is_ink), rows.clone().rev().find(is_ink)) else { continue };
+            match pieces.last_mut().filter(|(columns, _)| columns.end == x) {
+                Some((columns, rows)) => (*columns, *rows) = (columns.start..x + 1, rows.start.min(top)..rows.end.max(last + 1)),
+                None => pieces.push((x..x + 1, top..last + 1)),
+            }
+        }
+        let gap = |i: usize| (pieces[i].0.start - pieces[i - 1].0.end) as f64;
+        let count = (1..pieces.len()).find(|i| gap(*i) > 0.2 * height)?;
+        let (start, rest) = pieces.split_at(count);
+        let (left, right) = (start[0].0.start as f64, start[count - 1].0.end as f64);
+        let top = start.iter().map(|p| p.1.start).min()? as f64;
+        let end = start.iter().map(|p| p.1.end).max()? as f64;
+        let mut ends: Vec<usize> = rest.iter().map(|p| p.1.end).collect();
+        ends.sort_unstable();
+        let baseline = ends[ends.len() / 2] as f64;
+        let is_small = (0.25..0.6).contains(&((end - top) / height)) && right - left < 1.3 * height;
+        if !is_small || baseline - end < 0.12 * height {
+            return None;
+        }
+        let place = |x: f64, y: f64| {
+            let part = x / self.width as f64;
+            let [a, b] = self.upper;
+            (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part + y / enlarged)
+        };
+        let outline = |x0: f64, x1: f64, y0: f64, y1: f64| [place(x0, y0), place(x1, y0), place(x1, y1), place(x0, y1)];
+        let own = (end - top) / DIGITS;
+        let lower = end + BELOW * own;
+        let next = rest[0].0.start as f64;
+        let from = next - (0.15 * height).min((next - right) / 2.0);
+        Some([
+            outline(left - 0.15 * own, right + 0.15 * own, lower - own, lower),
+            outline(from, self.width as f64, bottom - height, bottom),
+        ])
     }
 
     /// A place on the lower edge, from 0 (left) to 1 (right).
@@ -712,7 +801,7 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gray, Letter, Line, Word, certainty_of, whiten, without_doubtful_signs, words_of};
+    use super::{Gray, Letter, Line, Strip, Word, certainty_of, whiten, without_doubtful_signs, words_of};
 
     #[test]
     fn only_unclear_letters_and_digits_make_a_word_unclear() {
@@ -755,6 +844,48 @@ mod tests {
         assert!(is_doubtful(&[("A", 0.6)]) && is_doubtful(&[("—", 1.0)]));
         assert!(!is_doubtful(&[("M", 0.97)]) && !is_doubtful(&[("7", 0.99)]));
         assert!(!is_doubtful(&[("co", 0.5)]) && !is_doubtful(&[("A", 0.6), ("B", 0.6)]));
+    }
+
+    #[test]
+    fn a_small_raised_number_is_a_line_of_its_own() {
+        // Something small in front of large letters with their baseline in row 40.
+        let start = |rows: std::ops::Range<usize>, gap: usize| {
+            let is_dark = |x: usize, y: usize| {
+                (20..34).contains(&x) && rows.contains(&y) || x >= 34 + gap && x < 180 && x % 14 < 10 && (18..40).contains(&y)
+            };
+            let pixels = (0..200 * 60).map(|i| if is_dark(i % 200, i / 200) { 0 } else { 255 }).collect();
+            let page = Gray { width: 200, height: 60, pixels };
+            Strip::cut(&page, &[(15.0, 14.0), (185.0, 14.0), (185.0, 46.0), (15.0, 46.0)]).unwrap().raised_start()
+        };
+        let [number, rest] = start(16..30, 14).unwrap();
+        assert!(number[0].0 < 20.0 && (34.0..41.0).contains(&number[1].0), "{number:?}");
+        assert!(number[0].1 < 16.0 && (30.0..36.0).contains(&number[2].1), "{number:?}");
+        assert!((34.0..56.0).contains(&rest[0].0) && rest[1].0 > 180.0, "{rest:?}");
+        assert!((rest[0].1 - 14.0).abs() < 1.0 && (rest[2].1 - 46.0).abs() < 1.0, "{rest:?}");
+        assert!(start(18..40, 14).is_none(), "a normal letter");
+        assert!(start(16..21, 14).is_none(), "a quotation mark");
+        assert!(start(16..30, 3).is_none(), "a part of the word");
+    }
+
+    #[test]
+    fn only_clear_numbers_are_taken_out_of_a_line() {
+        let is_number = |text: &str, certainty| {
+            let word = Word { text: text.into(), start: (0.0, 0.0), end: (9.0, 0.0), certainty };
+            Line { words: vec![word], height: 10.0, confidence: 1.0 }.is_clear_number()
+        };
+        assert!(is_number("8", 0.9) && is_number("12", 0.9) && is_number("3)", 0.9));
+        assert!(!is_number("8", 0.5) && !is_number("•", 1.0) && !is_number(")", 1.0) && !is_number("3⁰", 1.0) && !is_number("2025", 1.0));
+    }
+
+    #[test]
+    fn a_number_is_not_divided() {
+        let line = |text: &str| {
+            let word = |text: &str| Word { text: text.into(), start: (0.0, 0.0), end: (9.0, 0.0), certainty: 1.0 };
+            Line { words: text.split(' ').map(word).collect(), height: 10.0, confidence: 1.0 }
+        };
+        let is_one = |whole, number, rest| line(whole).starts_with_digits_of(&line(number), &line(rest));
+        assert!(is_one("73", "7", "3") && is_one("15.3 %", "1", "5.3 %"));
+        assert!(!is_one("3⁰ IBAN", "30", "IBAN") && !is_one("8Name", "8", "Name") && !is_one("12 2025", "12", "2025"));
     }
 
     #[test]
