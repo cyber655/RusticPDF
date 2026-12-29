@@ -20,23 +20,25 @@ const SANS: Style = Style { serif: false, mono: false, bold: false, italic: fals
 const SERIF: Style = Style { serif: true, ..SANS };
 const MONO: Style = Style { mono: true, ..SANS };
 
+// These are static, as each use of a constant would put one more copy of the files into the app.
+
 /// Those that are looked for by name: many official documents are written in Noto Sans, but
 /// hardly any computer has it. The others are like Arial and Times New Roman.
-const NAMED: [Family; 3] = [
+static NAMED: [Family; 3] = [
     family!(SANS, "NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic"),
     family!(SANS, "Arimo-Regular", "Arimo-Bold", "Arimo-Italic"),
     family!(SERIF, "Tinos-Regular", "Tinos-Bold", "Tinos-Italic"),
 ];
 
 /// Their letters are as wide as those of the font that is named first.
-pub const STAND_INS: [(&str, Family); 3] = [
+pub static STAND_INS: [(&str, Family); 3] = [
     ("Calibri", family!(SANS, "Carlito-Regular", "Carlito-Bold", "Carlito-Italic")),
     ("Cambria", family!(SERIF, "Caladea-Regular", "Caladea-Bold", "Caladea-Italic")),
     ("Georgia", family!(SERIF, "Gelasio-Regular", "Gelasio-Bold", "Gelasio-Italic")),
 ];
 
 /// Not as common in documents as the ones that computers have.
-pub const OTHERS: [Family; 34] = [
+pub static OTHERS: [Family; 34] = [
     family!(SANS, "OpenSans-Regular", "OpenSans-Bold", "OpenSans-Italic"),
     family!(SANS, "Roboto-Regular", "Roboto-Bold", "Roboto-Italic"),
     family!(SANS, "RobotoCondensed-Regular", "RobotoCondensed-Bold", "RobotoCondensed-Italic"),
@@ -74,7 +76,7 @@ pub const OTHERS: [Family; 34] = [
 ];
 
 pub fn all() -> impl Iterator<Item = &'static [u8]> {
-    let families = NAMED.into_iter().chain(STAND_INS.into_iter().map(|(_, family)| family)).chain(OTHERS);
+    let families = NAMED.iter().chain(STAND_INS.iter().map(|(_, family)| family)).chain(&OTHERS);
     families.flat_map(|f| f.faces).map(|(_, file)| *file)
 }
 
