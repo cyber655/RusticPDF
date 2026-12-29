@@ -710,6 +710,31 @@ fn usual_face(pdf: &mut Pdf, scene: &Scene, faces: &[Face]) -> Option<usize> {
     faces.iter().position(|f| f.id == id)
 }
 
+/// How the lines of a page look in the font that most of them have.
+struct Typical {
+    ink: f64,
+    size: f64,
+    error: f64,
+}
+
+impl Typical {
+    /// Whether a line is not bold, though most others are. Ink never gets less on paper, so
+    /// this can also be said of a line alone.
+    fn is_too_thin(&self, bold: &Look, normal: &Look) -> bool {
+        let wanted = f64::from(bold.ink / normal.ink);
+        f64::from(bold.ink) / self.ink.max(1.0) < 1.0 - 0.6 * (1.0 - wanted).max(0.2)
+    }
+
+    /// Whether a line is bold, though most others are not.
+    fn is_too_thick(&self, normal: &Look, bold: &Look) -> bool {
+        let wanted = f64::from(normal.ink / bold.ink);
+        let is_thick = f64::from(normal.ink) / self.ink > 1.0 + 0.6 * (wanted - 1.0).max(0.2);
+        // If the page really has this font, bold letters also have the shape of the bold one.
+        let has_shape = self.error > SIMILAR || bold.error < 1.5 * normal.error;
+        normal.error > SIMILAR / 2.0 && normal.size > 0.85 * self.size && is_thick && has_shape
+    }
+}
+
 /// Find out how to write the lines of a page, so that they look like one document.
 /// `usual` is the font most of it has, if that is known already.
 fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<usize>) -> Vec<Option<Look>> {
@@ -720,26 +745,40 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
     let votes: Vec<f64> = known.iter().map(|l| l.weight() * says(l)).collect();
     let total = |face: usize| known.iter().zip(&votes).map(|(l, votes)| votes * error(l, face)).sum::<f64>();
     let main = usual.or_else(|| (0..faces.len()).min_by(|a, b| total(*a).total_cmp(&total(*b))));
+    // The same font in bold, or the normal one of a bold one.
+    let sibling = |face: usize| {
+        let is_other = |f: &Face| f.family == faces[face].family && f.style.bold != faces[face].style.bold && !f.style.italic;
+        faces.iter().position(is_other)
+    };
     // Bold lines have more ink than others. So does small print, as ink always spreads
     // a little on paper.
     let of_main = |of: fn(&Look) -> f64| {
-        main.map(|m| middle_of(known.iter().filter_map(|l| Some((of(&l.fits[m]?), l.weight()))).collect()))
+        let main = main?;
+        let is_like_main = |l: &&&Measured| sibling(main).is_none_or(|s| error(l, main) <= error(l, s));
+        let mut like_main: Vec<&&Measured> = known.iter().filter(is_like_main).collect();
+        if like_main.is_empty() {
+            like_main = known.iter().collect();
+        }
+        Some(middle_of(like_main.into_iter().filter_map(|l| Some((of(&l.fits[main]?), l.weight()))).collect()))
     };
-    let usual = of_main(|l| f64::from(l.ink)).zip(of_main(|l| l.size));
+    let typical = of_main(|l| f64::from(l.ink)).zip(of_main(|l| l.size)).zip(of_main(|l| l.error));
+    let typical = typical.map(|((ink, size), error)| Typical { ink, size, error });
     let choose = |line: &Measured| {
         let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
-        let Some((usual, (ink, size))) = main.and_then(|m| line.fits[m]).zip(usual) else { return Some(best) };
+        let Some((usual, typical)) = main.and_then(|m| line.fits[m]).zip(typical.as_ref()) else { return Some(best) };
         let is_right = best.error < if line.weight() > SHORT as f64 { SIMILAR } else { SIMILAR / 2.0 };
         // One letter alone can look like any font.
         if is_right && line.weight() > 1.0 && best.error.max(0.03) < CLEARLY * usual.error {
             return Some(best);
         }
-        let is_bold = |l: &&Look| faces[l.face].family == faces[usual.face].family && faces[l.face].style.bold && l.face != usual.face;
-        let bold = line.fits.iter().flatten().find(is_bold).filter(|bold| {
-            let (more, wanted) = (f64::from(usual.ink) / ink, f64::from(usual.ink / bold.ink));
-            usual.error > SIMILAR / 2.0 && usual.size > 0.85 * size && line.weight() > SHORT as f64 && more > 1.0 + 0.6 * (wanted - 1.0).max(0.2)
+        let other = sibling(usual.face).and_then(|f| line.fits[f]).filter(|other| {
+            if faces[usual.face].style.bold {
+                typical.is_too_thin(&usual, other)
+            } else {
+                line.weight() > SHORT as f64 && typical.is_too_thick(&usual, other)
+            }
         });
-        Some(bold.copied().unwrap_or(usual))
+        Some(other.unwrap_or(usual))
     };
     let mut looks: Vec<Option<Look>> = lines.iter().map(|l| l.as_ref().and_then(choose)).collect();
 
@@ -1701,7 +1740,7 @@ impl Fit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Letters, Strip, continue_lines, fill_gaps, is_sign};
+    use super::{Letters, Look, Strip, Typical, continue_lines, fill_gaps, is_sign};
     use crate::geom::Affine;
 
     const DARK: [u8; 3] = [30, 45, 65];
@@ -1763,6 +1802,31 @@ mod tests {
         assert!(letters.odd.is_empty());
         assert!((0..strip.light.len()).all(|i| letters.own[i] == is_letter(i % 160, i / 160)));
         assert!((0..strip.light.len()).all(|i| !letters.hidden[i] || !is_picture(i % 160, i / 160)));
+    }
+
+    fn look(ink: f32, error: f64) -> Look {
+        Look { face: 0, size: 10.0, is_spaced: false, error, ink, usual_size: None, angle: None, color: None }
+    }
+
+    #[test]
+    fn a_line_with_too_little_ink_is_not_bold() {
+        // On a page where most lines are bold, and as the only line that is known.
+        for ink in [0.98, 0.76] {
+            let page = Typical { ink, size: 10.0, error: 0.04 };
+            assert!(page.is_too_thin(&look(0.76, 0.5), &look(1.04, 0.3)));
+            assert!(!page.is_too_thin(&look(0.97, 0.04), &look(1.4, 0.48)));
+        }
+    }
+
+    #[test]
+    fn a_line_with_more_ink_is_only_bold_if_its_letters_may_be() {
+        let known = Typical { ink: 1.05, size: 10.0, error: 0.04 };
+        assert!(known.is_too_thick(&look(1.37, 0.2), &look(0.99, 0.28)));
+        assert!(!known.is_too_thick(&look(1.31, 0.17), &look(1.03, 0.39)));
+        // The letters say nothing if it is just a similar font.
+        let similar = Typical { error: 0.3, ..known };
+        assert!(similar.is_too_thick(&look(1.42, 0.22), &look(1.09, 0.53)));
+        assert!(!similar.is_too_thick(&look(1.1, 0.22), &look(0.85, 0.53)));
     }
 
     #[test]
