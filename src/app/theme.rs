@@ -464,12 +464,16 @@ pub fn slider_below(ui: &mut Ui, segments: u8, steps: u8, value: &mut u8) -> Res
 
 /// A slider for percents, with the number beside it. That can also be typed.
 pub fn percent_slider(ui: &mut Ui, name: &str, value: &mut u8, range: RangeInclusive<u8>) -> Response {
+    // Enough for "100 %". If the number got wider or narrower, a window in the middle of the
+    // screen would, too, and the slider would move away from the pointer that drags it.
+    const NUMBER: f32 = 60.0;
     let rail = palette(ui).field_pressed;
     ui.scope(|ui| {
         // The rail has the same color as the handle.
         ui.visuals_mut().widgets.inactive.bg_fill = rail;
         ui.spacing_mut().slider_rail_height = 4.0;
-        ui.spacing_mut().slider_width = 200.0;
+        ui.spacing_mut().slider_width = 170.0;
+        ui.spacing_mut().interact_size.x = NUMBER;
         let slider = egui::Slider::new(value, range).suffix(" %").text(name).update_while_editing(false);
         ui.add(slider.handle_shape(egui::style::HandleShape::Circle))
     })

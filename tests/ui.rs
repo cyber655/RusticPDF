@@ -6199,6 +6199,23 @@ fn reading_scans_twice_can_be_turned_off() {
 }
 
 #[test]
+fn the_settings_stay_where_they_are_while_their_slider_moves() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-slider-{}/settings.txt", std::process::id()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // These numbers are not equally wide.
+    let places = [9, 11, 20, 90].map(|uncertainty| {
+        std::fs::write(&path, format!("uncertainty={uncertainty}")).unwrap();
+        let mut h = start_with(None, || Settings::load_from(path.clone()));
+        let (send, _state) = app(&mut h).connect_menu();
+        send.send(Command::Settings).unwrap();
+        settle(&mut h);
+        h.get_by_label("Read unclear words of scans twice").rect()
+    });
+    assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn scans_on_their_side_and_upside_down_are_read_too() {
     for degrees in [90, 180, 270] {
         let mut h = open_scan(&format!("turned_{degrees}"));
