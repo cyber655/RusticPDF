@@ -35,6 +35,8 @@ const PADDING: f64 = 0.18;
 const MAX_WIDTH: usize = 8192;
 /// Pixels next to each other in one go of the model for letters.
 const BATCH_WIDTH: usize = 8192;
+/// Light letters are at least that much brighter than what is behind them, up to 255.
+const LIGHT_LETTERS: f32 = 30.0;
 /// Below this, it is more likely a part of a photo than text.
 const MIN_CONFIDENCE: f32 = 0.5;
 /// So many clear letters are enough to know that a page is upright, if there are not
@@ -475,16 +477,20 @@ struct Strip {
     line_height: f64,
 }
 
-/// Make the paper of a line white, also in a gray row of a table. Otherwise, the model
-/// often takes the gray behind the last letter for a full stop or a colon.
+/// Make the paper of a line white, also in a gray row of a table, and light letters on
+/// something darker dark. Otherwise, the model often takes what is behind the last letter
+/// for a full stop or a colon.
 fn whiten(pixels: &mut [f32]) {
     let mut sorted = pixels.to_vec();
     sorted.sort_unstable_by(f32::total_cmp);
     let few = sorted.len() / 50;
     let (dark, paper, bright) = (sorted[few], sorted[sorted.len() / 2], sorted[sorted.len() - 1 - few]);
-    // White letters on a colored box would disappear.
     if paper - dark > bright - paper {
         pixels.iter_mut().for_each(|v| *v = (*v * 255.0 / paper).min(255.0));
+    } else if bright - paper > LIGHT_LETTERS {
+        // Such letters are often on a photo, which is not the same everywhere.
+        let paper = paper + 0.2 * (bright - paper);
+        pixels.iter_mut().for_each(|v| *v = ((255.0 - *v) * 255.0 / (255.0 - paper)).min(255.0));
     }
 }
 
@@ -694,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn gray_paper_becomes_white_and_white_letters_stay() {
+    fn paper_becomes_white_and_light_letters_dark() {
         // Each fifth pixel is ink.
         let line = |paper: f32, ink: f32| (0..200).map(|i| if i % 5 == 0 { ink } else { paper }).collect::<Vec<f32>>();
         let mut gray = line(204.0, 40.0);
@@ -702,6 +708,12 @@ mod tests {
         assert_eq!(gray, line(255.0, 50.0));
         let mut white_on_blue = line(150.0, 255.0);
         whiten(&mut white_on_blue);
-        assert_eq!(white_on_blue, line(150.0, 255.0));
+        assert_eq!(white_on_blue, line(255.0, 0.0));
+        let mut brighter_part_of_a_photo = [line(150.0, 255.0), vec![170.0; 50]].concat();
+        whiten(&mut brighter_part_of_a_photo);
+        assert_eq!(brighter_part_of_a_photo, [line(255.0, 0.0), vec![255.0; 50]].concat());
+        let mut almost_empty = [vec![250.0; 199], vec![0.0]].concat();
+        whiten(&mut almost_empty);
+        assert_eq!(almost_empty, [vec![250.0; 199], vec![0.0]].concat());
     }
 }
