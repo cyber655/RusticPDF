@@ -11,7 +11,7 @@
 
 <p>
 <b>Mac: <code>brew install cyber655/tap/rusticpdf</code></b><br>
-<b>Windows: <code>winget install cyber655.RusticPDF</code></b><br>
+<b>Windows: <a href="#windows">Install it with one command</a></b> (WinGet is coming soon)<br>
 <b>Linux: <a href="https://github.com/cyber655/rusticpdf/releases/latest">Download the latest version</a></b>
 </p>
 
@@ -85,14 +85,10 @@ blocks the editor the first time: click **Open Anyway** under **System Settings 
 You need Windows 10 or 11. Enter this in the **Terminal** or the **Command Prompt**:
 
 ```sh
-winget install cyber655.RusticPDF
-```
-
-Or without WinGet:
-
-```sh
 powershell -c "irm https://raw.githubusercontent.com/cyber655/rusticpdf/main/install-windows.ps1 | iex"
 ```
+
+**Coming soon:** `winget install cyber655.RusticPDF`. This does not work yet, because Microsoft is still checking the editor.
 
 Or download `windows-x64-setup.exe` from the [latest release](https://github.com/cyber655/rusticpdf/releases/latest) and open
 it. The file is not signed and still new, so there may be two warnings:
@@ -119,7 +115,7 @@ see [supported systems](docs/development.md#supported-systems).
 The editor looks for a new version once a day and tells you about it. It sends nothing about your files, and you can turn
 this off under **Settings…**, on a Mac in the menu **RusticPDF**, elsewhere in the menu **File**. On a Mac, one click installs
 it. Or enter `brew upgrade rusticpdf`, if you use Homebrew.
-On Windows, enter `winget upgrade cyber655.RusticPDF`. New versions arrive there a little later, after a check by Microsoft.
+On Windows, quit the editor and enter the [command from above](#windows) again.
 
 ## License
 
