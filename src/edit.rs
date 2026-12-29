@@ -1013,7 +1013,7 @@ fn plan<'a>(
         let run = &scene.runs[line.runs[place.run]];
         let (mut pieces, mut advances) = (vec![], vec![]);
         for (family, text) in by_font(&hunk.text, |i| font_at(first + i)) {
-            let shaped = shape(pdf, &scene.fonts[run.font], run, &text, family, bullet, &mut result.notes)?;
+            let shaped = shape(pdf, &scene.fonts, run, &text, family, bullet, &mut result.notes)?;
             pieces.extend(shaped.0);
             advances.extend(shaped.1);
         }
@@ -1470,7 +1470,7 @@ fn insertion_point(scene: &Scene, line: &Line, range: &Range<usize>) -> Insertio
 /// font or a stand-in. Also returns the width of every character in text space.
 fn shape(
     pdf: &mut Pdf,
-    font: &Font,
+    fonts: &[Font],
     run: &Run,
     text: &str,
     family: Option<&str>,
@@ -1479,6 +1479,7 @@ fn shape(
 ) -> Result<(Vec<Piece>, Vec<f64>)> {
     /// Gap for a space in fonts that have none, in 1/1000 em.
     const GAP: f64 = -280.0;
+    let font = &fonts[run.font];
     let mut out = vec![];
     // Piece of each character; `None` if nothing can draw it.
     let mut slots: Vec<Option<usize>> = vec![];
@@ -1568,16 +1569,8 @@ fn shape(
         let code = Code { code: gid as u32, len: 2 };
         out[slot] = Piece::Foreign { font, code, width, size: 1.0, color: None };
     }
-    let em = run.size * run.h_scale / 1000.0;
-    let advance = |p: &Piece| match p {
-        Piece::Original(Item::Glyph(c)) => {
-            let word = if c.takes_word_space() { run.word_space } else { 0.0 };
-            font.width(*c) * em + (run.char_space + word) * run.h_scale
-        }
-        Piece::Original(Item::Adjust(a)) => -a * em,
-        Piece::Foreign { width, size, .. } => width * em * size + run.char_space * run.h_scale,
-    };
-    let advances = slots.into_iter().map(|s| s.map_or(0.0, |s| advance(&out[s]))).collect();
+    // The same widths as those the letters are written with, or the cursor would drift away.
+    let advances = slots.into_iter().map(|s| s.map_or(0.0, |s| out[s].advance(run, fonts))).collect();
     Ok((out, advances))
 }
 
