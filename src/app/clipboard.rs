@@ -1,7 +1,7 @@
 //! Copying and pasting outside of text that is being typed. In there, the
 //! text field does it.
 
-use super::canvas::{PageMenu, PlacedPage};
+use super::canvas::{PageMenu, PlacedPage, screen_to_view};
 use super::sidebar::{count_of, page_numbers, rotate_entries};
 use super::{App, Selected, cmd, cmd_shift};
 use crate::document::Pdf;
@@ -371,10 +371,10 @@ impl App {
         let (width, height) = excerpt.size();
         let own = if starts_there { (0.0, excerpt.first_line() / 2.0) } else { (width / 2.0, height / 2.0) };
         let (page_width, page_height) = scene.page_box.size();
-        let at = (pos - page.rect.min) / self.canvas.zoom;
+        let at = screen_to_view(page.rect, self.canvas.zoom, pos);
         let at = (
-            (at.x as f64 - own.0).clamp(0.0, (page_width - width).max(0.0)),
-            (at.y as f64 - own.1).clamp(0.0, (page_height - height).max(0.0)),
+            (at.0 - own.0).clamp(0.0, (page_width - width).max(0.0)),
+            (at.1 - own.1).clamp(0.0, (page_height - height).max(0.0)),
         );
         if let Err(e) = excerpt.put(&mut open.pdf, &scene, at) {
             open.pdf.rollback();

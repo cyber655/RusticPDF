@@ -1,6 +1,6 @@
 //! The "Add" menu: new text, pictures, handwriting and shapes.
 
-use super::canvas::{Added, PlacedPage};
+use super::canvas::{Added, PlacedPage, screen_to_view};
 use super::draw::Tool;
 use super::theme::{self, Sketch, icons};
 use super::{ACCENT, App, Selected};
@@ -106,10 +106,7 @@ impl App {
         let natural = size.unwrap_or_else(|| (points(picture.width), points(picture.height)));
         let k = (width * part / natural.0).min(height * part / natural.1).min(1.0);
         let size = (natural.0 * k, natural.1 * k);
-        let middle = at.map(|(pos, page)| {
-            let v = (pos - page.rect.min) / self.canvas.zoom;
-            (v.x as f64, v.y as f64)
-        });
+        let middle = at.map(|(pos, page)| screen_to_view(page.rect, self.canvas.zoom, pos));
         let middle = middle.unwrap_or((width / 2.0, height / 2.0));
         let at = (
             (middle.0 - size.0 / 2.0).clamp(0.0, (width - size.0).max(0.0)),
@@ -189,8 +186,7 @@ impl App {
 /// Text for a screen position on a page that is drawn at `rect`. On a page
 /// without text it looks like the end of the page before.
 fn new_text(scene: &Scene, before: Option<&Scene>, rect: Rect, zoom: f32, pos: Pos2) -> NewText {
-    let at = (pos - rect.min) / zoom;
-    let at = (at.x as f64, at.y as f64);
+    let at = screen_to_view(rect, zoom, pos);
     let mut text = match before.filter(|_| scene.lines.is_empty()) {
         Some(before) => NewText::like_end(before, at),
         None => NewText::like(scene, at),

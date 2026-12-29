@@ -1,13 +1,13 @@
 //! Drawing a new line, arrow or box on a page by dragging the mouse, and
 //! blacking something out in the same way.
 
-use super::canvas::PlacedPage;
+use super::canvas::{PlacedPage, view_to_screen};
 use super::handwriting::on_page;
 use super::{App, Selected};
 use crate::edit::{self, NewShape};
 use crate::geom::Point;
 use crate::scene::Selection;
-use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Stroke, Ui};
 use lopdf::ObjectId;
 
 /// A shorter drag, in pixels, was a click.
@@ -112,13 +112,13 @@ impl App {
         }
         let shape = tool.shape(from, to);
         let painter = ui.painter().with_clip_rect(page.rect);
+        let point = |p: &Point| view_to_screen(page.rect, zoom, *p);
         if tool == Tool::BlackOut {
-            let point = |p: Point| page.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom;
             // What is below can still be seen until the mouse is released.
-            painter.rect_filled(Rect::from_two_pos(point(from), point(to)), 0.0, Color32::from_black_alpha(150));
+            painter.rect_filled(Rect::from_two_pos(point(&from), point(&to)), 0.0, Color32::from_black_alpha(150));
         }
         for line in shape.lines(THICKNESS) {
-            let points = line.iter().map(|p| page.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom).collect();
+            let points = line.iter().map(point).collect();
             painter.line(points, Stroke::new(THICKNESS as f32 * zoom, Color32::BLACK));
         }
         if !bg.drag_stopped() {

@@ -1,6 +1,6 @@
 //! Finding text in the whole file.
 
-use super::canvas::PlacedPage;
+use super::canvas::{PlacedPage, view_to_screen};
 use super::theme::{self, Sketch};
 use super::toolbar_number::Typed;
 use super::App;
@@ -199,11 +199,7 @@ impl PageText {
 
 /// Points of a page on the screen.
 pub(super) fn on_screen(to_view: &Affine, page: Rect, zoom: f32, quad: &Quad) -> Vec<Pos2> {
-    let point = |p: &(f64, f64)| {
-        let (x, y) = to_view.apply(*p);
-        page.min + vec2(x as f32, y as f32) * zoom
-    };
-    quad.iter().map(point).collect()
+    quad.iter().map(|p| view_to_screen(page, zoom, to_view.apply(*p))).collect()
 }
 
 /// The heading above the places on a page.

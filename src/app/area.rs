@@ -1,6 +1,6 @@
 //! Selecting everything in an area: hold Shift and drag over the page.
 
-use super::canvas::{PlacedPage, grown, to_page, to_screen};
+use super::canvas::{PlacedPage, grown, to_page, to_screen, view_to_screen};
 use super::handwriting::on_page;
 use super::{ACCENT, App, Selected};
 use crate::geom::{Affine, Point, quad_contains};
@@ -68,7 +68,7 @@ impl App {
         self.selected = sel.map(|sel| Selected { page, sel });
 
         self.paint_selected(ui, &to_screen(&scene, place.rect, zoom));
-        let corner = |p: Point| place.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom;
+        let corner = |p: Point| view_to_screen(place.rect, zoom, p);
         let rect = Rect::from_two_pos(corner(from), corner(to));
         ui.painter().rect(rect, 0, ACCENT.gamma_multiply(0.06), Stroke::new(1.0, ACCENT), StrokeKind::Middle);
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);

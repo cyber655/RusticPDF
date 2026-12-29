@@ -1,14 +1,14 @@
 //! New and moved text lines up with the text of the page before, so that pages
 //! look alike. The sides of text boxes also line up with text on the same page. All positions are as displayed: from the top left, y down.
 
-use super::canvas::PlacedPage;
+use super::canvas::{PlacedPage, view_to_screen};
 use super::text_box::Side;
 use super::{ACCENT, App};
 use crate::edit::NewText;
 use crate::geom::{Affine, Point};
 use crate::flow;
 use crate::scene::{Scene, Selection};
-use eframe::egui::{Pos2, Rect, Shape, Stroke, Ui, vec2};
+use eframe::egui::{Pos2, Rect, Shape, Stroke, Ui};
 use lopdf::ObjectId;
 use std::rc::Rc;
 
@@ -185,8 +185,7 @@ impl Aligned {
     /// Lines through the page where the text lines up.
     pub fn paint(&self, ui: &Ui, page: PlacedPage, zoom: f32) {
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(page.rect));
-        let on_screen = |(x, y): Point| page.rect.min + vec2(x as f32, y as f32) * zoom;
-        let (at, stroke) = (on_screen(self.at), Stroke::new(1.0, ACCENT.gamma_multiply(0.8)));
+        let (at, stroke) = (view_to_screen(page.rect, zoom, self.at), Stroke::new(1.0, ACCENT.gamma_multiply(0.8)));
         let dashed = |ends: [Pos2; 2]| painter.extend(Shape::dashed_line(&ends, stroke, 5.0, 4.0));
         for x in self.has_left.then_some(self.at.0).into_iter().chain(self.right) {
             paint_edge(ui, page.rect, x, zoom);

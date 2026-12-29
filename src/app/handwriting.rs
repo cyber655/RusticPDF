@@ -1,7 +1,7 @@
 //! Writing on a page with the mouse or a pen, such as a signature. All of it
 //! becomes one shape, which can be moved, resized and recolored like others.
 
-use super::canvas::PlacedPage;
+use super::canvas::{PlacedPage, screen_to_view, view_to_screen};
 use super::theme::{self, icons};
 use super::{App, Selected, divider};
 use crate::edit;
@@ -54,10 +54,9 @@ enum End {
     Discard,
 }
 
-/// A screen position in points from the top left corner of a page.
+/// A screen position in points from the top left corner of a page, but never outside of it.
 pub(super) fn on_page(page: Rect, zoom: f32, pos: Pos2) -> Point {
-    let v = (page.clamp(pos) - page.min) / zoom;
-    (v.x as f64, v.y as f64)
+    screen_to_view(page, zoom, page.clamp(pos))
 }
 
 impl App {
@@ -178,8 +177,7 @@ impl App {
         let width = self.pen.width as f32 * zoom;
         let painter = ui.painter().with_clip_rect(page.rect);
         for line in &written.lines {
-            let points: Vec<Pos2> =
-                line.iter().map(|p| page.rect.min + vec2(p.0 as f32, p.1 as f32) * zoom).collect();
+            let points: Vec<Pos2> = line.iter().map(|p| view_to_screen(page.rect, zoom, *p)).collect();
             // Round ends. For a dot, this is all there is.
             for end in [points.first(), points.last()].into_iter().flatten() {
                 painter.circle_filled(*end, width / 2.0, color);

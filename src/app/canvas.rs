@@ -543,10 +543,7 @@ impl TextEditor {
         }
         let (_, outline) = self.outlines(view.zoom).into_iter().find(|(page, _)| *page == self.page)?;
         let (rect, to_view) = (view.rect_of(self.page)?, self.scene.page_box.to_view());
-        Some(outline.map(|p| {
-            let (x, y) = to_view.apply(p);
-            rect.min + vec2(x as f32, y as f32) * view.zoom
-        }))
+        Some(outline.map(|p| view_to_screen(rect, view.zoom, to_view.apply(p))))
     }
 
     /// Where a screen position is along the baseline.
@@ -877,8 +874,8 @@ impl TextEditor {
         let (x, y) = self.carets[i];
         let (page, lift) = self.sheet_of(y);
         let on_page = self.lifted(lift).apply(self.frame().apply((x, y + up * self.text_line().size)));
-        let (x, y) = self.scene.page_box.to_view().apply(on_page);
-        view.rect_of(page).map(|r| r.min + vec2(x as f32, y as f32) * view.zoom)
+        let in_view = self.scene.page_box.to_view().apply(on_page);
+        view.rect_of(page).map(|rect| view_to_screen(rect, view.zoom, in_view))
     }
 
     /// The text field, a single invisible point at the cursor.
@@ -1011,10 +1008,7 @@ impl TextEditor {
         let to_view = self.scene.page_box.to_view();
         for (page, outline) in self.outlines(view.zoom) {
             let Some(rect) = view.rect_of(page) else { continue };
-            let corner = |p| {
-                let (x, y) = to_view.apply(p);
-                rect.min + vec2(x as f32, y as f32) * view.zoom
-            };
+            let corner = |p| view_to_screen(rect, view.zoom, to_view.apply(p));
             let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
             text_box::paint(ui, &outline.map(corner), stroke);
         }
@@ -1126,8 +1120,8 @@ impl App {
     /// Screen position of a point on a visible page.
     pub fn screen_pos(&self, page: ObjectId, p: Point) -> Option<Pos2> {
         let rect = self.page_rect(page)?;
-        let v = self.open.as_ref()?.pdf.page_box(page).to_view().apply(p);
-        Some(rect.min + vec2(v.0 as f32, v.1 as f32) * self.canvas.zoom)
+        let in_view = self.open.as_ref()?.pdf.page_box(page).to_view().apply(p);
+        Some(view_to_screen(rect, self.canvas.zoom, in_view))
     }
 
     /// Where a visible page is on screen.
@@ -1501,8 +1495,8 @@ impl App {
                     // A click starts typing in it.
                     ui.ctx().set_cursor_icon(CursorIcon::Text);
                     let to_view = scene.page_box.to_view();
-                    let corner = |p: Point| to_view.apply(p);
-                    let points = scene.scanned_lines[line].quad().map(corner).map(|(x, y)| page.rect.min + vec2(x as f32, y as f32) * self.canvas.zoom);
+                    let corner = |p: Point| view_to_screen(page.rect, self.canvas.zoom, to_view.apply(p));
+                    let points = scene.scanned_lines[line].quad().map(corner);
                     ui.painter().add(Shape::closed_line(points.to_vec(), Stroke::new(1.0, ACCENT.gamma_multiply(0.6))));
                 } else if let (Some(hit), Some(PlacedPage { rect, .. })) = (hit, page)
                     && let Some(scene) = self.scene(hit.page)
@@ -2140,10 +2134,20 @@ fn type_breaks(events: &mut [egui::Event]) -> bool {
     pressed_enter
 }
 
+/// Screen position → points from the top left corner of a page drawn at `rect`.
+pub(super) fn screen_to_view(rect: Rect, zoom: f32, pos: Pos2) -> Point {
+    let v = (pos - rect.min) / zoom;
+    (v.x as f64, v.y as f64)
+}
+
+/// Points from the top left corner of a page drawn at `rect` → screen position.
+pub(super) fn view_to_screen(rect: Rect, zoom: f32, (x, y): Point) -> Pos2 {
+    rect.min + vec2(x as f32, y as f32) * zoom
+}
+
 /// Screen position → page space, for a page drawn at `rect`.
 pub(super) fn to_page(scene: &Scene, rect: Rect, zoom: f32, pos: Pos2) -> Option<Point> {
-    let v = (pos - rect.min) / zoom;
-    Some(scene.page_box.to_view().invert()?.apply((v.x as f64, v.y as f64)))
+    Some(scene.page_box.to_view().invert()?.apply(screen_to_view(rect, zoom, pos)))
 }
 
 /// Page space → screen, for a page drawn at `rect`.
