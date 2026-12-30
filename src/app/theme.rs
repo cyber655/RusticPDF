@@ -280,6 +280,7 @@ pub enum Sketch {
     BlackOut,
     Scan,
     Page,
+    Book,
 }
 
 impl Sketch {
@@ -308,6 +309,13 @@ impl Sketch {
             Sketch::Page => {
                 let outline = vec![(0.15, -0.8), (0.55, -0.4), (0.55, 0.8), (-0.55, 0.8), (-0.55, -0.8), (0.15, -0.8)];
                 vec![outline, vec![(0.15, -0.8), (0.15, -0.4), (0.55, -0.4)]]
+            }
+            // Open, with the fold in the middle.
+            Sketch::Book => {
+                let side = |x: f32| {
+                    vec![(0.0, -0.45), (0.35 * x, -0.65), (0.85 * x, -0.65), (0.85 * x, 0.5), (0.35 * x, 0.5), (0.0, 0.7)]
+                };
+                vec![side(-1.0), side(1.0), vec![(0.0, -0.45), (0.0, 0.7)]]
             }
             Sketch::Close => vec![vec![(-0.5, -0.5), (0.5, 0.5)], vec![(-0.5, 0.5), (0.5, -0.5)]],
         }

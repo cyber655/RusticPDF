@@ -101,6 +101,11 @@ impl App {
     pub(super) fn show_panel(&mut self, ui: &mut Ui) {
         self.number_has_keys = self.typing.is_some();
         self.finish_typing();
+        if self.settings.read_mode && self.search.is_none() {
+            // Nothing can be selected, so there is more room for the pages.
+            self.panel_shown = None;
+            return;
+        }
         let shown = self.move_panel();
         let width = egui::lerp(FOLDED_WIDTH..=OPEN_WIDTH, shown);
         let margins = egui::Margin { left: MARGIN, right: MARGIN, top: MARGIN, bottom: 0 };
@@ -183,7 +188,7 @@ impl App {
                 });
             }
             // Also while a longer word is not found, or the panel would change with every letter.
-            _ if self.has_found() || self.is_list_unfolded() => {
+            _ if self.has_found() || self.is_list_unfolded() || self.settings.read_mode => {
                 header(ui, "Search results");
                 self.found_list(ui);
             }

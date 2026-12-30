@@ -88,7 +88,7 @@ mod mac {
         let pages = [Command::RecognizeText, Command::RotateLeft, Command::RotateRight];
         let edit = [&edit[..], &pages, &[Command::MakeRoom]].concat();
         assert_eq!(click_all(&menus[2], &commands), edit);
-        assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth]);
+        assert_eq!(click_all(&menus[3], &commands), [Command::ZoomIn, Command::ZoomOut, Command::FitWidth, Command::ReadMode]);
         list_files();
         assert_eq!(recent.itemAtIndex(0).unwrap().title().to_string(), "chrome.pdf");
         assert_eq!(click_all(&recent, &commands), [Command::OpenRecent(0)]);

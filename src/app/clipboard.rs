@@ -119,7 +119,7 @@ pub fn accept_ctrl(ctx: &Context) {
     }
 }
 
-fn copy_button(ui: &mut Ui) -> bool {
+pub(super) fn copy_button(ui: &mut Ui) -> bool {
     let clicked = ui.add(egui::Button::new("Copy").shortcut_text(ui.ctx().format_shortcut(&COPY))).clicked();
     if clicked {
         ui.close();
@@ -212,7 +212,7 @@ impl App {
     }
 
     /// Remember how copied text looks: ranges of units in some lines.
-    fn remember_look(&mut self, text: &str, scene: &Scene, parts: &[(usize, Range<usize>)]) {
+    pub(super) fn remember_look(&mut self, text: &str, scene: &Scene, parts: &[(usize, Range<usize>)]) {
         let Some(open) = &self.open else { return };
         // If that is not possible, there still are the letters in the clipboard.
         let excerpt = Excerpt::new(&open.pdf, scene, parts).ok();

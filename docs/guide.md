@@ -24,7 +24,8 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
 | <kbd>⇧</kbd>, then drag over the page | Select everything there: text, pictures and shapes |
 | <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis if it is pressed after the drag has begun |
-| <kbd>⌘</kbd> click | Open a link |
+| <kbd>⌘</kbd> <kbd>E</kbd> | Switch between reading and editing |
+| <kbd>⌘</kbd> click | Open a link, while reading also without <kbd>⌘</kbd> |
 | <kbd>⌘</kbd> <kbd>L</kbd> / <kbd>⌘</kbd> <kbd>R</kbd> | Turn the selected pages, or the one in view, to the left / right |
 | Pinch or <kbd>⌘</kbd> scroll | Zoom |
 
@@ -146,9 +147,14 @@ files stay.
 **Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
 same way.
 
-**Links.** Hold <kbd>⌘</kbd> and click a link to open it in the browser, or to go to its place in the file. Without the key, a click
-selects the text there. While the pointer is on a link, the lower left corner shows where it leads. Only links to websites, mail
-addresses and pages of the same file work, because others could start programs.
+**Reading.** “Read” in the toolbar, or <kbd>⌘</kbd> <kbd>E</kbd>, switches to a mode in which nothing changes by accident. A click opens a
+link, and dragging over text marks it to copy it. A double-click marks a word, a triple-click the whole line. This also works in
+scans whose text was recognized. Forms can still be filled in. The tools for editing and the panel on the right are hidden, and
+pages cannot be moved or deleted. The mode applies to all tabs and is remembered. A new document switches back to editing.
+
+**Links.** While reading, a click opens a link in the browser, or goes to its place in the file. While editing, hold <kbd>⌘</kbd> for
+that, because a click selects the text there. While the pointer is on a link, the lower left corner shows where it leads. Only
+links to websites, mail addresses and pages of the same file work, because others could start programs.
 
 **Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was

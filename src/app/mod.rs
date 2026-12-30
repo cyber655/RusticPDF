@@ -21,6 +21,7 @@ mod page_size;
 mod panel;
 mod password;
 mod platform;
+mod reading;
 mod recent;
 mod recognize;
 mod save_as;
@@ -255,6 +256,7 @@ const PRINT: KeyboardShortcut = cmd(Key::P);
 /// ⌘P on a Mac, but many people are used to Ctrl from other systems.
 const PRINT_CTRL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::P);
 const FIND: KeyboardShortcut = cmd(Key::F);
+const READ_MODE: KeyboardShortcut = cmd(Key::E);
 const ROTATE_LEFT: KeyboardShortcut = cmd(Key::L);
 const ROTATE_RIGHT: KeyboardShortcut = cmd(Key::R);
 const UNDO: KeyboardShortcut = cmd(Key::Z);
@@ -373,6 +375,8 @@ impl App {
 
     /// Create a file with one empty page. It gets its place when it is saved.
     pub fn new_file(&mut self) {
+        // There is nothing to read in it.
+        self.set_read_mode(false);
         match Pdf::blank(NEW_PAGE.0, NEW_PAGE.1) {
             Ok(pdf) => self.show_file(pdf, self.unused_name().into(), true),
             Err(e) => self.error(e),
@@ -669,7 +673,7 @@ impl App {
         if pdfs.is_empty() {
             return;
         }
-        if self.open.is_none() || on_tabs {
+        if self.open.is_none() || on_tabs || self.settings.read_mode {
             self.open_files(pdfs);
             return;
         }
@@ -701,6 +705,7 @@ impl App {
         let settings = hit(&SETTINGS);
         let paste_matching = hit(&clipboard::PASTE_MATCHING);
         let (rotate_left, rotate_right) = (hit(&ROTATE_LEFT), hit(&ROTATE_RIGHT));
+        let read_mode = hit(&READ_MODE);
         let zoom_in = hit(&cmd(Key::Plus)) || hit(&cmd(Key::Equals));
         let zoom_out = hit(&cmd(Key::Minus));
         let zoom_reset = hit(&cmd(Key::Num0));
@@ -743,10 +748,14 @@ impl App {
         if paste_matching {
             self.paste_matching();
         }
-        if rotate_left {
+        if read_mode && self.open.is_some() {
+            self.set_read_mode(!self.settings.read_mode);
+        }
+        let is_reading = self.settings.read_mode;
+        if rotate_left && !is_reading {
             self.rotate_pages(-90);
         }
-        if rotate_right {
+        if rotate_right && !is_reading {
             self.rotate_pages(90);
         }
         if zoom_in {
@@ -779,6 +788,10 @@ impl App {
             return;
         }
         if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || in_number {
+            return;
+        }
+        if self.settings.read_mode {
+            self.read_keys();
             return;
         }
         self.copy_or_paste();
@@ -891,12 +904,17 @@ impl App {
         // The smaller the window, the more names give way to icons, the least important ones first.
         let pages = self.open.as_ref().map_or(0, |o| o.pdf.pages().len());
         let width = ui.available_width() - toolbar_number::extra_width(pages);
-        let (show_label, show_all_names) = (width > 1145.0, width > 1045.0);
-        let (show_names, show_count) = (width > 925.0, width > 745.0);
+        // Without the button for reading, first with its name and then without it.
+        let (wide, width) = (width - 78.0, width - 30.0);
+        let (show_label, show_all_names) = (wide > 1145.0, wide > 1045.0);
+        let (show_names, show_count) = (wide > 925.0, width > 745.0);
         // The zoom can still be typed, and changed with the mouse and the keyboard.
         let show_zoom_buttons = width > 700.0;
         // Only files with many pages need this room, in the smallest windows.
         let show_add_name = width > 645.0;
+        // It is also in the menu "File".
+        let show_print = show_add_name;
+        let is_reading = self.settings.read_mode;
         let button = |ui: &mut Ui, enabled: bool, icon: char, name: &str, tip: &str| {
             if show_names {
                 return ui.add_enabled(enabled, theme::quiet((theme::icon(icon), name))).on_hover_text(tip);
@@ -914,11 +932,14 @@ impl App {
                     self.save();
                 }
                 self.save_menu(ui);
-                if button(ui, true, icons::PRINT, "Print…", &print_tip).clicked() {
+                if show_print && button(ui, true, icons::PRINT, "Print…", &print_tip).clicked() {
                     self.print();
                 }
                 divider(ui);
-                self.add_button(ui, show_add_name);
+                self.read_button(ui, show_names);
+                if !is_reading {
+                    self.add_button(ui, show_add_name);
+                }
                 let history = self.open.as_ref().map(|o| &o.pdf);
                 let undo = history.and_then(|p| p.undo_label()).map(|l| format!("Undo: {l}  {undo_tip}"));
                 let redo = history.and_then(|p| p.redo_label()).map(|l| format!("Redo: {l}  {redo_tip}"));
@@ -933,15 +954,17 @@ impl App {
                     self.redo();
                 }
                 self.history_button(ui, show_all_names);
-                divider(ui);
-                if show_label {
-                    ui.add_space(6.0);
-                    ui.weak("Select text by");
-                    ui.add_space(6.0);
+                if !is_reading {
+                    divider(ui);
+                    if show_label {
+                        ui.add_space(6.0);
+                        ui.weak("Select text by");
+                        ui.add_space(6.0);
+                    }
+                    self.granularity_choice(ui);
+                    ui.add_space(4.0);
+                    self.scan_button(ui, show_names);
                 }
-                self.granularity_choice(ui);
-                ui.add_space(4.0);
-                self.scan_button(ui, show_names);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Stays on until the user zooms or clicks it again.
                     let fitting = has_file && self.canvas.fit;

@@ -5,8 +5,8 @@ use super::updates::Reason;
 use super::clipboard::{COPY, PASTE, PASTE_MATCHING};
 use super::page_size::SizeEntry;
 use super::{
-    App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, SETTINGS, UNDO, cmd,
-    theme, website,
+    App, CLOSE, FIND, NEW, NEW_TAB, Next, OPEN, PRINT, READ_MODE, REDO, ROTATE_LEFT, ROTATE_RIGHT, SAVE, SAVE_AS, SETTINGS,
+    UNDO, cmd, theme, website,
 };
 use crate::document::PageSize;
 use crate::scene::Granularity;
@@ -51,6 +51,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     FitWidth,
+    ReadMode,
     SelectBy(Granularity),
     MakeRoom,
 }
@@ -129,6 +130,8 @@ pub fn menus(mac: bool) -> Vec<(&'static str, Vec<Item>)> {
         Entry("Zoom In", Some(cmd(Key::Plus)), Command::ZoomIn),
         Entry("Zoom Out", Some(cmd(Key::Minus)), Command::ZoomOut),
         Entry("Fit Page Width", Some(cmd(Key::Num0)), Command::FitWidth),
+        Line,
+        Entry("Read Mode", Some(READ_MODE), Command::ReadMode),
     ];
     let mut help = vec![
         Entry("Visit detailed-charts.com", None, Command::Website),
@@ -166,6 +169,7 @@ pub struct State {
     is_recognizing: bool,
     granularity: Granularity,
     make_room: bool,
+    read_mode: bool,
     /// The last one first.
     pub recent: Vec<RecentFile>,
 }
@@ -176,6 +180,8 @@ impl State {
         match command {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
+            // Not those that text fields need, too, such as "Paste".
+            RecognizeText | AddPage(_) | RotateLeft | RotateRight | SelectBy(_) | MakeRoom if self.read_mode => false,
             Settings | Quit | New | NewTab | Open | SelectBy(_) | MakeRoom => !self.busy,
             OpenRecent(i) => !self.busy && self.recent.get(i).is_some_and(|f| !f.is_missing),
             Close => self.can_close && !self.busy,
@@ -189,6 +195,7 @@ impl State {
         match command {
             Command::SelectBy(g) => Some(self.granularity == g),
             Command::MakeRoom => Some(self.make_room),
+            Command::ReadMode => Some(self.read_mode),
             _ => None,
         }
     }
@@ -217,6 +224,7 @@ impl App {
             is_recognizing: self.recognition.is_some(),
             granularity: self.granularity,
             make_room: self.settings.make_room,
+            read_mode: self.settings.read_mode,
             recent: self.recent_entries(),
         }
     }
@@ -299,6 +307,7 @@ impl App {
             Command::ZoomIn => self.canvas.zoom_by(1.25),
             Command::ZoomOut => self.canvas.zoom_by(0.8),
             Command::FitWidth => self.canvas.fit_width(),
+            Command::ReadMode => self.set_read_mode(!self.settings.read_mode),
             Command::SelectBy(granularity) => self.set_granularity(granularity),
             Command::MakeRoom => {
                 self.settings.make_room = !self.settings.make_room;

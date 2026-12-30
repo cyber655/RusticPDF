@@ -4,6 +4,7 @@ use super::clipboard::{COPY, paste_button};
 use super::adjust::{Placement, around, normalize_angle};
 use super::align::{self, Aligned, Edges};
 use super::area::Area;
+use super::reading::MarkedText;
 use super::sidebar::rotate_entries;
 use super::text_box::{self, Grip, Side};
 use super::{ACCENT, App, Selected, new_pages_hint, theme};
@@ -56,6 +57,8 @@ pub struct CanvasState {
     pub(super) aligned: Option<Aligned>,
     /// Everything in there is being selected.
     pub(super) marked: Option<Area>,
+    /// The same for text, while reading.
+    pub(super) marked_text: Option<MarkedText>,
     /// Visible pages and where they are on screen.
     visible: Vec<PlacedPage>,
     /// The same for all pages.
@@ -95,6 +98,7 @@ impl Default for CanvasState {
             drag_from: Pos2::ZERO,
             aligned: None,
             marked: None,
+            marked_text: None,
             visible: vec![],
             places: vec![],
             area: Rect::ZERO,
@@ -1299,6 +1303,10 @@ impl App {
             && !bg.triple_clicked()
         {
             self.open_link(target);
+        }
+        if self.settings.read_mode {
+            self.read(ui, bg, visible, link.is_some());
+            return;
         }
         // While typing, the mouse places the cursor. A click anywhere else
         // finishes the text and then counts as a normal click.

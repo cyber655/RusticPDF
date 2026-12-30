@@ -1,5 +1,5 @@
-//! Following the links on a page. While editing, that needs ⌘ or Ctrl, because a
-//! click is for the text there.
+//! Following the links on a page. While reading, that takes a click. While editing, it
+//! also needs ⌘ or Ctrl, because a click is for the text there.
 
 use super::canvas::{PlacedPage, page_under, screen_to_view};
 use super::{App, theme};
@@ -21,7 +21,7 @@ impl App {
         }
         let target = self.link_at(bg.hover_pos().or(bg.interact_pointer_pos())?, visible)?;
         // On a Mac it is ⌘, but many people are used to Ctrl from other systems.
-        let opens = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let opens = self.settings.read_mode || ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let place = match &target {
             Target::Address(address) => address.clone(),
             Target::Page { page, .. } => {

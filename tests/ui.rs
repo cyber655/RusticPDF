@@ -7052,3 +7052,52 @@ fn a_link_opens_with_a_key_while_editing() {
     assert_eq!(click_address(&mut h, on_link, Modifiers::NONE), None);
     assert_eq!(selected_text(&mut h), ["See our website"]);
 }
+
+// ---- reading -------------------------------------------------------------
+
+#[test]
+fn reading_marks_text_and_changes_nothing() {
+    let content = text(72.0, 700.0, "See our website") + &text(72.0, 600.0, "Other text");
+    let mut h = open_pages("read", 0, &[content.clone(), content], Some([70, 695, 170, 715]));
+    click_button(&mut h, "Read");
+    settle(&mut h);
+    assert!(h.query_by_label("Nothing selected").is_none(), "more room for the pages");
+    assert!(h.query_by_label("Add").is_none() && h.query_by_label("OCR").is_none());
+
+    // Dragging marks text, even if that begins on a link. Only a click opens it.
+    let left = vec2(-1.0, 0.0);
+    let (from, to) = (word(&mut h, "See") + left, word(&mut h, "website") + left);
+    drag(&mut h, from, &[from + (to - from) / 2.0, to]);
+    assert_eq!(copy(&mut h, false).as_deref(), Some("See our"));
+    h.run_steps(40);
+    assert_eq!(click_address(&mut h, from, Modifiers::NONE).as_deref(), Some("https://example.com"));
+    h.run_steps(40);
+    let other = word(&mut h, "Other");
+    double_click(&mut h, other);
+    assert_eq!(copy(&mut h, false).as_deref(), Some("Other"));
+    keys(&mut h, Key::Escape, 1);
+    assert_eq!(copy(&mut h, false), None);
+
+    // Neither the text nor the pages can be deleted or moved.
+    keys(&mut h, Key::Delete, 1);
+    let first = thumb(&mut h, 1);
+    click(&mut h, first);
+    keys(&mut h, Key::Delete, 1);
+    assert_eq!(page_count(&mut h), 2);
+    let app = app(&mut h);
+    assert!(app.selected.is_none() && !app.open.as_ref().unwrap().pdf.is_dirty());
+}
+
+#[test]
+fn the_mode_is_remembered() {
+    let path = std::env::temp_dir().join(format!("rusticpdf-mode-{}/settings.txt", std::process::id()));
+    let open = || start_with(Some("chrome.pdf"), || Settings::load_from(path.clone()));
+    for reads in [true, false] {
+        let mut h = open();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+        settle(&mut h);
+        assert_eq!(Settings::load_from(path.clone()).read_mode, reads);
+        assert_eq!(open().query_by_label("Nothing selected").is_none(), reads);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

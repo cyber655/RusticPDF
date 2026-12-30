@@ -16,6 +16,8 @@ pub struct Settings {
     pub granularity: Granularity,
     /// Text below makes way for text that gets longer.
     pub make_room: bool,
+    /// Whether pages are only read, so that a click changes nothing.
+    pub read_mode: bool,
     pub look_for_updates: bool,
     /// Whether the start page has a list of the files opened last, see `recent`.
     pub show_recent: bool,
@@ -41,6 +43,7 @@ impl Default for Settings {
             search_opens_panel: true,
             granularity: Granularity::Paragraph,
             make_room: true,
+            read_mode: false,
             look_for_updates: true,
             show_recent: true,
             updates_checked: String::new(),
@@ -60,6 +63,7 @@ pub const USUAL_UNCERTAINTY: u8 = 20;
 const PANEL_CLOSED: &str = "panel=closed";
 const NO_SEARCH_PANEL: &str = "search_panel=stays";
 const NO_ROOM: &str = "text_below=stays";
+const READ_MODE: &str = "mode=read";
 const NO_UPDATES: &str = "updates=off";
 const NO_RECENT: &str = "recent_files=off";
 const READ_ONCE: &str = "unclear_text=read_once";
@@ -103,6 +107,7 @@ impl Settings {
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
             picture_quality: quality.or_else(|| step().map(Quality::Smaller)).unwrap_or_default(),
             make_room: !has(NO_ROOM),
+            read_mode: has(READ_MODE),
             look_for_updates: !has(NO_UPDATES),
             show_recent: !has(NO_RECENT),
             reads_twice: !has(READ_ONCE),
@@ -128,6 +133,7 @@ impl Settings {
         let panel = if self.panel_open { "panel=open" } else { PANEL_CLOSED };
         let search = if self.search_opens_panel { "search_panel=opens" } else { NO_SEARCH_PANEL };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
+        let mode = if self.read_mode { READ_MODE } else { "mode=edit" };
         let named = QUALITY.iter().find(|(q, _)| *q == self.picture_quality);
         let pictures = match self.picture_quality {
             Quality::Smaller(step) if named.is_none() => format!("{QUALITY_STEP}{step}"),
@@ -141,7 +147,7 @@ impl Settings {
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{updates}\n{recent}\n{scans}\n{days}\n{window}");
+        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{mode}\n{updates}\n{recent}\n{scans}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

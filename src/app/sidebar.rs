@@ -235,7 +235,8 @@ impl App {
     }
 
     pub(super) fn show_sidebar(&mut self, ui: &mut Ui) {
-        let files = FileDrag::of(&self.ctx);
+        // While reading, dropped files are opened instead of inserted.
+        let files = if self.settings.read_mode { FileDrag::None } else { FileDrag::of(&self.ctx) };
         if files.is_hovering() {
             // The pointer moves without any events during a file drag.
             self.ctx.request_repaint_after_secs(0.03);
@@ -258,9 +259,11 @@ impl App {
                 ui.label(theme::title("Pages", 16.0).color(theme::palette(ui).strong));
             });
             let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8));
-            egui::Panel::bottom("page_buttons").frame(frame).show(ui, |ui| {
-                ui.horizontal(|ui| self.page_buttons(ui));
-            });
+            if !self.settings.read_mode {
+                egui::Panel::bottom("page_buttons").frame(frame).show(ui, |ui| {
+                    ui.horizontal(|ui| self.page_buttons(ui));
+                });
+            }
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
                 self.page_list(ui, files);
             });
@@ -397,12 +400,18 @@ impl App {
             }
             theme::context_menu(&r).show(|ui| {
                 let copied = self.copied_pages.as_ref().map(CopiedPages::count);
-                if let Some(entry) = page_menu(ui, page, self.sidebar.selected.len(), pages.len(), copied) {
+                let selected = self.sidebar.selected.len();
+                let entry = if self.settings.read_mode {
+                    copy_entry(ui, &pages_named(selected))
+                } else {
+                    page_menu(ui, page, selected, pages.len(), copied)
+                };
+                if let Some(entry) = entry {
                     input.chosen = Some(entry);
                     ui.close();
                 }
             });
-            if r.drag_started() {
+            if r.drag_started() && !self.settings.read_mode {
                 self.sidebar.select_for_action(page);
                 self.sidebar.dragging = true;
             }
@@ -544,20 +553,29 @@ pub(super) fn rotate_entries(ui: &mut Ui, pages: &str) -> Option<i64> {
     if left { Some(-90) } else { right.then_some(90) }
 }
 
+/// "page" or "3 pages", for the entries of a menu.
+fn pages_named(count: usize) -> String {
+    if count > 1 { format!("{count} pages") } else { "page".into() }
+}
+
+fn copy_entry(ui: &mut Ui, pages: &str) -> Option<MenuEntry> {
+    ui.button(format!("Copy {pages}")).clicked().then_some(MenuEntry::CopyPages)
+}
+
 /// `copied`: how many pages can be pasted, if any.
 fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied: Option<usize>) -> Option<MenuEntry> {
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
     let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
     let delete = delete.on_disabled_hover_text("A PDF needs at least one page.").clicked();
-    let pages = if selected > 1 { format!("{selected} pages") } else { "page".into() };
-    let copy = ui.button(format!("Copy {pages}")).clicked();
+    let pages = pages_named(selected);
+    let copy = copy_entry(ui, &pages);
     let paste = copied.is_some_and(|n| ui.button(format!("Paste {} after this", count_of(n))).clicked());
     let turn = rotate_entries(ui, &pages);
     let size = ui.menu_button("Add empty page", size_entries).inner.flatten();
     if delete {
         Some(MenuEntry::DeletePages)
-    } else if copy {
-        Some(MenuEntry::CopyPages)
+    } else if copy.is_some() {
+        copy
     } else if paste {
         Some(MenuEntry::PastePages)
     } else if let Some(degrees) = turn {
