@@ -612,6 +612,46 @@ fn text_and_pages_are_copied_into_another_tab() {
 }
 
 #[test]
+fn copied_pages_become_a_new_document_in_an_empty_tab() {
+    let mut h = start(Some("forms_and_clips.pdf"));
+    let (send, state) = app(&mut h).connect_menu();
+    let expected = lines(&mut h, 0);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    settle(&mut h);
+    assert!(!state.borrow().allows(Command::Paste), "nothing was copied yet");
+    go_to_tab(&mut h, Key::Num1);
+    let first = thumb(&mut h, 1);
+    click(&mut h, first);
+    let marker = copy(&mut h, false).unwrap();
+    go_to_tab(&mut h, Key::Num2);
+    // On a Mac, the keys for it go through the menu.
+    assert!(state.borrow().allows(Command::Paste));
+    send.send(Command::Paste).unwrap();
+    h.step();
+    assert!(asks_to_paste(&h));
+    h.event(Event::Paste(marker.clone()));
+    settle(&mut h);
+    shot(&mut h, "tabs_pasted_document");
+    assert_eq!((page_count(&mut h), lines(&mut h, 0)), (1, expected.clone()));
+    assert!(h.query_by_label("Untitled.pdf").is_some() && h.query_by_label("New tab").is_none());
+    assert!(dirty(&mut h), "closing it asks first");
+    assert_eq!(app(&mut h).open_paths(), [fixture("forms_and_clips.pdf")]);
+    // Now that there is a file, they are added to it.
+    h.event(Event::Paste(marker.clone()));
+    settle(&mut h);
+    assert_eq!(page_count(&mut h), 2);
+    // It changes nothing in a file, so it also works while reading.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    settle(&mut h);
+    h.event(Event::Paste(marker));
+    settle(&mut h);
+    assert!(h.query_by_label("Untitled 2.pdf").is_some());
+    assert_eq!((page_count(&mut h), lines(&mut h, 0)), (1, expected));
+}
+
+#[test]
 fn a_new_tab_shows_the_start_page() {
     let (first, second) = (fixture("chrome.pdf"), fixture("forms_and_clips.pdf"));
     let mut h = start(Some("chrome.pdf"));

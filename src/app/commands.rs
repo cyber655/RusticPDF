@@ -170,6 +170,8 @@ pub struct State {
     granularity: Granularity,
     make_room: bool,
     read_mode: bool,
+    /// Without a file, they can be pasted as a new one.
+    has_copied_pages: bool,
     /// The last one first.
     pub recent: Vec<RecentFile>,
 }
@@ -180,6 +182,7 @@ impl State {
         match command {
             About | CheckForUpdates | Website | Repository => true,
             Paste if self.asks_for_password => true,
+            Paste if self.has_copied_pages => !self.busy,
             // Not those that text fields need, too, such as "Paste".
             RecognizeText | AddPage(_) | RotateLeft | RotateRight | SelectBy(_) | MakeRoom if self.read_mode => false,
             Settings | Quit | New | NewTab | Open | SelectBy(_) | MakeRoom => !self.busy,
@@ -225,6 +228,7 @@ impl App {
             granularity: self.granularity,
             make_room: self.settings.make_room,
             read_mode: self.settings.read_mode,
+            has_copied_pages: self.copied_pages.is_some(),
             recent: self.recent_entries(),
         }
     }

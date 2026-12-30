@@ -338,6 +338,24 @@ fn a_copied_page_brings_only_what_is_on_it() {
 }
 
 #[test]
+fn copied_pages_become_a_document_of_their_own() {
+    let mut source = open(FORMS);
+    let root = source.doc.trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();
+    let mut catalog = source.doc.catalog().unwrap().clone();
+    catalog.set("Outlines", lopdf::Dictionary::new());
+    source.set(root, catalog);
+    let copy = source.extract(&HashSet::from([source.pages()[1]])).unwrap();
+    let mut pdf = Pdf::with_pages_of(&copy).unwrap();
+    assert!(!pdf.doc.catalog().unwrap().has(b"Outlines"), "the bookmarks of the other file");
+    assert!(pdf.is_dirty() && pdf.undo().is_none() && pdf.saved_position().is_none());
+    let saved = open(&pdf.to_bytes().unwrap());
+    assert_eq!(saved.pages().len(), 1);
+    assert_eq!(diff(&saved, 0, &shot(&source, 1), &shot(&saved, 0), &[]), 0);
+    pdf.mark_saved();
+    assert!(!pdf.is_dirty() && pdf.saved_position() == Some(0));
+}
+
+#[test]
 fn copied_text_looks_the_same_in_another_file_and_brings_nothing_else() {
     let source = open(CHROME);
     let s = scene(&source, 0);

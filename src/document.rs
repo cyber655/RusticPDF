@@ -253,6 +253,8 @@ const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"]
 /// Our own entry in pages that were made for text from the page before.
 const CONTINUES: &[u8] = b"PdfEditor_Continues";
 const MAX_UNDO: usize = 200;
+/// In place of the saved revision. No change ever gets this number.
+const NEVER_SAVED: u64 = u64::MAX;
 
 impl Pdf {
     pub fn open(bytes: &[u8], engine: &Engine) -> Result<Pdf> {
@@ -739,6 +741,38 @@ impl Pdf {
         copy.delete_pages(&others)?;
         // Once more, without what only the other pages needed.
         Self::from_document(copy.finished()?, false)
+    }
+
+    /// A new document with all pages of another one and what was filled in there. What else
+    /// that one has stays behind, such as its title, bookmarks and attached files. It counts as
+    /// changed until it is saved.
+    pub fn with_pages_of(other: &Pdf) -> Result<Pdf> {
+        let mut copy = Copier::new(&other.doc, &other.page_nodes);
+        for page in &other.pages {
+            copy.allow_page(*page);
+        }
+        let mut catalog = dictionary! { "Type" => "Catalog" };
+        if let Some(layers) = other.layers() {
+            catalog.set("OCProperties", copy.map_object(layers));
+        }
+        if let Some(Object::Dictionary(form)) = other.doc.look(other.doc.catalog()?, b"AcroForm") {
+            let mut form = form.clone();
+            // They describe the other file as a whole.
+            form.remove(b"SigFlags");
+            form.remove(b"XFA");
+            catalog.set("AcroForm", copy.map_object(&form.into()));
+        }
+        copy.run();
+        for (_, page) in copy.out.iter_mut().filter(|(id, _)| other.page_nodes.contains(id)) {
+            if let Object::Dictionary(page) = page {
+                // Refers to the structure tree, which stays behind, too.
+                page.remove(b"StructParents");
+            }
+        }
+        let doc = assemble(copy.out, &other.pages, catalog, None, other.doc.max_id, "1.7");
+        let mut pdf = Self::from_document(doc, false)?;
+        pdf.saved_revision = NEVER_SAVED;
+        Ok(pdf)
     }
 
     /// Insert all pages of another document. Returns the new page ids.

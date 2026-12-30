@@ -56,7 +56,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
 - **Tabs**: open several PDFs in one window, each with its own changes and zoom.
 - **Copy and paste**: text keeps its original look, or matches the page if you prefer. Pages, pictures and shapes can be
   copied, too, also from one PDF to another.
-- **New documents**: start with an empty page.
+- **New documents**: start with an empty page, or with pages copied from another PDF.
 - **History**: undo everything, or jump back to an earlier change.
 - **Smaller files**: choose how sharp pictures and scans stay when you save a copy.
 - **Print**, even before you save.

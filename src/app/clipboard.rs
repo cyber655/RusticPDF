@@ -269,21 +269,40 @@ impl App {
                 self.copied_pages = Some(CopiedPages { pdf, text });
                 self.copied_text = None;
                 let paste = self.ctx.format_shortcut(&PASTE);
-                self.notify(format!("Copied {}. {paste} pastes into this file or into another tab.", count_of(ids.len())));
+                let pages = count_of(ids.len());
+                self.notify(format!(
+                    "Copied {pages}. {paste} pastes into this file or into another tab. In a new tab, it starts a new document."
+                ));
             }
             Err(e) => self.error(e.context("The pages could not be copied")),
         }
     }
 
-    /// Insert pages if they were pasted. Returns false if it was something else.
+    /// Insert pages if they were pasted, or start a new file with them on the start page.
+    /// Returns false if it was something else.
     pub(super) fn paste_pages(&mut self) -> bool {
         let Some(copied) = &self.copied_pages else { return false };
         let is_meant = |e: &Event| matches!(e, Event::Paste(text) if text.trim() == copied.text);
         let is_pasted = self.ctx.input(|i| i.events.iter().any(is_meant));
-        if is_pasted {
+        if is_pasted && self.open.is_some() {
             self.insert_copied_pages();
+        } else if is_pasted {
+            self.open_copied_pages();
         }
         is_pasted
+    }
+
+    /// Show them as a new file. It gets its place when it is saved.
+    fn open_copied_pages(&mut self) {
+        let Some(copied) = &self.copied_pages else { return };
+        let pages = count_of(copied.count());
+        match Pdf::with_pages_of(&copied.pdf) {
+            Ok(pdf) => {
+                self.show_file(pdf, self.unused_name().into(), true);
+                self.notify(format!("Pasted {pages} as a new document. It is not saved yet."));
+            }
+            Err(e) => self.error(e.context("The pages could not be pasted")),
+        }
     }
 
     /// They go after the pages selected in the list, or else after the one in view.

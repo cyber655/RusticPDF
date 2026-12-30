@@ -795,7 +795,8 @@ impl App {
         if self.ctx.egui_wants_keyboard_input() || self.editor.is_some() || in_number {
             return;
         }
-        if self.settings.read_mode {
+        // On the start page there is nothing to read, but pages can be pasted as a new file.
+        if self.settings.read_mode && self.open.is_some() {
             self.read_keys();
             return;
         }

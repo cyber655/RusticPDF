@@ -39,13 +39,16 @@ Each one keeps its own changes, zoom and place. A dot marks unsaved changes. The
 closes a tab.
 Several files can be chosen at once under “Open…”, or dropped on the tabs.
 
-The plus opens a new tab with the start page. The next file you open or create there takes its place.
+The plus opens a new tab with the start page. The next file you open or create there takes its place, and so do copied pages
+that you paste there.
 
 **Recently opened files.** The start page lists the last six, and so does “Open Recent” in the menu “File”. Those that were moved
 or deleted are gray. “Show recently opened files” in the settings turns the list off, which also clears it.
 
 **New documents.** “Create blank document” on the start page, or “New” in the menu “File”, starts a PDF with one empty A4 page.
 You choose its name and folder when you save it. Pages of other sizes can be added, see “Pages”.
+To start one with pages of another PDF, copy them in the list on the left, open a new tab and press <kbd>⌘</kbd> <kbd>V</kbd>. Bookmarks
+and attached files of the other PDF do not come along.
 
 **Copying from one tab to another.** Text: select it, press <kbd>⌘</kbd> <kbd>C</kbd>, go to the other tab and press <kbd>⌘</kbd>
 <kbd>V</kbd>. Pages: do the same after clicking them in the list on the left, several with <kbd>⌘</kbd> or <kbd>⇧</kbd>. They go
