@@ -1,4 +1,4 @@
-//! The "Add" menu: new text, pictures, handwriting and shapes.
+//! The "Add" menu: new text, pictures, handwriting, shapes and links.
 
 use super::canvas::{Added, PlacedPage, screen_to_view};
 use super::draw::Tool;
@@ -26,7 +26,7 @@ impl App {
         } else {
             theme::icon_button(ui, true, icons::PLUS, "Add")
         };
-        let button = button.on_hover_text("Add text, a picture, handwriting or a shape to the page");
+        let button = button.on_hover_text("Add text, a picture, handwriting, a shape or a link to the page");
         theme::menu(&button).show(|ui| {
             if ui.button((theme::icon(icons::TEXT), "Text")).clicked() {
                 self.finish_edits();
@@ -51,6 +51,10 @@ impl App {
                 if ui.button((theme::sketch(symbol), name)).clicked() {
                     self.start_drawing(tool);
                 }
+            }
+            let link = ui.button((theme::sketch(Sketch::Link), "Link…"));
+            if link.on_hover_text("For the selected text or picture, or else for an area you draw").clicked() {
+                self.start_link();
             }
             ui.separator();
             let black_out = ui.button((theme::sketch(Sketch::BlackOut), "Black out"));

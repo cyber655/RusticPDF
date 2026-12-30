@@ -147,7 +147,7 @@ impl App {
         (self.selected, self.placing_text) = (None, false);
         (self.typing, self.toolbar_typed, self.enter_shown) = (None, None, None);
         (self.paste_target, self.matches_until) = (None, None);
-        (self.size_window, self.save_window) = (None, None);
+        (self.size_window, self.link_window, self.save_window) = (None, None, None);
         self.panel_shown = None;
         self.sidebar.dragging = false;
         self.canvas.end_drag();

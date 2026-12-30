@@ -124,8 +124,8 @@ impl SizeWindow {
         ui.add_space(8.0);
         let mut is_entered = false;
         ui.columns_const(|[left, right]| {
-            is_entered |= length_field(left, "Width", &mut self.width, &mut self.wants_focus);
-            is_entered |= length_field(right, "Height", &mut self.height, &mut false);
+            is_entered |= labeled_field(left, "Width", &mut self.width, &mut self.wants_focus);
+            is_entered |= labeled_field(right, "Height", &mut self.height, &mut false);
         });
         let chosen = UNITS.iter().position(|unit| *unit == self.unit);
         if let Some(i) = theme::segments(ui, &UNITS.map(Unit::name), chosen) {
@@ -164,8 +164,8 @@ impl SizeWindow {
     }
 }
 
-/// Returns true once Enter was pressed in the field.
-fn length_field(ui: &mut Ui, name: &str, text: &mut String, wants_focus: &mut bool) -> bool {
+/// A field with its name above. Returns true once Enter was pressed in it.
+pub(super) fn labeled_field(ui: &mut Ui, name: &str, text: &mut String, wants_focus: &mut bool) -> bool {
     ui.weak(name);
     let edit = TextEdit::singleline(text).id_salt(name).desired_width(f32::INFINITY).margin(Margin::symmetric(9, 6));
     let r = ui.add(edit);
@@ -177,7 +177,7 @@ fn length_field(ui: &mut Ui, name: &str, text: &mut String, wants_focus: &mut bo
     if std::mem::take(wants_focus) {
         r.request_focus();
     }
-    // The next digit replaces the old number, unless a click has put the cursor somewhere.
+    // What is typed replaces the old text, unless a click has put the cursor somewhere.
     if r.gained_focus() && !ui.input(|i| i.pointer.any_down()) {
         mark_all(ui, r.id, text);
     }

@@ -61,7 +61,7 @@ impl App {
     }
 
     /// Where the text is that is to be marked, after finishing the edits.
-    fn text_to_mark(&mut self) -> Option<(ObjectId, Vec<Quad>)> {
+    pub(super) fn text_to_mark(&mut self) -> Option<(ObjectId, Vec<Quad>)> {
         if self.editor.is_some() {
             if !self.write_typed() {
                 return None;

@@ -277,6 +277,7 @@ pub enum Sketch {
     Line,
     Arrow,
     Frame,
+    Link,
     BlackOut,
     Scan,
     Page,
@@ -297,6 +298,21 @@ impl Sketch {
             Sketch::Line => vec![vec![(-0.65, 0.65), (0.65, -0.65)]],
             Sketch::Arrow => vec![vec![(-0.65, 0.65), (0.65, -0.65)], vec![(-0.1, -0.65), (0.65, -0.65), (0.65, 0.1)]],
             Sketch::Frame => vec![vec![(-0.7, -0.55), (0.7, -0.55), (0.7, 0.55), (-0.7, 0.55), (-0.7, -0.55)]],
+            // Two links of a chain, from the lower left to the upper right.
+            Sketch::Link => {
+                let turn = |(x, y): (f32, f32)| {
+                    ((x + y) * std::f32::consts::FRAC_1_SQRT_2, (y - x) * std::f32::consts::FRAC_1_SQRT_2)
+                };
+                let half = |side: f32| {
+                    let round = |i: usize| {
+                        let (sin, cos) = (i as f32 / 12.0 * std::f32::consts::PI).sin_cos();
+                        (side * (0.45 + 0.32 * sin), -0.32 * cos)
+                    };
+                    let (start, end) = ((side * 0.15, -0.32), (side * 0.15, 0.32));
+                    std::iter::once(start).chain((0..=12).map(round)).chain([end]).map(turn).collect()
+                };
+                vec![half(-1.0), half(1.0), vec![turn((-0.3, 0.0)), turn((0.3, 0.0))]]
+            }
             // Lines so close that they are an area.
             Sketch::BlackOut => (-3..=3).map(|i| vec![(-0.75, i as f32 * 0.13), (0.75, i as f32 * 0.13)]).collect(),
             // The corners of a page with lines of text.

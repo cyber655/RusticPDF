@@ -156,6 +156,14 @@ pages cannot be moved or deleted. The mode applies to all tabs and is remembered
 that, because a click selects the text there. While the pointer is on a link, the lower left corner shows where it leads. Only
 links to websites, mail addresses and pages of the same file work, because others could start programs.
 
+To add a link, select a text, picture or shape and choose “Add → Link…”, or while typing mark the letters first. If nothing is
+selected, drag over the area that should be a link. Then type an address, such as `example.com` or `jane@example.com`, or the
+number of a page. The text looks the same as before. A link belongs to its place on the page, so it stays there if you drag
+the text away.
+
+To change or remove a link, select its text and choose “Add → Link…” again. With nothing selected, this frames all links, and
+a click on one opens it.
+
 **Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
 recognized. To jump to a certain place, type its number beside the field and press <kbd>Enter</kbd>. The panel at the right lists

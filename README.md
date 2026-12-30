@@ -44,6 +44,7 @@ Interactive, detailed quarterly charts of listed companies: revenue by segment a
   copied or deleted together.
 - **Turn precisely**: text and pictures, with the mouse or to an exact angle, down to 0.01°. For example to straighten a scan.
 - **Lines, arrows and boxes**: draw new ones, or move, resize, recolor or delete them.
+- **Links**: make one of text, a picture or any area, to a website, a mail address or a page. Change or remove those that are there.
 - **Forms**: fill in fields, tick boxes and choose from lists.
 - **Handwriting**: sign a page, or write on it with the mouse or a pen.
 - **Black out**: removes text, parts of pictures and what was filled in from the file for good, instead of just covering them.

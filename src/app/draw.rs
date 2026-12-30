@@ -1,9 +1,9 @@
-//! Drawing a new line, arrow or box on a page by dragging the mouse, and
-//! blacking something out in the same way.
+//! Drawing a new line, arrow or box on a page by dragging the mouse. An area to
+//! black out or to make a link of is drawn in the same way.
 
 use super::canvas::{PlacedPage, view_to_screen};
 use super::handwriting::on_page;
-use super::{App, Selected};
+use super::{ACCENT, App, Selected};
 use crate::edit::{self, NewShape};
 use crate::geom::Point;
 use crate::scene::Selection;
@@ -20,6 +20,8 @@ pub(super) enum Tool {
     Line,
     Arrow,
     Frame,
+    /// The area of a link.
+    Link,
     /// Removes what is below.
     BlackOut,
 }
@@ -30,6 +32,7 @@ impl Tool {
             Tool::Line => "Add line",
             Tool::Arrow => "Add arrow",
             Tool::Frame => "Add box",
+            Tool::Link => "Add link",
             Tool::BlackOut => "Black out",
         }
     }
@@ -39,6 +42,7 @@ impl Tool {
             Tool::Line => "Drag on the page to draw a line. Shift keeps it straight, Esc cancels.",
             Tool::Arrow => "Drag on the page to where the arrow should point. Shift keeps it straight, Esc cancels.",
             Tool::Frame => "Drag on the page to draw a box. Shift makes a square, Esc cancels.",
+            Tool::Link => "Drag over what should be a link, or click on a link to change it. Esc cancels.",
             Tool::BlackOut => "Drag over what should be removed for good. Esc ends this.",
         }
     }
@@ -47,14 +51,14 @@ impl Tool {
         match self {
             Tool::Line => NewShape::Line(from, to),
             Tool::Arrow => NewShape::Arrow(from, to),
-            Tool::Frame | Tool::BlackOut => NewShape::Frame(from, to),
+            Tool::Frame | Tool::Link | Tool::BlackOut => NewShape::Frame(from, to),
         }
     }
 
     /// Where the drag ends with Shift: a square, or a line in steps of 45°.
     fn straight(self, from: Point, to: Point) -> Point {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        if matches!(self, Tool::Frame | Tool::BlackOut) {
+        if matches!(self, Tool::Frame | Tool::Link | Tool::BlackOut) {
             let side = dx.abs().max(dy.abs());
             return (from.0 + side.copysign(dx), from.1 + side.copysign(dy));
         }
@@ -95,6 +99,12 @@ impl App {
         if pointer.and_then(page_at).is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
+        if self.drawing.as_ref().is_some_and(|d| d.tool == Tool::Link) {
+            self.show_links(ui, visible);
+            if bg.clicked() && pointer.is_some_and(|pos| self.change_link_at(pos, visible)) {
+                return;
+            }
+        }
         let zoom = self.canvas.zoom;
         let Some(drawing) = &mut self.drawing else { return };
         if bg.drag_started_by(PointerButton::Primary)
@@ -113,18 +123,24 @@ impl App {
         let shape = tool.shape(from, to);
         let painter = ui.painter().with_clip_rect(page.rect);
         let point = |p: &Point| view_to_screen(page.rect, zoom, *p);
-        if tool == Tool::BlackOut {
+        let (color, fill) = match tool {
             // What is below can still be seen until the mouse is released.
-            painter.rect_filled(Rect::from_two_pos(point(&from), point(&to)), 0.0, Color32::from_black_alpha(150));
-        }
+            Tool::BlackOut => (Color32::BLACK, Color32::from_black_alpha(150)),
+            Tool::Link => (ACCENT, ACCENT.gamma_multiply(0.1)),
+            _ => (Color32::BLACK, Color32::TRANSPARENT),
+        };
+        painter.rect_filled(Rect::from_two_pos(point(&from), point(&to)), 0.0, fill);
         for line in shape.lines(THICKNESS) {
             let points = line.iter().map(point).collect();
-            painter.line(points, Stroke::new(THICKNESS as f32 * zoom, Color32::BLACK));
+            painter.line(points, Stroke::new(THICKNESS as f32 * zoom, color));
         }
         if !bg.drag_stopped() {
             return;
         }
-        if (to.0 - from.0).hypot(to.1 - from.1) as f32 * zoom < SHORTEST {
+        let (width, height) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+        // A line can be flat, but nobody could click on a flat link.
+        let size = if tool == Tool::Link { width.min(height) } else { width.hypot(height) };
+        if size as f32 * zoom < SHORTEST {
             // Try again.
             drawing.start = None;
             return;
@@ -136,7 +152,11 @@ impl App {
             return;
         }
         self.cancel_drawing();
-        self.add_shape(id, tool, &shape);
+        if tool == Tool::Link {
+            self.link_area(id, (from, to));
+        } else {
+            self.add_shape(id, tool, &shape);
+        }
     }
 
     fn black_out(&mut self, page: ObjectId, corners: (Point, Point)) {

@@ -15,6 +15,7 @@ mod form;
 mod handwriting;
 mod history;
 pub mod install;
+mod link_window;
 mod links;
 mod marks;
 mod page_size;
@@ -173,6 +174,8 @@ pub struct App {
     password_window: Option<password::PasswordWindow>,
     /// The window that asks for the size of a new page, while it is open.
     size_window: Option<page_size::SizeWindow>,
+    /// The window that asks where a link should lead, while it is open.
+    link_window: Option<link_window::LinkWindow>,
     /// The window that asks how to save a file, while it is open.
     save_window: Option<save_as::SaveWindow>,
     /// The connection to the menus at the top of the screen.
@@ -308,6 +311,7 @@ impl App {
             settings_open: false,
             password_window: None,
             size_window: None,
+            link_window: None,
             save_window: None,
             menu: None,
             files: None,
@@ -444,7 +448,8 @@ impl App {
 
     /// Whether one of them asks about the file in view, or about one to be opened.
     fn has_question(&self) -> bool {
-        self.confirm.is_some() || self.password_window.is_some() || self.size_window.is_some() || self.save_window.is_some()
+        let asks_for_file = self.confirm.is_some() || self.password_window.is_some() || self.save_window.is_some();
+        asks_for_file || self.size_window.is_some() || self.link_window.is_some()
     }
 
     /// Whether there is a bar at the top of the pages for what is being added.
@@ -1175,6 +1180,7 @@ impl App {
         self.settings_window();
         self.show_password_window();
         self.page_size_window();
+        self.show_link_window();
         self.show_save_window();
         self.default_app_window();
         self.show_message(ui);

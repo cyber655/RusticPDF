@@ -1960,3 +1960,34 @@ fn links_lead_to_places_in_the_file() {
     // Nothing that could start a program, no unknown name, and nothing beside the links.
     assert_eq!([lead(4), lead(5), lead(9)], [None, None, None]);
 }
+
+#[test]
+fn links_are_added_changed_and_removed() {
+    use rusticpdf::link::{self, Target};
+    let mut pdf = open(&build(helvetica(), None, &["BT ET", "BT ET"]));
+    let first = pdf.pages()[0];
+    // Two lines of a text, with a gap between them.
+    let lines = [100.0, 80.0].map(|y| quad_of(&Affine::IDENTITY, 10.0, y, 60.0, y + 10.0));
+    link::add(&mut pdf, first, &lines, &Target::Address("https://example.com/ä".into()));
+    assert!(pdf.commit("Add link"));
+
+    let mut pdf = open(&pdf.to_bytes().unwrap());
+    let (first, second) = (pdf.pages()[0], pdf.pages()[1]);
+    let lead = |pdf: &Pdf, y: f64| link::at(pdf, first, (20.0, y));
+    let address = Some(Target::Address("https://example.com/%C3%A4".into()));
+    assert_eq!([lead(&pdf, 105.0), lead(&pdf, 95.0), lead(&pdf, 85.0)], [address.clone(), None, address.clone()]);
+    // A part of its text belongs to it, but not a text that it is only a small part of.
+    assert_eq!(link::covering(&pdf, first, &lines[..1]), Some(0));
+    assert_eq!(link::covering(&pdf, first, &[quad_of(&Affine::IDENTITY, 10.0, 0.0, 200.0, 110.0)]), None);
+
+    let page = Target::Page { page: second, down: 40.0 };
+    link::change(&mut pdf, first, 0, &page);
+    pdf.commit("Change link");
+    assert_eq!(lead(&pdf, 85.0), Some(page));
+    link::remove(&mut pdf, first, 0);
+    pdf.commit("Remove link");
+    assert_eq!(lead(&pdf, 85.0), None);
+    pdf.undo();
+    pdf.undo();
+    assert_eq!(lead(&pdf, 85.0), address);
+}

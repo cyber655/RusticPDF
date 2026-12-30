@@ -11,7 +11,7 @@
 //! * `flow`      – line breaks while typing, and the paragraphs they need
 //! * `room`      – moves what is below a growing text down, or to a new page
 //! * `form`      – reads and fills in the fields of forms
-//! * `link`      – finds out where the links on a page lead
+//! * `link`      – finds out where the links on a page lead, adds and changes them
 //! * `picture`   – reads picture files to put them on a page
 //! * `font`      – decodes and encodes text for the fonts found in a PDF
 //! * `sysfont`   – embeds a matching system font when a PDF font lacks a letter

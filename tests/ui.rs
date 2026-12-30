@@ -7053,6 +7053,70 @@ fn a_link_opens_with_a_key_while_editing() {
     assert_eq!(selected_text(&mut h), ["See our website"]);
 }
 
+/// Choose "Link…" in the menu "Add".
+fn add_link(h: &mut Ui) {
+    click_button(h, "Add");
+    click_button(h, "Link…");
+    settle(h);
+}
+
+fn enter(h: &mut Ui, text: &str) {
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+    keys(h, Key::Enter, 1);
+    settle(h);
+}
+
+#[test]
+fn selected_text_becomes_a_link() {
+    let content = text(72.0, 700.0, "See our website");
+    let mut h = open_pages("add_link", 0, &[content.clone(), content], None);
+    let see = word(&mut h, "See");
+    click(&mut h, see);
+    add_link(&mut h);
+    shot(&mut h, "link_window");
+    enter(&mut h, "example.org");
+    assert_eq!(click_address(&mut h, see, Modifiers::COMMAND).as_deref(), Some("https://example.org"));
+
+    // The text is still selected, so this is about the same link.
+    add_link(&mut h);
+    click_button(&mut h, "Page in this file");
+    // There is no such page, so the window stays open.
+    enter(&mut h, "3");
+    assert!(h.query_by_label("Change link").is_some());
+    enter(&mut h, "2");
+    assert!(h.query_by_label("Change link").is_none());
+    assert_eq!(click_address(&mut h, see, Modifiers::COMMAND), None);
+    settle(&mut h);
+    assert_eq!(app(&mut h).current_index(), 1);
+
+    add_link(&mut h);
+    click_button(&mut h, "Remove link");
+    let pdf = &app(&mut h).open.as_ref().unwrap().pdf;
+    assert!(!pdf.page_dict(pdf.pages()[0]).has(b"Annots"));
+    assert_eq!(pdf.history().count(), 3);
+}
+
+#[test]
+fn an_area_becomes_a_link_and_a_click_changes_it() {
+    let mut h = open_texts("draw_link", 90, &[(72.0, 700.0, 14.0, "First")]);
+    add_link(&mut h);
+    let (from, to) = (at(&mut h, 200.0, 400.0), at(&mut h, 300.0, 430.0));
+    let middle = from + (to - from) / 2.0;
+    drag(&mut h, from, &[middle, to]);
+    settle(&mut h);
+    enter(&mut h, "jane@example.org");
+    assert_eq!(click_address(&mut h, middle, Modifiers::COMMAND).as_deref(), Some("mailto:jane@example.org"));
+
+    keys(&mut h, Key::Escape, 1);
+    add_link(&mut h);
+    shot(&mut h, "links");
+    click(&mut h, middle);
+    settle(&mut h);
+    click_button(&mut h, "Remove link");
+    assert_eq!(click_address(&mut h, middle, Modifiers::COMMAND), None);
+}
+
 // ---- reading -------------------------------------------------------------
 
 #[test]
