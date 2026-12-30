@@ -181,7 +181,7 @@ impl PageText {
             }
             out.add(' ', None);
         }
-        out.links = out.with_text(link::all(pdf, scene.page));
+        out.links = out.with_text(link::all(pdf, scene));
         out
     }
 

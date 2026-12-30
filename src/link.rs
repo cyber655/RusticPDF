@@ -1,11 +1,13 @@
 //! Links on a page: where they are, where they lead, and how to add, change and
 //! remove them. Each one is known by its place in the list of the page.
 
+use crate::addresses;
 use crate::document::{Pdf, Resolve, name_of, num_of};
 use crate::form::{self, rect};
-use crate::geom::{Point, Quad};
-use crate::scene::Bounds;
+use crate::geom::{Point, Quad, quad_center, quad_of};
+use crate::scene::{Bounds, Line, Scene};
 use lopdf::{Dictionary, Object, ObjectId, dictionary};
+use std::ops::Range;
 
 /// Lists of names are divided into parts. Damaged files may even do so in circles.
 const MAX_PARTS: usize = 10_000;
@@ -31,10 +33,46 @@ impl Link {
     }
 }
 
-/// All links on a page that lead to something to open.
-pub fn all(pdf: &Pdf, page: ObjectId) -> Vec<Link> {
-    let known = links(pdf, page).filter_map(|(_, link)| Some(Link { areas: areas(pdf, link), target: leads_to(pdf, link)? }));
-    known.filter(|link| !link.areas.is_empty()).collect()
+/// All links on a page that lead to something to open, and all addresses that are only
+/// written there.
+pub fn all(pdf: &Pdf, scene: &Scene) -> Vec<Link> {
+    let read = |link| Some(Link { areas: areas(pdf, link), target: leads_to(pdf, link)? });
+    let known = links(pdf, scene.page).filter_map(|(_, link)| read(link));
+    let mut all: Vec<Link> = known.filter(|link| !link.areas.is_empty()).collect();
+    // Most of the written ones are a link anyway.
+    let is_new = |new: &Link| !all.iter().any(|l| l.is_at(quad_center(&new.areas[0].corners())));
+    let written: Vec<Link> = lines(scene).flat_map(written_in).filter(is_new).collect();
+    all.extend(written);
+    all
+}
+
+/// Where the address leads that is written at a point in page space.
+pub fn written_at(scene: &Scene, point: Point) -> Option<Target> {
+    let is_here = |line: &&Line| !line.units.is_empty() && holds(&around(&line.quad()), point);
+    lines(scene).filter(is_here).flat_map(written_in).find(|link| link.is_at(point)).map(|link| link.target)
+}
+
+fn lines(scene: &Scene) -> impl Iterator<Item = &Line> {
+    scene.lines.iter().chain(&scene.scanned_lines)
+}
+
+/// The addresses in a line of text.
+fn written_in(line: &Line) -> Vec<Link> {
+    let text: String = line.units.iter().map(|u| &u.text[..]).collect();
+    let mut end = 0;
+    let place = |text: &str| {
+        end += text.len();
+        end - text.len()..end
+    };
+    let places: Vec<Range<usize>> = line.units.iter().map(|u| &u.text[..]).map(place).collect();
+    let link = |(part, address): (Range<usize>, String)| {
+        let is_in = |place: &Range<usize>| place.start < part.end && part.start < place.end;
+        let (first, last) = (places.iter().position(is_in)?, places.iter().rposition(is_in)?);
+        let (x0, x1) = line.extent(&(first..last + 1));
+        let quad = quad_of(&line.frame, x0, line.descent * line.size, x1, line.ascent * line.size);
+        Some(Link { areas: vec![around(&quad)], target: Target::Address(address) })
+    };
+    addresses::find_all(&text).into_iter().filter_map(link).collect()
 }
 
 /// Where the link at a point in page space leads. The last one is on top.

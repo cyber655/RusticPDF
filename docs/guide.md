@@ -154,7 +154,9 @@ pages cannot be moved or deleted. The mode applies to all tabs and is remembered
 
 **Links.** While reading, a click opens a link in the browser, or goes to its place in the file. While editing, hold <kbd>⌘</kbd> for
 that, because a click selects the text there. While the pointer is on a link, the lower left corner shows where it leads. Only
-links to websites, mail addresses and pages of the same file work, because others could start programs.
+links to websites, mail addresses and pages of the same file work, because others could start programs. An address in the text
+works like a link, even if the file has none there: everything with `https://`, `http://` or `www.`, and mail addresses. If it
+goes on in the next line, only the first part counts.
 
 To add a link, select a text, picture or shape and choose “Add → Link…”, or while typing mark the letters first. If nothing is
 selected, drag over the area that should be a link. Then type an address, such as `example.com` or `jane@example.com`, or the

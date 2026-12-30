@@ -11,6 +11,7 @@
 //! * `flow`      – line breaks while typing, and the paragraphs they need
 //! * `room`      – moves what is below a growing text down, or to a new page
 //! * `form`      – reads and fills in the fields of forms
+//! * `addresses` – finds addresses that are only written in a text
 //! * `link`      – finds out where the links on a page lead, adds and changes them
 //! * `picture`   – reads picture files to put them on a page
 //! * `font`      – decodes and encodes text for the fonts found in a PDF
@@ -24,6 +25,7 @@
 //! * `snap`      – filling the screen by dragging the window to its top (macOS)
 //! * `app`       – the user interface
 
+mod addresses;
 pub mod app;
 pub mod document;
 pub mod edit;

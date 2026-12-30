@@ -25,7 +25,7 @@ pub(super) fn place_name(target: &Target, pages: &[ObjectId]) -> Option<String> 
 impl App {
     /// The link below the pointer, if a click opens it now. Where it leads is shown
     /// in any case.
-    pub(super) fn link_below(&self, ui: &Ui, bg: &egui::Response, visible: &[PlacedPage]) -> Option<Target> {
+    pub(super) fn link_below(&mut self, ui: &Ui, bg: &egui::Response, visible: &[PlacedPage]) -> Option<Target> {
         let is_adding = self.placing_text || self.handwriting.is_some() || self.drawing.is_some();
         if is_adding || bg.dragged() {
             return None;
@@ -43,10 +43,12 @@ impl App {
         opens.then_some(target)
     }
 
-    /// Fields of a form are on top of links.
-    fn link_at(&self, pos: Pos2, visible: &[PlacedPage]) -> Option<Target> {
+    /// Fields of a form are on top of links. An address that is only written there works
+    /// like a link, because nobody sees the difference.
+    fn link_at(&mut self, pos: Pos2, visible: &[PlacedPage]) -> Option<Target> {
         let (page, point) = self.point_at(pos, visible).filter(|_| self.field_at(pos, visible).is_none())?;
-        link::at(&self.open.as_ref()?.pdf, page, point)
+        let target = link::at(&self.open.as_ref()?.pdf, page, point);
+        target.or_else(|| link::written_at(&self.scene(page)?, point))
     }
 
     /// The page at a screen position, and the point there in page space.

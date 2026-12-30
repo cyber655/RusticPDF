@@ -7080,6 +7080,27 @@ fn a_link_opens_with_a_key_while_editing() {
     assert_eq!(selected_text(&mut h), ["See our website"]);
 }
 
+#[test]
+fn a_written_address_works_like_a_link() {
+    // The first one is a link, too, which leads somewhere else.
+    let content = text(72.0, 700.0, "www.example.org") + &text(72.0, 600.0, "Ask jane@example.org.");
+    let mut h = open_pages("written_link", 0, &[content], Some([70, 695, 170, 715]));
+    let (link, ask, mail) = (word(&mut h, "www"), word(&mut h, "Ask"), word(&mut h, "jane"));
+    assert_eq!(click_address(&mut h, link, Modifiers::COMMAND).as_deref(), Some("https://example.com"));
+    assert_eq!(click_address(&mut h, mail, Modifiers::COMMAND).as_deref(), Some("mailto:jane@example.org"));
+    assert_eq!(click_address(&mut h, ask, Modifiers::COMMAND), None);
+    keys(&mut h, Key::Escape, 1);
+    assert_eq!(click_address(&mut h, mail, Modifiers::NONE), None);
+    // The search has each of them once.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    click_button(&mut h, "Only links");
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 2").is_some());
+    assert!(h.query_by_label("mailto:jane@example.org").is_some());
+    assert!(!dirty(&mut h));
+}
+
 /// Choose "Link…" in the menu "Add".
 fn add_link(h: &mut Ui) {
     click_button(h, "Add");
