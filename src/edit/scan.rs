@@ -23,6 +23,7 @@ use crate::sysfont::{Outlined, SystemFonts};
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, LumaA, Rgba};
 use lopdf::{Object, ObjectId};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 /// Pixels per point if there is no picture that says it, and the limits.
@@ -74,13 +75,22 @@ const LONG: f64 = 4.0;
 /// and blur can make a scan look like that, too.
 const UNUSUAL: f64 = 1.5;
 /// Lines that look more different from what was read stay a picture. Even the right
-/// letters are quite different if this computer does not have the font.
+/// letters are quite different if this computer does not have the font. More is fine if there
+/// is hardly a doubt about what was read.
 const MAX_ERROR: f64 = 0.35;
+const MAX_ERROR_SURE: f64 = 0.45;
 /// The same for some letters. They fit better, unless they are wrong.
 const MAX_ERROR_SHORT: f64 = 0.18;
+const MAX_ERROR_SHORT_SURE: f64 = 0.28;
 const SHORT: usize = 5;
+/// So many lines in the same font and size are no headings.
+const SOME_LINES: usize = 4;
 /// Lines that were read with less confidence stay a picture, too.
 const SURE: f32 = 0.8;
+const VERY_SURE: f32 = 0.96;
+/// A less common font has to fit that much better than Arial, Times or Courier.
+const LESS_COMMON: f64 = 1.08;
+const COMMON_FAMILIES: usize = 3;
 /// Another font than most of the page has is only right if it fits that much better.
 const CLEARLY: f64 = 0.6;
 /// Above this, a font is not the right one, just a similar one.
@@ -90,6 +100,13 @@ const TRIED_LINES: usize = 8;
 const TRIED_LETTERS: f64 = 12.0;
 /// Letters with more rows of pixels are first compared at half the size.
 const MANY_ROWS: usize = 32;
+/// How different letters look is found out at this size at most, in pixels. Otherwise the same
+/// text would look more different, the sharper a scan is.
+const COMPARED_SIZE: f64 = 40.0;
+/// Letters are blurred so many times to compare them, and more often if they are larger than
+/// this. That way it is about the same part of a letter.
+const BLURS: f64 = 6.0;
+const BLURRED_SIZE: f64 = 28.0;
 /// Some letters alone that are that small, compared to the rest of the page, are
 /// rather other signs that were read as letters. Numbers of lines and footnotes are small.
 const TINY: f64 = 0.6;
@@ -181,9 +198,16 @@ struct TracedWord {
 }
 
 impl TracedLine {
-    fn max_error(&self) -> f64 {
+    /// How different it may look from the scan. `confidence` tells how sure it is what it says.
+    /// It may be more if other lines look the same, see [`Look::is_usual`].
+    fn max_error(&self, confidence: f32, is_usual: bool) -> f64 {
         let letters: usize = self.words.iter().map(|w| w.text.chars().count()).sum();
-        if letters > SHORT { MAX_ERROR } else { MAX_ERROR_SHORT }
+        match (letters > SHORT, confidence > VERY_SURE && is_usual) {
+            (true, true) => MAX_ERROR_SURE,
+            (true, false) => MAX_ERROR,
+            (false, true) => MAX_ERROR_SHORT_SURE,
+            (false, false) => MAX_ERROR_SHORT,
+        }
     }
 
     /// Put its patch on the picture of the page.
@@ -238,9 +262,10 @@ pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop
     let looks = agree(&measured, &faces, shown.scale, None);
     let mut out = TracedPage::default();
     for ((read, line), look) in read.into_iter().zip(measured).zip(looks) {
+        let is_usual = look.is_some_and(|l| l.is_usual);
         let traced = line.zip(look).and_then(|(line, look)| line.traced(shown, look, fonts, &faces));
         match traced {
-            Some((line, error)) if read.confidence > SURE && error < line.max_error() => out.lines.push(line),
+            Some((line, error)) if read.confidence > SURE && error < line.max_error(read.confidence, is_usual) => out.lines.push(line),
             _ => out.unsure.push(read),
         }
     }
@@ -609,12 +634,18 @@ struct Look {
     face: usize,
     /// In pixels.
     size: f64,
+    /// The same if only the height of the letters counts.
+    size_by_height: f64,
     /// Whether its letters have more space between them than usual.
     is_spaced: bool,
     /// How different it is, with the doubt about unusual fonts.
     error: f64,
+    /// See [`Fit::shape`].
+    shape: f64,
     /// See [`Fit::ink`].
     ink: f32,
+    /// Whether several lines look like that. Then it is hardly a heading in another font.
+    is_usual: bool,
     /// Size, direction and color of the lines around it, if it is almost like them.
     usual_size: Option<f64>,
     angle: Option<f64>,
@@ -626,8 +657,8 @@ impl Look {
     fn of(fonts: &SystemFonts, faces: &[Face], face: usize, shown: &Raster, words: &[String], size: f64, reserve: f64) -> Option<Look> {
         let fit = Fit::of_line(fonts, faces, face, shown, words, size)?;
         let error = fit.error * doubt(faces[face].style, f64::from(strength(fit.ink)), reserve);
-        let (size, is_spaced) = (fit.size, fit.spacing != 0.0);
-        Some(Look { face, size, is_spaced, error, ink: fit.ink, usual_size: None, angle: None, color: None })
+        let (size, size_by_height, is_spaced) = (fit.size, fit.size_by_height, fit.spacing != 0.0);
+        Some(Look { face, size, size_by_height, is_spaced, error, shape: fit.shape, ink: fit.ink, is_usual: false, usual_size: None, angle: None, color: None })
     }
 }
 
@@ -816,15 +847,22 @@ impl Typical {
     /// this can also be said of a line alone.
     fn is_too_thin(&self, bold: &Look, normal: &Look) -> bool {
         let wanted = f64::from(bold.ink / normal.ink);
-        f64::from(bold.ink) / self.ink.max(1.0) < 1.0 - 0.6 * (1.0 - wanted).max(0.2)
+        let is_thinner = |part: f64| f64::from(bold.ink) / self.ink.max(1.0) < 1.0 - part * (1.0 - wanted).max(0.2);
+        // The ink of small letters spreads so much that only their shape tells it.
+        let may_be = bold.size < 0.85 * self.size || is_thinner(0.3);
+        is_thinner(0.6) || may_be && normal.error.max(0.03) < CLEARLY * bold.error
     }
 
-    /// Whether a line is bold, though most others are not.
-    fn is_too_thick(&self, normal: &Look, bold: &Look) -> bool {
+    /// Whether a line is bold, though most others are not. If it is not `long`, only a font that
+    /// is the right one tells.
+    fn is_too_thick(&self, normal: &Look, bold: &Look, is_long: bool) -> bool {
         let wanted = f64::from(normal.ink / bold.ink);
         let is_thicker = |part: f64| f64::from(normal.ink) / self.ink > 1.0 + part * (wanted - 1.0).max(0.2);
         if self.error < SIMILAR && bold.error < SIMILAR.min(normal.error) && is_thicker(0.3) {
             return true;
+        }
+        if !is_long {
+            return false;
         }
         // If the page really has this font, bold letters also have the shape of the bold one.
         let has_shape = self.error > SIMILAR || bold.error < 1.5 * normal.error;
@@ -832,16 +870,37 @@ impl Typical {
     }
 }
 
+/// How much a line says about which font a page has, with those of all fonts. A line that no
+/// font fits to says nothing.
+fn votes_of(lines: &[&Measured]) -> Vec<f64> {
+    let best = |l: &Measured| l.fits.iter().flatten().map(|f| f.error).fold(0.5, f64::min);
+    lines.iter().map(|l| l.weight() * (1.0 - 4.0 * best(l)).max(0.01)).collect()
+}
+
+/// How different lines look in some fonts on average, if each has the best one of them.
+fn mean_error(lines: &[&Measured], votes: &[f64], faces: &[usize], of: fn(&Look) -> f64) -> f64 {
+    let best = |l: &Measured| faces.iter().filter_map(|f| l.fits[*f].as_ref()).map(of).fold(0.5, f64::min);
+    lines.iter().zip(votes).map(|(l, votes)| votes * best(l)).sum::<f64>() / votes.iter().sum::<f64>()
+}
+
+/// The normal and the bold font of each family, as numbers of `faces`.
+fn families(faces: &[Face]) -> Vec<Vec<usize>> {
+    let upright: Vec<usize> = (0..faces.len()).filter(|f| !faces[*f].style.italic).collect();
+    upright.chunk_by(|a, b| faces[*a].family == faces[*b].family).map(<[usize]>::to_vec).collect()
+}
+
 /// Find out how to write the lines of a page, so that they look like one document.
 /// `usual` is the font most of it has, if that is known already.
 fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<usize>) -> Vec<Option<Look>> {
     let known: Vec<&Measured> = lines.iter().flatten().collect();
     let error = |line: &Measured, face: usize| line.fits[face].map_or(0.5, |l| l.error.min(0.5));
-    // A line that no font fits to says nothing about which one is right.
-    let says = |line: &Measured| (1.0 - 4.0 * (0..faces.len()).map(|f| error(line, f)).fold(0.5, f64::min)).max(0.01);
-    let votes: Vec<f64> = known.iter().map(|l| l.weight() * says(l)).collect();
-    let total = |face: usize| known.iter().zip(&votes).map(|(l, votes)| votes * error(l, face)).sum::<f64>();
-    let main = usual.or_else(|| (0..faces.len()).min_by(|a, b| total(*a).total_cmp(&total(*b))));
+    let votes = votes_of(&known);
+    // Thick ink makes a font with thick letters fit better, so only the shape tells the family.
+    let families = families(faces);
+    let of_family = |f: &[usize]| mean_error(&known, &votes, f, |l| l.shape) * if faces[f[0]].family < COMMON_FAMILIES { 1.0 } else { LESS_COMMON };
+    let family = families.iter().min_by(|a, b| of_family(a).total_cmp(&of_family(b)));
+    let total = |face: usize| mean_error(&known, &votes, &[face], |l| l.error);
+    let main = usual.or_else(|| family?.iter().copied().min_by(|a, b| total(*a).total_cmp(&total(*b))));
     // The same font in bold, or the normal one of a bold one.
     let sibling = |face: usize| {
         let is_other = |f: &Face| f.family == faces[face].family && f.style.bold != faces[face].style.bold && !f.style.italic;
@@ -863,7 +922,9 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
     let choose = |line: &Measured| {
         let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
         let Some((usual, typical)) = main.and_then(|m| line.fits[m]).zip(typical.as_ref()) else { return Some(best) };
-        let is_right = best.error < if line.weight() > SHORT as f64 { SIMILAR } else { SIMILAR / 2.0 };
+        // Some letters look much the same in many fonts.
+        let is_clear = line.weight() >= TRIED_LETTERS || line.weight() > SHORT as f64 && faces[best.face].family == faces[usual.face].family;
+        let is_right = best.error < if is_clear { SIMILAR } else { SIMILAR / 2.0 };
         let other = sibling(usual.face).and_then(|f| line.fits[f]);
         let own = match other {
             Some(other) if faces[best.face].family != faces[usual.face].family => usual.error.min(other.error),
@@ -874,12 +935,21 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         if is_right && is_enough && best.error.max(0.03) < CLEARLY * own {
             return Some(best);
         }
+        // A heading can have another font. Its ink says nothing about that, either.
+        let shape = |family: &Vec<usize>| family.iter().filter_map(|f| line.fits[*f]).map(|l| l.shape).fold(1.0, f64::min);
+        let own = families.iter().find(|f| f.contains(&usual.face)).map_or(1.0, shape);
+        if line.weight() >= TRIED_LETTERS
+            && let Some(family) = families.iter().min_by(|a, b| shape(a).total_cmp(&shape(b)))
+            && shape(family) < SIMILAR
+            && shape(family).max(0.03) < CLEARLY * own
+        {
+            return family.iter().filter_map(|f| line.fits[*f]).min_by(|a, b| a.error.total_cmp(&b.error));
+        }
         let other = other.filter(|other| {
             if faces[usual.face].style.bold {
-                // The ink of small letters spreads so much that only their shape tells it.
-                typical.is_too_thin(&usual, other) || other.error.max(0.03) < CLEARLY * usual.error
+                typical.is_too_thin(&usual, other)
             } else {
-                line.weight() > SHORT as f64 && typical.is_too_thick(&usual, other)
+                line.weight() > 1.0 && typical.is_too_thick(&usual, other, line.weight() > SHORT as f64)
             }
         });
         Some(other.unwrap_or(usual))
@@ -897,6 +967,8 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         .map(|(face, size)| (face, usual_near(size / scale) * scale))
         .collect();
     let usual_size = middle_of(pairs().map(|(line, look)| (look.size, line.weight())).collect());
+    // Letters of a font that is only similar can be higher or lower for their width.
+    let usual_height = middle_of(pairs().map(|(line, look)| (look.size_by_height / look.size, line.weight())).collect());
     // Compared to one of them, because 180° and -180° are the same on a page that is upside down.
     let angles: Vec<(f64, f64)> = pairs().filter(|(line, _)| line.is_long).map(|(line, _)| (line.angle(), line.weight())).collect();
     let first = angles.first().map_or(0.0, |a| a.0);
@@ -911,13 +983,25 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
         // A little blur already makes one letter alone look larger than it is. So it rather
         // has the size of most others than the one that is closest.
         let is_alone = line.weight() <= 1.0;
-        let (near, wanted) = if is_alone { (-0.03..0.2, usual_size) } else { (-near..near, look.size) };
         let off = |size: f64, from: f64| from / size - 1.0;
-        let sizes = groups.iter().filter(|(face, size)| *face == look.face && near.contains(&off(*size, look.size)) && !look.is_spaced);
+        // In narrow columns, some lines are stretched. Then they are as high as the others.
+        let is_as_high = |size: f64| (look.size_by_height / (usual_height * size) - 1.0).abs() < 0.06;
+        let is_stretched = |size: f64| line.weight() > 3.0 && is_as_high(size) && (0.0..0.2).contains(&off(size, look.size));
+        let (near, wanted) = if is_alone { (-0.03..0.2, usual_size) } else { (-near..near, look.size) };
+        let is_near = |size: f64| near.contains(&off(size, look.size)) || is_stretched(size);
+        let sizes = groups.iter().filter(|(face, size)| *face == look.face && is_near(*size) && !look.is_spaced);
         look.usual_size = sizes.map(|g| g.1).min_by(|a, b| off(*a, wanted).abs().total_cmp(&off(*b, wanted).abs()));
         let is_like = |own: Rgb| own.iter().zip(&color).all(|(a, b)| (a - b).abs() < 0.2);
         look.color = is_like(color_of(line, look)).then_some(color);
         look.angle = Some(angle).filter(|a| between(line.angle(), *a).abs() < turn);
+    }
+    let final_size = |look: &Look| look.usual_size.unwrap_or(look.size);
+    let all: Vec<(usize, f64)> = looks.iter().flatten().map(|l| (l.face, final_size(l))).collect();
+    for look in looks.iter_mut().flatten() {
+        let size = final_size(look);
+        let is_like = |(face, other): &&(usize, f64)| *face == look.face && (other / size - 1.0).abs() < 0.02;
+        let is_as_high = (look.size_by_height / (usual_height * size) - 1.0).abs() < 0.2;
+        look.is_usual = is_as_high && all.iter().filter(is_like).count() >= SOME_LINES;
     }
     for (line, look) in lines.iter().zip(&mut looks) {
         let is_sign = |line: &Measured, look: &Look| {
@@ -935,6 +1019,18 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
 fn usual_near(size: f64) -> f64 {
     let half = (2.0 * size).round() / 2.0;
     if (half / size - 1.0).abs() < 0.012 { half } else { (10.0 * size).round() / 10.0 }
+}
+
+/// The sum of all values multiplied by those in the same places.
+fn product(a: &[f32], b: &[f32]) -> f32 {
+    let (a, b) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(a, b)| a * b).sum();
+    // Eight sums at once take the processor hardly longer than one.
+    let mut sums = [0.0; 8];
+    for (a, b) in a.zip(b) {
+        (0..8).for_each(|i| sums[i] += a[i] * b[i]);
+    }
+    rest + sums.iter().sum::<f32>()
 }
 
 /// The middle one of some values with weights.
@@ -1688,6 +1784,7 @@ fn fill_gaps(colors: &mut [[f32; 3]], is_gap: &[bool], width: usize) {
 // ---- finding the font ----------------------------------------------------
 
 /// Letters in gray, along their baseline. Rows go up from it.
+#[derive(Clone)]
 struct Raster {
     x0: f64,
     y0: f64,
@@ -1734,11 +1831,15 @@ impl Raster {
     /// Make it a little less sharp.
     fn blur(&mut self) {
         let mut out = vec![0.0; self.values.len()];
-        for y in 1..self.height.saturating_sub(1) {
-            for x in 1..self.width.saturating_sub(1) {
-                let i = y * self.width + x;
-                let row = |i: usize| self.values[i - 1] + 2.0 * self.values[i] + self.values[i + 1];
-                out[i] = (row(i - self.width) + 2.0 * row(i) + row(i + self.width)) / 16.0;
+        if self.width < 3 {
+            self.values = out;
+            return;
+        }
+        let sum = |v: &[f32]| v[0] + 2.0 * v[1] + v[2];
+        for (y, row) in out.chunks_exact_mut(self.width).enumerate().take(self.height.saturating_sub(1)).skip(1) {
+            let [above, own, below] = [y - 1, y, y + 1].map(|y| self.values[y * self.width..][..self.width].windows(3));
+            for (((value, a), b), c) in row[1..].iter_mut().zip(above).zip(own).zip(below) {
+                *value = (sum(a) + 2.0 * sum(b) + sum(c)) / 16.0;
             }
         }
         self.values = out;
@@ -1749,8 +1850,8 @@ impl Raster {
         let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
         let mut values = vec![0.0; width * height];
         for (y, row) in self.values.chunks_exact(self.width).enumerate() {
-            for (x, value) in row.iter().enumerate() {
-                values[y / 2 * width + x / 2] += value / 4.0;
+            for (value, two) in values[y / 2 * width..].iter_mut().zip(row.chunks(2)) {
+                *value += two.iter().sum::<f32>() / 4.0;
             }
         }
         Raster { x0: self.x0 / 2.0, y0: self.y0 / 2.0, width, height, values }
@@ -1764,7 +1865,7 @@ impl Raster {
             let row = usize::try_from(i as isize - up).ok().filter(|r| *r < other.height)?;
             Some(&other.values[row * other.width..][..other.width])
         };
-        rows.filter_map(|(i, row)| Some((row, other_row(i)?))).flat_map(|(a, b)| a.iter().zip(b)).map(|(a, b)| a * b).sum()
+        rows.filter_map(|(i, row)| Some(product(row, other_row(i)?))).sum()
     }
 
     /// By how many rows to move other letters up so that both share the most, and how
@@ -1777,6 +1878,70 @@ impl Raster {
             1 - other.height as isize..self.height as isize
         };
         ups.map(|up| (up, self.shared(other, up))).max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// As if the ink had spread on the paper, until there is that much of it.
+    fn thickened(&self, ink: f32) -> Raster {
+        let sum = |values: &[f32]| values.iter().sum::<f32>();
+        let mut values = self.values.clone();
+        // Strokes that are wider than some pixels belong to another font.
+        for _ in 0..4 {
+            let missing = ink - sum(&values);
+            if missing <= 0.0 {
+                break;
+            }
+            let at = |x: usize, y: usize| values[y * self.width + x];
+            let widest = |i: usize| {
+                let (x, y) = (i % self.width, i / self.width);
+                let beside = at(x.saturating_sub(1), y).max(at((x + 1).min(self.width - 1), y));
+                beside.max(at(x, y.saturating_sub(1))).max(at(x, (y + 1).min(self.height - 1))).max(at(x, y))
+            };
+            let wider: Vec<f32> = (0..values.len()).map(widest).collect();
+            let part = (missing / (sum(&wider) - sum(&values)).max(1e-6)).min(1.0);
+            values.iter_mut().zip(wider).for_each(|(v, wide)| *v += part * (wide - *v));
+        }
+        Raster { values, ..*self }
+    }
+
+    /// Moved up by some rows, to where another one is.
+    fn moved_to(&self, other: &Raster, up: isize) -> Raster {
+        let mut values = vec![0.0; other.values.len()];
+        for (i, row) in values.chunks_exact_mut(other.width).enumerate() {
+            if let Some(own) = usize::try_from(i as isize - up).ok().filter(|r| *r < self.height) {
+                row.copy_from_slice(&self.values[own * self.width..][..self.width]);
+            }
+        }
+        Raster { values, ..*other }
+    }
+
+    /// This and other letters in the same place, no larger than it takes to compare them, and
+    /// the size they have then.
+    fn to_compare(&self, other: Raster, mut size: f64) -> (Cow<'_, Raster>, Raster, f64) {
+        let (mut own, mut other) = (Cow::Borrowed(self), other);
+        while size > COMPARED_SIZE {
+            own = Cow::Owned(own.halved());
+            other = other.halved();
+            size /= 2.0;
+        }
+        (own, other, size)
+    }
+
+    /// How alike this and other letters in the same place are, from 0 to 1. `size` is that of
+    /// the letters. It is not known how blurred the scan is, so the best result counts.
+    fn alike(&self, mut other: Raster, size: f64) -> f32 {
+        let length = |r: &Raster| product(&r.values, &r.values).sqrt();
+        let whole = length(self);
+        let mut best = 0.0f32;
+        for _ in 0..(BLURS * (size / BLURRED_SIZE).powi(2)).max(BLURS).round() as usize {
+            let alike = product(&self.values, &other.values) / (whole * length(&other)).max(1e-6);
+            // More blur than the scan has makes them differ more and more.
+            if alike < best {
+                break;
+            }
+            best = alike;
+            other.blur();
+        }
+        best
     }
 
     /// From the lowest to the highest ink.
@@ -1916,6 +2081,7 @@ fn for_each<T: Send>(faces: &[Face], of: impl Fn(usize) -> T + Sync) -> Vec<T> {
 /// How the text of a line fits to it in some font.
 struct Fit {
     size: f64,
+    size_by_height: f64,
     spacing: f64,
     baseline: f64,
     /// The words with the numbers of their fonts, and where they start.
@@ -1926,6 +2092,8 @@ struct Fit {
     places: Vec<(f64, f64)>,
     /// How different it looks. 0 is the same.
     error: f64,
+    /// The same if the ink of the scan had spread as little as that of the font.
+    shape: f64,
     /// How much ink the scan has, compared to the letters of the font.
     ink: f32,
 }
@@ -1968,7 +2136,7 @@ impl Fit {
         let outlines: Vec<Outlined> = words.iter().map(|(face, w)| fonts.outline(faces[*face].id, w)).collect::<Option<_>>()?;
         let extents: Vec<Bounds> = outlines.iter().map(|o| bounds_of(o.edges().as_flattened())).collect();
         let places = find_words(pieces, &extents.iter().map(|e| e.x1 - e.x0).collect::<Vec<_>>())?;
-        // The width can be measured best.
+        // The width can be measured best, unless there is hardly any.
         let wide: f64 = places.iter().map(|(a, b)| b - a).sum();
         let natural: f64 = extents.iter().map(|e| e.x1 - e.x0).sum();
         let mut size = wide / natural;
@@ -1979,6 +2147,13 @@ impl Fit {
         let gaps: usize = outlines.iter().map(|o| o.letters.len() - 1).sum();
         if let Some(known) = known {
             size = known;
+            // Letters of a line that was stretched, but not those of one that lacks some.
+            let more = (wide - natural * size) / gaps.max(1) as f64;
+            if gaps > 3 && (0.02 * size..0.15 * size).contains(&more) {
+                spacing = more;
+            }
+        } else if gaps == 0 && wide < shown.ink_height() {
+            size = by_height;
         } else if size > SPACED * by_height && gaps > 0 {
             size = by_height;
             spacing = (wide - natural * size) / gaps as f64;
@@ -2009,15 +2184,11 @@ impl Fit {
         let bend = 2.0 * most - below - above;
         let beside = if bend > 0.0 { f64::from((above - below) / (2.0 * bend)).clamp(-0.5, 0.5) } else { 0.0 };
         let baseline = shown.y0 - own.y0 + up as f64 + beside;
-        // It is not known how blurred the scan is, so the best one counts.
-        let length = |r: &Raster| r.values.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let whole = length(shown);
-        let mut alike = 0.0f32;
-        for _ in 0..6 {
-            alike = alike.max(shown.shared(&own, up) / (whole * length(&own)).max(1e-6));
-            own.blur();
-        }
-        Some(Fit { size, spacing, baseline, words: words.to_vec(), starts, widths, places, error: f64::from(1.0 - alike), ink })
+        let own = own.moved_to(shown, up);
+        let (seen, own, compared) = shown.to_compare(own, size);
+        let shape = f64::from(1.0 - seen.alike(own.thickened(seen.values.iter().sum()), compared));
+        let error = f64::from(1.0 - seen.alike(own, compared));
+        Some(Fit { size, size_by_height: by_height, spacing, baseline, words: words.to_vec(), starts, widths, places, error, shape, ink })
     }
 }
 
@@ -2128,7 +2299,7 @@ mod tests {
     }
 
     fn look(ink: f32, error: f64) -> Look {
-        Look { face: 0, size: 10.0, is_spaced: false, error, ink, usual_size: None, angle: None, color: None }
+        Look { face: 0, size: 10.0, size_by_height: 10.0, is_spaced: false, error, shape: error, ink, is_usual: false, usual_size: None, angle: None, color: None }
     }
 
     #[test]
@@ -2144,16 +2315,16 @@ mod tests {
     #[test]
     fn a_line_with_more_ink_is_only_bold_if_its_letters_may_be() {
         let known = Typical { ink: 1.05, size: 10.0, error: 0.04 };
-        assert!(known.is_too_thick(&look(1.37, 0.2), &look(0.99, 0.28)));
-        assert!(!known.is_too_thick(&look(1.31, 0.17), &look(1.03, 0.39)));
+        assert!(known.is_too_thick(&look(1.37, 0.2), &look(0.99, 0.28), true));
+        assert!(!known.is_too_thick(&look(1.31, 0.17), &look(1.03, 0.39), true));
         // Less is enough if it even fits better.
         let blurred = Typical { ink: 1.14, ..known };
-        assert!(blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.029)));
-        assert!(!blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.08)));
+        assert!(blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.029), true));
+        assert!(!blurred.is_too_thick(&look(1.28, 0.046), &look(1.01, 0.08), true));
         // The letters say nothing if it is just a similar font.
         let similar = Typical { error: 0.3, ..known };
-        assert!(similar.is_too_thick(&look(1.42, 0.22), &look(1.09, 0.53)));
-        assert!(!similar.is_too_thick(&look(1.1, 0.22), &look(0.85, 0.53)));
+        assert!(similar.is_too_thick(&look(1.42, 0.22), &look(1.09, 0.53), true));
+        assert!(!similar.is_too_thick(&look(1.1, 0.22), &look(0.85, 0.53), true));
     }
 
     #[test]
