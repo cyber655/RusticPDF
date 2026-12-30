@@ -173,6 +173,14 @@ impl Run {
         (self.scale() * self.size).abs()
     }
 
+    /// How far the letters lean to the right, as a part of their height. Some programs do
+    /// not use an italic font for that, but write normal letters at a slant.
+    pub fn slant(&self, fonts: &[Font]) -> f64 {
+        let m = self.matrix_at(0.0);
+        let written = (m.a * m.c + m.b * m.d) / m.det().abs();
+        fonts[self.font].slant + if written.is_finite() { written.clamp(-1.0, 1.0) } else { 0.0 }
+    }
+
     /// Text space at offset `x` into the run → page space.
     pub fn matrix_at(&self, x: f64) -> Affine {
         Affine::translate(self.x_before + x, 0.0).then(&self.line_matrix).then(&self.ctm)

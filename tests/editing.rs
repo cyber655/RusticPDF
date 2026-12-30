@@ -877,6 +877,21 @@ fn carets_match_the_new_layout() {
     }
 }
 
+/// Italic letters reach beyond their width at the top. A straight cursor would cover them.
+#[test]
+fn the_cursor_leans_like_the_letters() {
+    let slants = |font: &str, content: &str| {
+        let mut pdf = open(&build(standard_font(font), None, &[content]));
+        let s = scene(&pdf, 0);
+        edit::replace_text(&mut pdf, &s, 0, &(0..s.lines[0].units.len()), "Business.").unwrap().slants
+    };
+    let normal = "BT /F 20 Tf 10 100 Td (Company) Tj ET";
+    let slanted = "BT /F 20 Tf 1 0 0.3 1 10 100 Tm (Company) Tj ET";
+    assert_eq!(slants("Helvetica", normal), [0.0; 10]);
+    assert!(slants("Helvetica-Oblique", normal).iter().all(|s| *s > 0.2));
+    assert!(slants("Helvetica", slanted).iter().all(|s| (s - 0.3).abs() < 1e-6));
+}
+
 #[test]
 fn a_shortened_history_still_knows_about_unsaved_changes() {
     let mut pdf = open(FORMS);

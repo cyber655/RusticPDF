@@ -211,6 +211,8 @@ pub struct Font {
     /// Fractions of the font size.
     pub ascent: f64,
     pub descent: f64,
+    /// How far italic letters lean to the right, as a part of their height.
+    pub slant: f64,
     /// False for exotic fonts we cannot decode; their text is left alone.
     pub supported: bool,
     /// The letters are drawings of any size, so nobody knows how high they are.
@@ -275,6 +277,9 @@ impl Font {
             italic: flags & 64 != 0 || has(&["italic", "oblique"]),
             bold: flags & (1 << 18) != 0 || has(&["bold", "black", "heavy"]),
         };
+        // Some files say 0 or half of what it is.
+        let angle = desc.and_then(|d| num_of(doc.look(d, b"ItalicAngle"))).unwrap_or(0.0);
+        let slant = if style.italic { angle.abs().clamp(12.0, 20.0).to_radians().tan() } else { 0.0 };
         // Some programs forget the minus of the descent.
         let metric = |key: &[u8], default: f64, lo: f64, hi: f64| {
             let v = desc.and_then(|d| num_of(doc.look(d, key))).unwrap_or(0.0) / 1000.0;
@@ -287,6 +292,7 @@ impl Font {
             style,
             ascent: metric(b"Ascent", 0.85, 0.5, 1.1),
             descent: metric(b"Descent", -0.22, -0.5, 0.0),
+            slant,
             supported: true,
             is_drawn: subtype == "Type3",
             codes: Codes::Simple,

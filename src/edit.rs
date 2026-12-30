@@ -55,6 +55,8 @@ pub struct Retyped {
     /// Where a text cursor goes: in front of every character of the new text
     /// and behind the last one, in points along the line's baseline.
     pub carets: Vec<f64>,
+    /// How far it leans to the right at each of these places, see [`Font::slant`].
+    pub slants: Vec<f64>,
 }
 
 /// Result of typing in lines that can break.
@@ -64,6 +66,8 @@ pub struct Typed {
     /// Like [`Retyped::carets`], but with the height above the baseline of the
     /// first line. They go on below the end of the page, see `cuts`.
     pub carets: Vec<Point>,
+    /// Like [`Retyped::slants`].
+    pub slants: Vec<f64>,
     /// Pages that the end of the text is on, from top to bottom.
     pub cuts: Vec<Cut>,
     /// Pages that had to be added.
@@ -421,7 +425,8 @@ pub fn retype(
     let has_changed = resized.is_some() || (0..text.edited).any(|i| segments[i] != before[i] || has_new_font[i]);
     let out = text.page_edit(runs, &plan, format, has_changed);
 
-    let mut result = Typed { notes, carets: text.carets(), ..Typed::default() };
+    let (carets, slants) = text.carets();
+    let mut result = Typed { notes, carets, slants, ..Typed::default() };
     if plan == Plan::default() {
         out.write(pdf, scene)?;
     } else {
@@ -499,6 +504,8 @@ struct FlowText<'a> {
 struct LineText {
     /// In front of every character and behind the last one.
     carets: Vec<f64>,
+    /// How far the cursor leans to the right there.
+    slants: Vec<f64>,
     /// Which word each of these belongs to.
     words_at: Vec<Option<usize>>,
     /// Line breaks typed earlier that are in front of it.
@@ -604,7 +611,8 @@ impl<'a> FlowText<'a> {
             notes.missing.extend(line.notes.missing);
             planned.push(runs);
             all.words.push(own);
-            all.lines.push(LineText { carets: x, words_at: at, breaks_before, follows_break, first_word });
+            let (carets, slants) = (x, line.slants);
+            all.lines.push(LineText { carets, slants, words_at: at, breaks_before, follows_break, first_word });
         }
         if let (Some(last), Some(line)) = (all.words.last_mut(), all.lines.last()) {
             let x = line.carets[0];
@@ -801,12 +809,13 @@ impl<'a> FlowText<'a> {
     /// Whether edited lines were broken only because they were full.
     fn is_wrapped(&self) -> bool {
         let text = if self.flow.whole { joined(self.segments) } else { self.segments[0].text.clone() };
-        is_wrapped(&text, &self.carets(), self.scene.lines[self.flow.lines[0]].size)
+        is_wrapped(&text, &self.carets().0, self.scene.lines[self.flow.lines[0]].size)
     }
 
-    /// Where the cursor goes, and how far above the first baseline that is.
-    fn carets(&self) -> Vec<Point> {
-        let mut out = vec![];
+    /// Where the cursor goes, and how far above the first baseline that is. Also how far
+    /// it leans to the right there.
+    fn carets(&self) -> (Vec<Point>, Vec<f64>) {
+        let (mut out, mut slants) = (vec![], vec![]);
         // Where the text of the lines so far ends.
         let mut end: Option<Point> = None;
         let start_of = |(s, w): WordAt| (self.words[s][w].x0 + self.moves[s][w].0, self.origin(s).1 + self.moves[s][w].1);
@@ -839,9 +848,11 @@ impl<'a> FlowText<'a> {
             if nth + 1 < self.edited {
                 places.extend((1..segment.breaks).filter_map(|k| self.behind_breaks.get(breaks + k - 1)).map(|w| start_of(*w)));
             }
+            let last = line.slants.last().copied().unwrap_or(0.0);
+            slants.extend((0..places.len()).map(|i| line.slants.get(i).copied().unwrap_or(last)));
             out.extend(places);
         }
-        out
+        (out, slants)
     }
 }
 
@@ -995,6 +1006,12 @@ fn plan<'a>(
     }
     let line = &scene.lines[line_index];
     let scale = |ri: usize| scene.runs[line.runs[ri]].scale();
+    let slant = |ri: usize| scene.runs[line.runs[ri]].slant(&scene.fonts);
+    let slant_of = |u: &Unit| match u.place {
+        Place::InRun { run, .. } | Place::Before { run } => slant(run),
+    };
+    // Every character of the new text, and how far it leans to the right.
+    let mut letters: Vec<(char, f64)> = vec![];
     let mut result = Retyped::default();
     let mut changes = vec![];
     let mut delta = 0.0;
@@ -1020,7 +1037,9 @@ fn plan<'a>(
 
         for u in &line.units[at..hunk.units.start] {
             push_carets(&mut result.carets, u, delta);
+            letters.extend(u.text.chars().map(|c| (c, slant_of(u))));
         }
+        letters.extend(hunk.text.chars().map(|c| (c, slant(place.run))));
         at = hunk.units.end;
         let mut x = place.x + delta;
         for a in advances {
@@ -1040,7 +1059,9 @@ fn plan<'a>(
     }
     for u in &line.units[at..range.end] {
         push_carets(&mut result.carets, u, delta);
+        letters.extend(u.text.chars().map(|c| (c, slant_of(u))));
     }
+    result.slants = slants_between(&letters, slant(0));
     let end = match changes.last() {
         // Behind freshly typed text at the end of the range.
         Some(c) if c.units.end == range.end => {
@@ -1101,6 +1122,18 @@ fn closed_gap(line: &Line, ri: usize, removed: &Range<usize>) -> f64 {
 fn push_carets(carets: &mut Vec<f64>, u: &Unit, delta: f64) {
     let n = u.text.chars().count();
     carets.extend((0..n).map(|i| u.x0 + (u.x1 - u.x0) * i as f64 / n as f64 + delta));
+}
+
+/// How far the cursor leans in front of every letter and behind the last one: like what is
+/// typed there, see [`insertion_point`]. `usual` is for no letters at all.
+fn slants_between(letters: &[(char, f64)], usual: f64) -> Vec<f64> {
+    let slant_at = |i: usize| {
+        let (before, next) = (i.checked_sub(1).map(|b| letters[b]), letters.get(i).copied());
+        let starts_word = before.is_none_or(|(b, _)| b.is_whitespace() && next.is_some_and(|(c, _)| !c.is_whitespace()));
+        let like = if starts_word { next } else { before };
+        like.map_or(usual, |(_, slant)| slant)
+    };
+    (0..=letters.len()).map(slant_at).collect()
 }
 
 // ---- text: comparing -----------------------------------------------------

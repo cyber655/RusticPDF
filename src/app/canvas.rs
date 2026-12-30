@@ -309,6 +309,9 @@ pub struct TextEditor {
     /// line, and how far above it. Text on the following pages goes on below
     /// the end of this one, see `cuts`.
     carets: Vec<Point>,
+    /// How far the cursor leans to the right at each of them. Italic letters reach
+    /// beyond their width at the top, and a straight one would cover them.
+    slants: Vec<f64>,
     cuts: Vec<Cut>,
     /// What has to make way for new lines.
     room: Option<Room>,
@@ -878,9 +881,9 @@ impl TextEditor {
     /// Screen position of a caret, or of a point above it: `up` is measured from
     /// the baseline, in parts of the font size.
     fn on_screen(&self, view: &View, i: usize, up: f64) -> Option<Pos2> {
-        let (x, y) = self.carets[i];
+        let ((x, y), up) = (self.carets[i], up * self.text_line().size);
         let (page, lift) = self.sheet_of(y);
-        let on_page = self.lifted(lift).apply(self.frame().apply((x, y + up * self.text_line().size)));
+        let on_page = self.lifted(lift).apply(self.frame().apply((x + self.slants[i] * up, y + up)));
         let in_view = self.scene.page_box.to_view().apply(on_page);
         view.rect_of(page).map(|rect| view_to_screen(rect, view.zoom, in_view))
     }
@@ -1680,8 +1683,8 @@ impl App {
         let room = self.room_below(&scene, &flow.lines);
         let Some(open) = &mut self.open else { return };
         // Without a change this only finds out where the letters are.
-        let carets = match edit::retype(&mut open.pdf, &scene, &flow, &segments, &Format::default(), None) {
-            Ok(typed) => typed.carets,
+        let (carets, slants) = match edit::retype(&mut open.pdf, &scene, &flow, &segments, &Format::default(), None) {
+            Ok(typed) => (typed.carets, typed.slants),
             Err(e) => return self.error(e),
         };
         let count = |r: Range<usize>| scene.text(line, r).chars().count();
@@ -1705,6 +1708,7 @@ impl App {
             format: Format::default(),
             shown_format: Format::default(),
             carets,
+            slants,
             cuts: vec![],
             room,
             made_room: self.settings.make_room,
@@ -1922,7 +1926,7 @@ impl App {
         let room = e.room.as_ref().filter(|_| e.made_room);
         match added.and_then(|_| edit::retype(&mut open.pdf, &e.scene, &e.flow, &e.segments, &e.format, room)) {
             Ok(new) => {
-                (e.carets, e.cuts) = (new.carets, new.cuts);
+                (e.carets, e.slants, e.cuts) = (new.carets, new.slants, new.cuts);
                 let more_pages = new.new_pages.saturating_sub(std::mem::replace(&mut e.new_pages, new.new_pages));
                 let own = &e.scene.fonts[e.scene.run_of(e.line, &units).font].name;
                 let hint = if new.notes == e.notes {
