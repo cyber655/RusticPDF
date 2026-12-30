@@ -25,6 +25,7 @@ use image::{DynamicImage, LumaA, Rgba};
 use lopdf::{Object, ObjectId};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 /// Pixels per point if there is no picture that says it, and the limits.
 const SHARPNESS: f64 = 200.0 / 72.0;
@@ -56,6 +57,16 @@ const RULE_THICKNESS: f64 = 0.2;
 const RULE_TURN: f64 = 0.05;
 /// If letters go on that far behind the end of a line, only a part of a word was read.
 const GOES_ON: f64 = 0.7;
+/// If the letters start or end that far inside of where the line was read, some are missing. In a
+/// short line, that counts sooner. They would stay in the picture next to the new text.
+const MISSING: f64 = 0.8;
+const MISSING_SHORT: f64 = 0.55;
+/// If a word with so few letters is that much wider than they are, in parts of the size, one of
+/// them was not read. Longer ones can be that much wider in another font.
+const SHORT_WORD: usize = 4;
+const WIDER: f64 = 0.35;
+/// If they go that far beyond both ends, a pattern behind them was taken for letters.
+const BEYOND: f64 = 0.6;
 /// What is not wider than twice this is a stroke of a letter, in parts of the size.
 const STROKE: f64 = 0.1;
 /// Ink that covers so much of its area is as solid as the square of a legend.
@@ -83,11 +94,22 @@ const MAX_ERROR_SURE: f64 = 0.45;
 const MAX_ERROR_SHORT: f64 = 0.18;
 const MAX_ERROR_SHORT_SURE: f64 = 0.28;
 const SHORT: usize = 5;
+/// Where the letters of a line are, from its baseline up in parts of the size. If it covers more
+/// than a square of this size elsewhere, those were letters of another line.
+const OWN_ROWS: Range<f64> = -0.45..1.15;
+const COVERED: f64 = 0.15;
 /// So many lines in the same font and size are no headings.
 const SOME_LINES: usize = 4;
 /// Lines that were read with less confidence stay a picture, too.
 const SURE: f32 = 0.8;
 const VERY_SURE: f32 = 0.96;
+/// If the best font for a page is more different on average, it is written in none that is like
+/// those on a computer: by hand or in blackletter. Printed books have up to 0.3.
+const UNKNOWN_FONT: f64 = 0.31;
+/// Serifs make at least that much of a difference, unless the letters are no usual ones at all.
+const SERIFS_MATTER: f64 = 1.15;
+/// So many "ſ" are on a page in blackletter.
+const SOME_LONG_S: usize = 3;
 /// A less common font has to fit that much better than Arial, Times or Courier.
 const LESS_COMMON: f64 = 1.08;
 const COMMON_FAMILIES: usize = 3;
@@ -210,6 +232,19 @@ impl TracedLine {
         }
     }
 
+    /// Whether its patch covers letters of the line above or below, because they touch its own.
+    /// They would be gone, unless that line becomes text as well.
+    fn covers_others(&self, shown: &Shown) -> bool {
+        let (Some(patch), Some(inverse)) = (self.patch.to_pixels(), self.place.invert()) else { return false };
+        let (left, top) = (self.patch_place.e, self.patch_place.f - f64::from(patch.height()) / shown.scale);
+        let is_foreign = |(x, y, new): &(u32, u32, &image::Rgba<u8>)| {
+            let place = (left + (f64::from(*x) + 0.5) / shown.scale, top + (f64::from(*y) + 0.5) / shown.scale);
+            let is_beside = !OWN_ROWS.contains(&(inverse.apply(place).1 / self.size));
+            new[3] > 0 && is_beside && shown.pixel(place).is_some_and(|old| (0..3).any(|c| old[c].abs_diff(new[c]) > 80))
+        };
+        patch.enumerate_pixels().filter(is_foreign).count() as f64 > (COVERED * self.size * shown.scale).powi(2)
+    }
+
     /// Put its patch on the picture of the page.
     pub(super) fn hide(&self, pixels: &mut [[u8; 3]], width: usize, height: usize, scale: f64) {
         let Some(patch) = self.patch.to_pixels() else { return };
@@ -259,13 +294,18 @@ pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop
         faces.extend(others);
         measured = measure(fonts, &faces);
     }
+    let long_s = read.iter().flat_map(|l| &l.words).map(|w| w.text.matches('ſ').count()).sum::<usize>();
+    let unknown = error_of_unknown(&measured, &faces, long_s >= SOME_LONG_S);
     let looks = agree(&measured, &faces, shown.scale, None);
     let mut out = TracedPage::default();
     for ((read, line), look) in read.into_iter().zip(measured).zip(looks) {
         let is_usual = look.is_some_and(|l| l.is_usual);
         let traced = line.zip(look).and_then(|(line, look)| line.traced(shown, look, fonts, &faces));
         match traced {
-            Some((line, error)) if read.confidence > SURE && error < line.max_error(read.confidence, is_usual) => out.lines.push(line),
+            // Some lines in another font among pictures of the others would only look odd.
+            Some((line, error)) if read.confidence > SURE && error < unknown.unwrap_or(line.max_error(read.confidence, is_usual)) && !line.covers_others(shown) => {
+                out.lines.push(line);
+            }
             _ => out.unsure.push(read),
         }
     }
@@ -353,6 +393,14 @@ impl Shown {
         let view = View { page_px: [(width * scale) as f32, (height * scale) as f32], origin: [0.0; 2], size };
         let image = engine.run(move |p| p.render(&page, 0, view))?;
         Ok(Shown { image, left: 0, top: 0, scale })
+    }
+
+    /// What is at a point of the page.
+    fn pixel(&self, (x, y): Point) -> Option<[u8; 4]> {
+        let [columns, rows] = self.image.size.map(|v| v as usize);
+        let place = |v: f64, start: usize, count: usize| ((v * self.scale) as usize).checked_sub(start).filter(|v| *v < count);
+        let (x, y) = (place(x, self.left, columns)?, place(y, self.top, rows)?);
+        self.image.rgba.as_chunks::<4>().0.get(y * columns + x).copied()
     }
 }
 
@@ -559,9 +607,10 @@ struct Rough {
 }
 
 /// Whether a word is only a sign like "■" or "☐", but no bullet. That is what a small
-/// picture is read as, whatever it shows, so it stays one.
+/// picture is read as, whatever it shows, so it stays one. The sides of a box to tick are
+/// read as "[" or "|", and what is in it would be lost.
 fn is_sign(word: &str) -> bool {
-    word.chars().all(|c| ('\u{2580}'..='\u{27bf}').contains(&c) && !"▪◦●○".contains(c))
+    word.chars().all(|c| ('\u{2580}'..='\u{27bf}').contains(&c) && !"▪◦●○".contains(c) || "[]|".contains(c))
 }
 
 impl Rough {
@@ -693,6 +742,10 @@ impl Measured {
         let fit = fit.context("No suitable font was found on this computer")?;
         let frame = Affine::translate(0.0, fit.baseline).then(&rough.frame);
         let letters = Letters::find(&mut strip, &frame, (rough.extent.x0, rough.extent.x1), fit.size.min(size))?;
+        let (front, behind) = (letters.extent.x0 / size, (length - letters.extent.x1) / size);
+        let missing = if line.is_long() { MISSING } else { MISSING_SHORT };
+        ensure!(front.max(behind) < missing, "Only a part of this word could be read");
+        ensure!(front.max(behind) > -BEYOND, "The letters cannot be told apart from what is behind them");
         let shape = letters.straight(&strip);
         let reserve = letters.reserve(&strip);
         let fits = for_each(faces, |i| Look::of(fonts, faces, i, &shape, &line.words, fit.size, reserve));
@@ -792,7 +845,8 @@ impl Measured {
             color: look.color.unwrap_or_else(|| with_strength(self.color, self.paper, strength(look.ink))),
             words: fit.words.into_iter().zip(fit.starts).zip(fit.widths).map(traced).collect(),
         };
-        Some((line, fit.error))
+        // What was not read, such as "$" or "½", would be lost with the picture of it.
+        Some((line, if fit.lacks_letters { 1.0 } else { fit.error }))
     }
 }
 
@@ -887,6 +941,24 @@ fn mean_error(lines: &[&Measured], votes: &[f64], faces: &[usize], of: fn(&Look)
 fn families(faces: &[Face]) -> Vec<Vec<usize>> {
     let upright: Vec<usize> = (0..faces.len()).filter(|f| !faces[*f].style.italic).collect();
     upright.chunk_by(|a, b| faces[*a].family == faces[*b].family).map(<[usize]>::to_vec).collect()
+}
+
+/// How different a line may look at most if the letters of a page are not like those of any font,
+/// as in handwriting. If it is blackletter, no line can be written. `has_long_s` tells whether it
+/// may be that.
+fn error_of_unknown(lines: &[Option<Measured>], faces: &[Face], has_long_s: bool) -> Option<f64> {
+    let known: Vec<&Measured> = lines.iter().flatten().collect();
+    if known.is_empty() {
+        return None;
+    }
+    let votes = votes_of(&known);
+    let errors: Vec<(bool, f64)> = (0..faces.len()).map(|f| (faces[f].style.serif, mean_error(&known, &votes, &[f], |l| l.error))).collect();
+    let best = |serif: bool| errors.iter().filter(|(s, _)| *s == serif).map(|(_, e)| *e).fold(0.5, f64::min);
+    let (serif, other) = (best(true), best(false));
+    if has_long_s && serif.max(other) < SERIFS_MATTER * serif.min(other) {
+        return Some(0.0);
+    }
+    (serif.min(other) >= UNKNOWN_FONT).then_some(SIMILAR)
 }
 
 /// Find out how to write the lines of a page, so that they look like one document.
@@ -2080,6 +2152,8 @@ fn for_each<T: Send>(faces: &[Face], of: impl Fn(usize) -> T + Sync) -> Vec<T> {
 
 /// How the text of a line fits to it in some font.
 struct Fit {
+    /// Whether one of its words takes more space than its letters do.
+    lacks_letters: bool,
     size: f64,
     size_by_height: f64,
     spacing: f64,
@@ -2165,6 +2239,10 @@ impl Fit {
         let measured = places.iter().zip(&extents).zip(&outlines);
         let starts: Vec<(f64, f64)> = measured.map(|(((a, b), e), o)| (a - e.x0 * size, b - e.x1 * size - in_word(o))).collect();
         let widths: Vec<f64> = outlines.iter().map(|o| o.width * size + in_word(o) + spacing).collect();
+        let wider = |(((a, b), e), o): (((&f64, &f64), &Bounds), &Outlined)| ((b - a) - (e.x1 - e.x0) * size - in_word(o)) / size;
+        let is_short = |o: &Outlined| o.letters.len() <= SHORT_WORD;
+        let all = places.iter().map(|(a, b)| (a, b)).zip(&extents).zip(&outlines);
+        let lacks_letters = spacing == 0.0 && all.filter(|(_, o)| is_short(o)).any(|w| wider(w) > WIDER);
         let starts = evenly_spaced(&starts, &widths, size)?;
         let mut edges: Vec<[Point; 2]> = vec![];
         for (outline, start) in outlines.iter().zip(&starts) {
@@ -2188,7 +2266,7 @@ impl Fit {
         let (seen, own, compared) = shown.to_compare(own, size);
         let shape = f64::from(1.0 - seen.alike(own.thickened(seen.values.iter().sum()), compared));
         let error = f64::from(1.0 - seen.alike(own, compared));
-        Some(Fit { size, size_by_height: by_height, spacing, baseline, words: words.to_vec(), starts, widths, places, error, shape, ink })
+        Some(Fit { lacks_letters, size, size_by_height: by_height, spacing, baseline, words: words.to_vec(), starts, widths, places, error, shape, ink })
     }
 }
 
@@ -2341,8 +2419,8 @@ mod tests {
 
     #[test]
     fn signs_that_stand_for_pictures_are_no_words() {
-        assert!(["■", "☐", "✓"].iter().all(|w| is_sign(w)));
-        assert!(["▪", "•", "-", "A", "■A"].iter().all(|w| !is_sign(w)));
+        assert!(["■", "☐", "✓", "]", "[]"].iter().all(|w| is_sign(w)));
+        assert!(["▪", "•", "-", "A", "■A", "[1]"].iter().all(|w| !is_sign(w)));
     }
 
     #[test]
