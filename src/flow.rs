@@ -1264,6 +1264,11 @@ impl Flow {
                 next_column = next_column.min(s.left);
             }
         }
+        // In front of a column that is so close, as behind the number of a row, every letter
+        // would get a line of its own. Then it is better if the text runs into it.
+        if next_column - 0.6 * size < own.left + LEAST_CELL * size {
+            next_column = f64::MAX;
+        }
         let is_beside_column = next_column - 0.6 * size < flow.limit;
         flow.limit = flow.limit.min(next_column - 0.6 * size);
         // What is there already fits.
