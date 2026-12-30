@@ -18,15 +18,37 @@ pub enum Target {
     Page { page: ObjectId, down: f64 },
 }
 
+/// A link that leads to something to open.
+pub struct Link {
+    /// In page space, see `areas`.
+    pub areas: Vec<Bounds>,
+    pub target: Target,
+}
+
+impl Link {
+    pub fn is_at(&self, point: Point) -> bool {
+        self.areas.iter().any(|a| holds(a, point))
+    }
+}
+
+/// All links on a page that lead to something to open.
+pub fn all(pdf: &Pdf, page: ObjectId) -> Vec<Link> {
+    let known = links(pdf, page).filter_map(|(_, link)| Some(Link { areas: areas(pdf, link), target: leads_to(pdf, link)? }));
+    known.filter(|link| !link.areas.is_empty()).collect()
+}
+
 /// Where the link at a point in page space leads. The last one is on top.
 pub fn at(pdf: &Pdf, page: ObjectId, point: Point) -> Option<Target> {
     target(pdf, page, find(pdf, page, point)?)
 }
 
 /// The link at a point in page space.
-pub fn find(pdf: &Pdf, page: ObjectId, (x, y): Point) -> Option<usize> {
-    let is_here = |a: &Bounds| (a.x0..=a.x1).contains(&x) && (a.y0..=a.y1).contains(&y);
-    links(pdf, page).rev().find(|(_, link)| areas(pdf, link).iter().any(is_here)).map(|(i, _)| i)
+pub fn find(pdf: &Pdf, page: ObjectId, point: Point) -> Option<usize> {
+    links(pdf, page).rev().find(|(_, link)| areas(pdf, link).iter().any(|a| holds(a, point))).map(|(i, _)| i)
+}
+
+fn holds(area: &Bounds, (x, y): Point) -> bool {
+    (area.x0..=area.x1).contains(&x) && (area.y0..=area.y1).contains(&y)
 }
 
 /// The link that most of these outlines are in already.
@@ -77,7 +99,10 @@ fn around(points: &[Point]) -> Bounds {
 
 /// Where a link leads. `None` if that is nothing to open, see `address`.
 pub fn target(pdf: &Pdf, page: ObjectId, link: usize) -> Option<Target> {
-    let (_, link) = links(pdf, page).find(|(i, _)| *i == link)?;
+    links(pdf, page).find(|(i, _)| *i == link).and_then(|(_, link)| leads_to(pdf, link))
+}
+
+fn leads_to(pdf: &Pdf, link: &Dictionary) -> Option<Target> {
     if let Some(place) = pdf.doc.look(link, b"Dest") {
         return page_at(pdf, place);
     }

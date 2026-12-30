@@ -6028,6 +6028,33 @@ fn the_list_can_show_only_the_pages() {
 }
 
 #[test]
+fn the_search_can_be_limited_to_links() {
+    let content = text(72.0, 700.0, "See our website") + &text(72.0, 600.0, "Our other text");
+    let mut h = open_pages("search_links", 0, &[content.clone(), content], Some([70, 695, 170, 715]));
+    search_for(&mut h, "our");
+    assert!(h.query_by_label("1 of 4").is_some());
+    click_button(&mut h, "Only links");
+    settle(&mut h);
+    shot(&mut h, "search-links");
+    assert!(h.query_by_label("1 of 1").is_some());
+    assert!(h.query_by_label("See our website – example.com").is_some());
+    // The address counts, too, and without a text there are all links.
+    search_for(&mut h, "EXAMPLE.com");
+    assert!(h.query_by_label("1 of 1").is_some());
+    search_for(&mut h, "other");
+    assert!(h.query_by_label("Not found").is_some());
+    keys(&mut h, Key::Escape, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    click_button(&mut h, "Only links");
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 1").is_some());
+    click_button(&mut h, "Only links");
+    settle(&mut h);
+    assert!(h.query_by_label("1 of 1").is_none(), "nothing is searched for");
+}
+
+#[test]
 fn a_folded_panel_opens_for_the_search() {
     let mut h = open_pages("search_panel", 0, &[text(72.0, 700.0, "Needle")], None);
     let is_open = |h: &Ui| h.query_by_label("Hide this panel").is_some();

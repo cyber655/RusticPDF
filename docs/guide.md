@@ -170,6 +170,9 @@ recognized. To jump to a certain place, type its number beside the field and pre
 all places with their page and the text around them; click one to go there. “Only pages” above the list shows just the pages, and
 how many places are on each. <kbd>Esc</kbd> closes the search.
 
+The chain beside the field finds only links: all of them while the field is empty, or else those with this in their text or
+address. The list shows where each one leads. Links that cannot be opened here are left out, see “Links”.
+
 If the panel is folded away, it opens as soon as something is found, and closes again with the search. You can fold it away
 in between, too. “Open the side panel for search results” in the settings turns this off; then “List” beside the number of
 places opens it.

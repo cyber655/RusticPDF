@@ -1,11 +1,14 @@
-//! Finding text in the whole file.
+//! Finding text in the whole file, or only its links.
 
 use super::canvas::{PlacedPage, view_to_screen};
+use super::links::place_name;
 use super::theme::{self, Sketch};
 use super::toolbar_number::Typed;
 use super::App;
-use crate::geom::{Affine, Quad, quad_of};
-use crate::scene::Scene;
+use crate::document::Pdf;
+use crate::geom::{Affine, Point, Quad, quad_of};
+use crate::link::{self, Link, Target};
+use crate::scene::{Bounds, Scene};
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui,
     WidgetInfo, style::ScrollAnimation, text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 
 /// Reading pages may take this long in each frame, so that the window stays responsive.
 const BUDGET: Duration = Duration::from_millis(8);
-const FIELD_WIDTH: f32 = 200.0;
+const FIELD_WIDTH: f32 = 170.0;
 /// As wide as most results, so that the buttons stay in their place.
 const RESULT_WIDTH: f32 = 90.0;
 /// Height of a row in the list of all places.
@@ -42,6 +45,8 @@ enum ListPanel {
 
 pub(super) struct Search {
     query: String,
+    /// Finds links with this text or address, or all of them without a text.
+    only_links: bool,
     texts: HashMap<ObjectId, PageText>,
     /// The page, and which of the places on it.
     chosen: Option<(ObjectId, usize)>,
@@ -66,6 +71,22 @@ impl Search {
     fn go_to(&mut self, place: (ObjectId, usize)) {
         (self.chosen, self.from) = (Some(place), None);
         (self.follow, self.list_follows) = (true, true);
+    }
+
+    fn wanted(&self) -> Wanted {
+        Wanted { letters: letters_of(&self.query), only_links: self.only_links }
+    }
+}
+
+/// What is searched for.
+struct Wanted {
+    letters: Vec<char>,
+    only_links: bool,
+}
+
+impl Wanted {
+    fn is_nothing(&self) -> bool {
+        self.letters.is_empty() && !self.only_links
     }
 }
 
@@ -95,15 +116,29 @@ struct PageText {
     version: u64,
     letters: Vec<Letter>,
     lines: Vec<Extent>,
-    /// Where the text that is searched for is.
+    links: Vec<LinkText>,
+    /// All places of what is searched for.
     found: Vec<Found>,
 }
 
+struct LinkText {
+    /// What is written there. Nothing if it is only on a picture.
+    text: String,
+    link: Link,
+}
+
 struct Found {
-    /// Which of the letters.
-    part: Range<usize>,
-    /// Their outlines. The text can go on in the next line.
+    what: What,
+    /// Its outlines. Text can go on in the next line.
     quads: Vec<Quad>,
+}
+
+#[derive(Debug, PartialEq)]
+enum What {
+    /// Which of the letters.
+    Text(Range<usize>),
+    /// Which of the links.
+    Link(usize),
 }
 
 /// A row in the list of all places.
@@ -132,8 +167,8 @@ fn letters_of(query: &str) -> Vec<char> {
 }
 
 impl PageText {
-    fn read(scene: &Scene, version: u64) -> PageText {
-        let mut out = PageText { version, letters: vec![], lines: vec![], found: vec![] };
+    fn read(pdf: &Pdf, scene: &Scene, version: u64) -> PageText {
+        let mut out = PageText { version, letters: vec![], lines: vec![], links: vec![], found: vec![] };
         for l in scene.lines.iter().chain(&scene.scanned_lines) {
             let line = out.lines.len();
             out.lines.push((l.frame, l.descent * l.size, l.ascent * l.size));
@@ -146,7 +181,31 @@ impl PageText {
             }
             out.add(' ', None);
         }
+        out.links = out.with_text(link::all(pdf, scene.page));
         out
+    }
+
+    /// Links with the text they are on, in the order of the text.
+    fn with_text(&self, links: Vec<Link>) -> Vec<LinkText> {
+        let read = |link: Link| {
+            let is_on = |l: &Letter| l.place.is_some_and(|p| link.is_at(self.middle(&p)));
+            let letters: Vec<&Letter> = self.letters.iter().filter(|l| is_on(l)).collect();
+            let mut text = String::new();
+            for line in letters.chunk_by(|a, b| a.place.map(|p| p.line) == b.place.map(|p| p.line)) {
+                text.extend(line.iter().filter_map(|l| l.written).chain([' ']));
+            }
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let first = self.letters.iter().position(is_on).unwrap_or(usize::MAX);
+            (first, LinkText { text: words.join(" "), link })
+        };
+        let mut out: Vec<(usize, LinkText)> = links.into_iter().map(read).collect();
+        out.sort_by_key(|(first, _)| *first);
+        out.into_iter().map(|(_, link)| link).collect()
+    }
+
+    fn middle(&self, place: &Place) -> Point {
+        let (frame, low, high) = &self.lines[place.line];
+        frame.apply(((place.x0 + place.x1) / 2.0, (low + high) / 2.0))
     }
 
     fn add(&mut self, c: char, place: Option<Place>) {
@@ -158,18 +217,32 @@ impl PageText {
         }
     }
 
-    fn find(&mut self, wanted: &[char]) {
-        self.found.clear();
+    fn find(&mut self, wanted: &Wanted) {
+        self.found = if wanted.only_links { self.links_with(&wanted.letters) } else { self.places_of(&wanted.letters) };
+    }
+
+    fn places_of(&self, wanted: &[char]) -> Vec<Found> {
+        let mut found = vec![];
         let mut at = 0;
         while !wanted.is_empty() && at + wanted.len() <= self.letters.len() {
             let part = at..at + wanted.len();
             if self.letters[part.clone()].iter().map(|l| l.letter).eq(wanted.iter().copied()) {
                 at = part.end;
-                self.found.push(Found { quads: self.quads(&part), part });
+                found.push(Found { quads: self.quads(&part), what: What::Text(part) });
             } else {
                 at += 1;
             }
         }
+        found
+    }
+
+    /// The links that have this in their text or address.
+    fn links_with(&self, wanted: &[char]) -> Vec<Found> {
+        let wanted: String = wanted.iter().collect();
+        let has = |text: &str| letters_of(text).iter().collect::<String>().contains(&wanted);
+        let is_wanted = |l: &LinkText| has(&l.text) || matches!(&l.link.target, Target::Address(a) if has(a));
+        let links = self.links.iter().enumerate().filter(|(_, l)| is_wanted(l));
+        links.map(|(i, l)| Found { what: What::Link(i), quads: l.link.areas.iter().map(Bounds::corners).collect() }).collect()
     }
 
     /// The outline of some letters, one for each line.
@@ -182,6 +255,22 @@ impl PageText {
             quad_of(frame, x0, *low, x1, *high)
         };
         places.chunk_by(|a, b| a.line == b.line).map(quad).collect()
+    }
+
+    /// What the list shows: the place itself, and what is before and after it.
+    fn row(&self, found: &Found, pages: &[ObjectId]) -> [String; 3] {
+        let link = match &found.what {
+            What::Text(part) => return self.around(part),
+            What::Link(i) => &self.links[*i],
+        };
+        let place = place_name(&link.link.target, pages).unwrap_or_default();
+        // Many links are written out. Those on a picture have no text.
+        if place.contains(&link.text) {
+            return [String::new(), place, String::new()];
+        }
+        // Nearly all addresses begin like this, so it would only take up room.
+        let short = place.strip_prefix("https://").unwrap_or(&place);
+        [String::new(), link.text.clone(), format!(" – {short}")]
     }
 
     /// What is written before some letters, there, and after them.
@@ -263,6 +352,7 @@ impl App {
         let from = self.current_index();
         let search = self.search.get_or_insert_with(|| Search {
             query: String::new(),
+            only_links: false,
             texts: HashMap::new(),
             chosen: None,
             from: Some(from),
@@ -296,7 +386,7 @@ impl App {
         let Some(open) = &self.open else { return };
         let pages = open.pdf.pages();
         let first = search.from.unwrap_or(self.canvas.current).min(pages.len());
-        let wanted = letters_of(&search.query);
+        let wanted = search.wanted();
         let start = Instant::now();
         search.is_reading = false;
         for page in pages[first..].iter().chain(&pages[..first]) {
@@ -309,8 +399,8 @@ impl App {
                 }
                 let known = self.scenes.get(page).filter(|(v, _)| *v == version);
                 let mut text = match known {
-                    Some((_, scene)) => PageText::read(scene, version),
-                    None => PageText::read(&Scene::build(&open.pdf, *page, &self.engine.std_widths), version),
+                    Some((_, scene)) => PageText::read(&open.pdf, scene, version),
+                    None => PageText::read(&open.pdf, &Scene::build(&open.pdf, *page, &self.engine.std_widths), version),
                 };
                 text.find(&wanted);
                 search.texts.insert(*page, text);
@@ -421,7 +511,7 @@ impl App {
                     Row::Page(number) => page_row(ui, number),
                     Row::Place(page, place) => {
                         let text = &search.texts[&page];
-                        if place_row(ui, &text.around(&text.found[place].part), chosen == Some(i)) {
+                        if place_row(ui, &text.row(&text.found[place], open.pdf.pages()), chosen == Some(i)) {
                             clicked = Some((page, place));
                         }
                     }
@@ -523,6 +613,8 @@ impl App {
                     if self.search_field(ui) {
                         step = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
                     }
+                    ui.add_space(4.0);
+                    self.link_filter(ui);
                     ui.add_space(6.0);
                     entered = self.search_result(ui, &all, typed.as_ref());
                     if !self.is_panel_open() {
@@ -558,7 +650,8 @@ impl App {
         // Taken away, or the field would lose the keyboard.
         let enter = search.is_typing
             && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Enter));
-        let field = TextEdit::singleline(&mut search.query).hint_text("Find in this file").desired_width(FIELD_WIDTH);
+        let hint = if search.only_links { "Find in links" } else { "Find in this file" };
+        let field = TextEdit::singleline(&mut search.query).hint_text(hint).desired_width(FIELD_WIDTH);
         let field = ui.add(field.id(egui::Id::unique("search_field")));
         if std::mem::take(&mut search.takes_focus) {
             field.request_focus();
@@ -570,13 +663,7 @@ impl App {
         let has_focus = field.has_focus();
         let starts_typing = !std::mem::replace(&mut search.is_typing, has_focus) && has_focus;
         if field.changed() {
-            let wanted = letters_of(&search.query);
-            search.texts.values_mut().for_each(|t| t.find(&wanted));
-            // From where the user is, and not from the last place on.
-            (search.chosen, search.from) = (None, (!wanted.is_empty()).then_some(self.canvas.current));
-            // The panel shows what is found instead.
-            self.selected = None;
-            ui.ctx().request_repaint();
+            self.find_again();
         }
         if starts_typing {
             // The keys are for this field now.
@@ -586,13 +673,40 @@ impl App {
         enter
     }
 
+    /// Something else is searched for now.
+    fn find_again(&mut self) {
+        let Some(search) = &mut self.search else { return };
+        let wanted = search.wanted();
+        search.texts.values_mut().for_each(|t| t.find(&wanted));
+        // From where the user is, and not from the last place on.
+        (search.chosen, search.from) = (None, (!wanted.is_nothing()).then_some(self.canvas.current));
+        // The panel shows what is found instead.
+        self.selected = None;
+        self.ctx.request_repaint();
+    }
+
+    /// The choice between everything and only the links.
+    fn link_filter(&mut self, ui: &mut Ui) {
+        let Some(search) = &mut self.search else { return };
+        let is_on = search.only_links;
+        let button = theme::quiet(theme::sketch(Sketch::Link)).selected(is_on).frame_when_inactive(is_on);
+        let tip = if is_on { "Find all text again" } else { "Find only links, by their text or address" };
+        if theme::icon_only(ui, true, button, "Only links").on_hover_text(tip).clicked() {
+            // The next keys are for the field.
+            (search.only_links, search.takes_focus) = (!is_on, true);
+            self.finish_edits();
+            self.find_again();
+        }
+    }
+
     /// "3 of 12", where the 3 can be typed. Returns the index of the place that was typed.
     fn search_result(&mut self, ui: &mut Ui, all: &[(ObjectId, usize)], typed: Option<&Typed>) -> Option<usize> {
         let search = self.search.as_ref()?;
         let more = if search.is_reading { "…" } else { "" };
         let text = match all.len() {
-            _ if letters_of(&search.query).is_empty() => String::new(),
+            _ if search.wanted().is_nothing() => String::new(),
             0 if search.is_reading => "Searching…".into(),
+            0 if search.query.trim().is_empty() => "No links".into(),
             0 => "Not found".into(),
             count => format!("of {count}{more}"),
         };
@@ -632,18 +746,20 @@ mod tests {
 
     #[test]
     fn text_goes_on_in_the_next_line() {
-        let mut text = PageText { version: 0, letters: vec![], lines: vec![(Affine::IDENTITY, 0.0, 1.0); 2], found: vec![] };
+        let lines = vec![(Affine::IDENTITY, 0.0, 1.0); 2];
+        let mut text = PageText { version: 0, letters: vec![], lines, links: vec![], found: vec![] };
+        let wanted = |query: &str| Wanted { letters: letters_of(query), only_links: false };
         for (line, word) in ["One  big", "House"].into_iter().enumerate() {
             for (i, c) in word.chars().enumerate() {
                 text.add(c, Some(Place { line, x0: i as f64, x1: i as f64 + 1.0 }));
             }
             text.add(' ', None);
         }
-        text.find(&letters_of("BIG house"));
+        text.find(&wanted("BIG house"));
         assert_eq!(text.found.len(), 1);
-        assert_eq!(text.around(&text.found[0].part), ["One ", "big House", " "]);
+        assert_eq!(text.row(&text.found[0], &[]), ["One ", "big House", " "]);
         assert_eq!(text.found[0].quads, [quad_of(&Affine::IDENTITY, 5.0, 0.0, 8.0, 1.0), quad_of(&Affine::IDENTITY, 0.0, 0.0, 5.0, 1.0)]);
-        text.find(&letters_of("o"));
+        text.find(&wanted("o"));
         assert_eq!(text.found.len(), 2);
     }
 }
