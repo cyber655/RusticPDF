@@ -48,7 +48,7 @@ impl App {
     fn link_at(&mut self, pos: Pos2, visible: &[PlacedPage]) -> Option<Target> {
         let (page, point) = self.point_at(pos, visible).filter(|_| self.field_at(pos, visible).is_none())?;
         let target = link::at(&self.open.as_ref()?.pdf, page, point);
-        target.or_else(|| link::written_at(&self.scene(page)?, point))
+        target.or_else(|| link::written_at(&*self.scene(page)?, point))
     }
 
     /// The page at a screen position, and the point there in page space.
