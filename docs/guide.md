@@ -142,8 +142,9 @@ keep their thickness. A box made of separate lines is selected as a whole, the l
 **Pages.** Drop PDFs between the pages in the list on the left to insert them. The buttons below the list add another
 PDF or an empty page after the current one, and delete the selected pages. An empty page can be as large as the current one, or
 A3, A4, A5, Letter or Legal. “Custom size…” takes any width and height in mm, inches or points. “Add Empty Page” in the menu
-“Edit” has the same sizes. A right-click on a page works, too: it also turns the page to the left or right. So does a
-right-click anywhere on the large page. For the page in view, <kbd>⌘</kbd> <kbd>L</kbd> and <kbd>⌘</kbd> <kbd>R</kbd> do the same.
+“Edit” has the same sizes. A right-click on a page in the list works, too: it also turns the selected pages, or all pages of the
+file, to the left or right. A right-click anywhere on the large page turns that one. For the page in view, <kbd>⌘</kbd> <kbd>L</kbd>
+and <kbd>⌘</kbd> <kbd>R</kbd> do the same.
 What was on a deleted page is not in the saved file any more, including what was filled in there. Bookmarks to it and attached
 files stay.
 

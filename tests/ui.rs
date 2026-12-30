@@ -6593,12 +6593,24 @@ fn pages_are_turned() {
     click(&mut h, first);
     click_with(&mut h, last, Modifiers::SHIFT);
     right_click(&mut h, first);
+    assert!(h.query_by_label("Rotate all pages left").is_none(), "all are selected");
     click_button(&mut h, "Rotate 3 pages left");
     settle(&mut h);
     shot(&mut h, "rotated");
     assert_eq!(turned(&mut h), [270, 0, 270]);
     app(&mut h).undo();
     assert_eq!(turned(&mut h), [0, 90, 0]);
+    // All of them, although only one is selected.
+    settle(&mut h);
+    let first = thumb(&mut h, 1);
+    click(&mut h, first);
+    right_click(&mut h, first);
+    shot(&mut h, "rotate_all_menu");
+    click_button(&mut h, "Rotate all pages right");
+    settle(&mut h);
+    assert_eq!(turned(&mut h), [90, 180, 90]);
+    app(&mut h).undo();
+    assert_eq!(turned(&mut h), [0, 90, 0], "one undo step");
     app(&mut h).undo();
     assert_eq!(turned(&mut h), [0, 0, 0]);
     // With the keyboard, it is the page in view.

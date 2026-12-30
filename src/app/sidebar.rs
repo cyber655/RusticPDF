@@ -99,6 +99,8 @@ enum MenuEntry {
     DeletePages,
     /// Clockwise, in degrees.
     RotatePages(i64),
+    /// The same for all pages of the file, whatever is selected.
+    RotateAllPages(i64),
     AddPageAfter(ObjectId, SizeEntry),
     CopyPages,
     PastePages,
@@ -197,6 +199,13 @@ impl App {
         if self.open.as_ref().is_some_and(|o| o.pdf.pages().contains(&page)) {
             self.rotate(&HashSet::from([page]), degrees);
         }
+    }
+
+    fn rotate_all_pages(&mut self, degrees: i64) {
+        self.finish_edits();
+        let Some(open) = &self.open else { return };
+        let ids: HashSet<ObjectId> = open.pdf.pages().iter().copied().collect();
+        self.rotate(&ids, degrees);
     }
 
     fn rotate(&mut self, ids: &HashSet<ObjectId>, degrees: i64) {
@@ -468,6 +477,7 @@ impl App {
         match input.chosen {
             Some(MenuEntry::DeletePages) => self.delete_pages(),
             Some(MenuEntry::RotatePages(degrees)) => self.rotate_pages(degrees),
+            Some(MenuEntry::RotateAllPages(degrees)) => self.rotate_all_pages(degrees),
             Some(MenuEntry::AddPageAfter(page, size)) => self.add_page_after(page, size),
             Some(MenuEntry::CopyPages) => self.copy_pages(),
             Some(MenuEntry::PastePages) => self.insert_copied_pages(),
@@ -546,7 +556,7 @@ fn top_after_resize(before: &[Vec2], after: &[Vec2], top: f32, view: f32, curren
     (new_y + part * new_height - on_screen).clamp(0.0, (end - view).max(0.0))
 }
 
-/// The menu entries that turn "page" or "3 pages". Returns how far, clockwise in degrees.
+/// The menu entries that turn "page", "3 pages" or "all pages". Returns how far, clockwise in degrees.
 pub(super) fn rotate_entries(ui: &mut Ui, pages: &str) -> Option<i64> {
     let left = ui.button(format!("Rotate {pages} left")).clicked();
     let right = ui.button(format!("Rotate {pages} right")).clicked();
@@ -567,10 +577,12 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied:
     let text = if selected > 1 { format!("Delete {selected} pages") } else { "Delete page".into() };
     let delete = ui.add_enabled(selected < pages, egui::Button::new(text));
     let delete = delete.on_disabled_hover_text("A PDF needs at least one page.").clicked();
-    let pages = pages_named(selected);
-    let copy = copy_entry(ui, &pages);
+    let named = pages_named(selected);
+    let copy = copy_entry(ui, &named);
     let paste = copied.is_some_and(|n| ui.button(format!("Paste {} after this", count_of(n))).clicked());
-    let turn = rotate_entries(ui, &pages);
+    let turn = rotate_entries(ui, &named);
+    // If all are selected, the entries above already do that.
+    let turn_all = if selected < pages { rotate_entries(ui, "all pages") } else { None };
     let size = ui.menu_button("Add empty page", size_entries).inner.flatten();
     if delete {
         Some(MenuEntry::DeletePages)
@@ -580,6 +592,8 @@ fn page_menu(ui: &mut Ui, page: ObjectId, selected: usize, pages: usize, copied:
         Some(MenuEntry::PastePages)
     } else if let Some(degrees) = turn {
         Some(MenuEntry::RotatePages(degrees))
+    } else if let Some(degrees) = turn_all {
+        Some(MenuEntry::RotateAllPages(degrees))
     } else {
         size.map(|size| MenuEntry::AddPageAfter(page, size))
     }
