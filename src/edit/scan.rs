@@ -1122,11 +1122,11 @@ fn usual_near(size: f64) -> f64 {
 
 /// The sum of all values multiplied by those in the same places.
 fn product(a: &[f32], b: &[f32]) -> f32 {
-    let (a, b) = (a.chunks_exact(8), b.chunks_exact(8));
-    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(a, b)| a * b).sum();
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
     // Eight sums at once take the processor hardly longer than one.
     let mut sums = [0.0; 8];
-    for (a, b) in a.zip(b) {
+    for (a, b) in a.iter().zip(b) {
         (0..8).for_each(|i| sums[i] += a[i] * b[i]);
     }
     rest + sums.iter().sum::<f32>()
