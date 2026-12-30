@@ -6,7 +6,7 @@
 //! dashes it sees. So it reads whole lines, but only changes the unclear words in them.
 //! The lines are still found by the fast models.
 
-use super::{Gray, Line, MIN_CONFIDENCE, Word, letters_in};
+use super::{Gray, Line, MIN_CONFIDENCE, Word, is_telling, letters_in};
 use anyhow::{Context, Result};
 use rten::Model;
 use rten_tensor::NdTensor;
@@ -24,6 +24,9 @@ const FRONT: f64 = 0.3;
 const BEHIND: f64 = 0.4;
 /// The same in front of a word where a long line is divided.
 const BETWEEN: f64 = 0.08;
+
+/// A letter that is alone in its line is not read again if it was less certain.
+const LIKELY: f32 = 0.3;
 
 pub(super) struct SecondReader {
     model: Model,
@@ -64,6 +67,16 @@ impl SecondReader {
             }
         }
         Ok(())
+    }
+
+    /// Whether this model sees the same single letter in a line, if that is at all likely. Both
+    /// hardly ever see the same one in a drawing.
+    pub(super) fn confirms(&self, page: &Gray, line: &Line) -> Result<bool> {
+        let word = &line.words[0];
+        if word.certainty < LIKELY || !word.text.chars().all(char::is_alphanumeric) {
+            return Ok(false);
+        }
+        Ok(self.read_part(page, line, 0..1)?.is_some_and(|text| text.trim() == word.text))
     }
 
     /// Some words, with the unclear ones as this model has read them.
@@ -109,7 +122,7 @@ impl SecondReader {
 
 /// Without the signs that this model does not tell apart.
 fn plain(text: &str) -> String {
-    text.trim().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect()
+    text.trim().chars().filter(|c| is_telling(*c) || *c == ' ').collect()
 }
 
 /// What another reading of the same words says in place of each of them. It is found by

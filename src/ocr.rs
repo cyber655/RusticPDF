@@ -43,6 +43,12 @@ const MIN_CONFIDENCE: f32 = 0.5;
 /// Real ones are mostly below 0.1, and those that are none between 0.2 and 0.5.
 const MAYBE_NOTHING: f32 = 0.2;
 const SMALL_SIGNS: &str = ".,:;-_";
+/// Signs that say as much as letters do. One of them can be all that tells the price of something.
+const TELLING_SIGNS: &str = "€$£¥%§&#@";
+/// So many of these next to each other are a line to write on, or one that divides the page.
+const RULE_SIGNS: &str = "_-–—=*~";
+const UNDERSCORES: usize = 2;
+const MANY_SIGNS: usize = 4;
 /// A letter alone in its line has to be that certain. The model also sees some in signatures
 /// and drawings, but then it is mostly less sure than 0.7.
 const SURE_ALONE: f32 = 0.8;
@@ -121,10 +127,21 @@ impl Reader {
     /// its side or be upside down, and then the lines do so, too.
     pub fn read(&self, page: &Gray) -> Result<Vec<Line>> {
         let (quarters, mut lines) = self.read_any_way_up(page)?;
-        lines.retain(|l| !l.is_doubtful_letter());
+        let turned = (quarters != 0 && self.second.is_some()).then(|| page.turned(quarters));
+        let upright = turned.as_ref().unwrap_or(page);
+        let mut is_kept = vec![];
+        for line in &lines {
+            is_kept.push(!line.is_doubtful_letter() || self.second.as_ref().map_or(Ok(false), |s| s.confirms(upright, line))?);
+        }
+        let mut is_kept = is_kept.into_iter();
+        lines.retain(|_| is_kept.next() == Some(true));
         if let Some(second) = &self.second {
-            let turned = (quarters != 0).then(|| page.turned(quarters));
-            second.correct(turned.as_ref().unwrap_or(page), &mut lines)?;
+            second.correct(upright, &mut lines)?;
+        }
+        replace_wrong_long_s(&mut lines);
+        // Two zeros of an old font touch each other.
+        for word in lines.iter_mut().flat_map(|l| &mut l.words).filter(|w| w.text.chars().any(|c| c.is_ascii_digit())) {
+            word.text = word.text.replace('∞', "00");
         }
         let size = (page.width as f64, page.height as f64);
         for word in lines.iter_mut().flat_map(|l| &mut l.words) {
@@ -265,7 +282,16 @@ impl Reader {
         let letter = |number: usize| self.alphabet.get(number.checked_sub(2)?).copied();
         let steps = scores.size(0) as f64;
         let (letters, confidence) = letters_in(scores, letter)?;
-        let letters = without_doubtful_signs(letters);
+        let mut letters = without_rules(without_doubtful_signs(letters));
+        // A line to write on that starts behind the text looks like a full stop there.
+        let is_text = |l: &Letter| !l.text.trim().is_empty();
+        if strip.has_line_behind()
+            && let Some(last) = letters.iter().rposition(is_text)
+            && SMALL_SIGNS.contains(letters[last].text)
+            && letters[..last].iter().any(is_text)
+        {
+            letters.truncate(last);
+        }
         let words = words_of(&letters, LETTER_WIDTH * LINE_HEIGHT as f64 * steps / strip.width as f64);
         if words.is_empty() {
             return None;
@@ -277,7 +303,11 @@ impl Reader {
             end: place(steps.end),
             certainty: certainty_of(letters),
         };
-        let words = words.into_iter().map(word).collect();
+        let mut words: Vec<Word> = words.into_iter().map(word).collect();
+        // A full stop alone in front of other words belongs to a letter that was not seen.
+        if words.len() > 1 && words[0].text.chars().all(|c| ".,:;".contains(c)) {
+            words[0].certainty = 0.0;
+        }
         Some(Line { words, height: strip.line_height, confidence })
     }
 }
@@ -314,6 +344,19 @@ fn letters_in(scores: NdTensorView<f32, 2>, letter: impl Fn(usize) -> Option<&'s
 /// The models expect 1 for black and 0 for white.
 fn ink(value: f32) -> f32 {
     1.0 - value / 255.0
+}
+
+/// In a text that is not old, "ſ" is an "f" that was misread. An old one hardly has any "s" in
+/// front of another letter.
+fn replace_wrong_long_s(lines: &mut [Line]) {
+    let count = |is_meant: fn(&[char]) -> bool| {
+        let in_word = |w: &Word| w.text.chars().collect::<Vec<_>>().windows(2).filter(|w| is_meant(w)).count();
+        lines.iter().flat_map(|l| &l.words).map(in_word).sum::<usize>()
+    };
+    let (long, short) = (count(|w| w[0] == 'ſ'), count(|w| w[0] == 's' && w[1].is_alphabetic()));
+    if long <= short {
+        lines.iter_mut().flat_map(|l| &mut l.words).for_each(|w| w.text = w.text.replace('ſ', "f"));
+    }
 }
 
 /// How many letters were read. The less certain they are, the less they count: in a
@@ -361,10 +404,25 @@ fn without_doubtful_signs(letters: Vec<Letter>) -> Vec<Letter> {
     letters.into_iter().zip(is_kept).filter(|(_, is_kept)| *is_kept).map(|(l, _)| l).collect()
 }
 
+fn is_telling(c: char) -> bool {
+    c.is_alphanumeric() || TELLING_SIGNS.contains(c)
+}
+
+/// Make spaces of lines that were read as signs. They stay in the picture.
+fn without_rules(mut letters: Vec<Letter>) -> Vec<Letter> {
+    for signs in letters.chunk_by_mut(|a, b| RULE_SIGNS.contains(a.text) && RULE_SIGNS.contains(b.text)) {
+        let least = if signs.iter().all(|l| l.text == "_") { UNDERSCORES } else { MANY_SIGNS };
+        if signs.len() >= least && RULE_SIGNS.contains(signs[0].text) {
+            signs.iter_mut().for_each(|l| l.text = " ");
+        }
+    }
+    letters
+}
+
 /// How certain the least certain letter or digit is. Other signs do not count: the model is
 /// often not sure whether it sees "’" or "'", or what a small box is.
 fn certainty_of(letters: &[Letter]) -> f32 {
-    let counts = |l: &&Letter| l.text.chars().any(char::is_alphanumeric);
+    let counts = |l: &&Letter| l.text.chars().any(is_telling);
     letters.iter().filter(counts).map(|l| l.certainty).fold(1.0, f32::min)
 }
 
@@ -652,6 +710,19 @@ impl Strip {
             outline(left - 0.15 * own, right + 0.15 * own, lower - own, lower),
             outline(from, self.width as f64, bottom - height, bottom),
         ])
+    }
+
+    /// Whether a thin line near the baseline starts at the end of the text. If it is under all of
+    /// the text, it is not what looks like a sign there.
+    fn has_line_behind(&self) -> bool {
+        let has_ink = |x: usize, y: &usize| self.pixels[y * self.width + x] < 128.0;
+        let last = self.width - 1;
+        let (Some(top), Some(bottom)) = ((0..LINE_HEIGHT).find(|y| has_ink(last, y)), (0..LINE_HEIGHT).rfind(|y| has_ink(last, y))) else {
+            return false;
+        };
+        let rows = top.saturating_sub(2)..(bottom + 3).min(LINE_HEIGHT);
+        let length = (0..self.width).rev().take_while(|x| rows.clone().any(|y| has_ink(*x, &y))).count();
+        top > LINE_HEIGHT / 2 && bottom - top < LINE_HEIGHT / 5 && (LINE_HEIGHT / 8..LINE_HEIGHT).contains(&length)
     }
 
     /// A place on the lower edge, from 0 (left) to 1 (right).
