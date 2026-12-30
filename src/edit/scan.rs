@@ -113,6 +113,11 @@ const SOME_LONG_S: usize = 3;
 /// A less common font has to fit that much better than Arial, Times or Courier.
 const LESS_COMMON: f64 = 1.08;
 const COMMON_FAMILIES: usize = 3;
+/// If so many lines fit well to another common font, and that much better, a part of the page
+/// has that one.
+const SECOND: f64 = 0.72;
+const SECOND_SIMILAR: f64 = 0.15;
+const SECOND_LINES: usize = 3;
 /// Another font than most of the page has is only right if it fits that much better.
 const CLEARLY: f64 = 0.6;
 /// Above this, a font is not the right one, just a similar one.
@@ -303,7 +308,7 @@ pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop
         let traced = line.zip(look).and_then(|(line, look)| line.traced(shown, look, fonts, &faces));
         match traced {
             // Some lines in another font among pictures of the others would only look odd.
-            Some((line, error)) if read.confidence > SURE && error < unknown.unwrap_or(line.max_error(read.confidence, is_usual)) && !line.covers_others(shown) => {
+            Some((line, error)) if read.confidence > SURE && error < unknown.unwrap_or(line.max_error(read.confidence, is_usual)) && !line.covers_others(shown) && !is_filled_in(&read) => {
                 out.lines.push(line);
             }
             _ => out.unsure.push(read),
@@ -611,6 +616,11 @@ struct Rough {
 /// read as "[" or "|", and what is in it would be lost.
 fn is_sign(word: &str) -> bool {
     word.chars().all(|c| ('\u{2580}'..='\u{27bf}').contains(&c) && !"▪◦●○".contains(c) || "[]|".contains(c))
+}
+
+/// Whether a line to write on is in it. What is written there is often not read.
+fn is_filled_in(line: &ocr::Line) -> bool {
+    line.words.iter().any(|w| w.text.starts_with('_') || w.text.ends_with('_'))
 }
 
 impl Rough {
@@ -991,6 +1001,17 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
     };
     let typical = of_main(|l| f64::from(l.ink)).zip(of_main(|l| l.size)).zip(of_main(|l| l.error));
     let typical = typical.map(|((ink, size), error)| Typical { ink, size, error });
+    let shape_of = |line: &Measured, family: &[usize]| family.iter().filter_map(|f| line.fits[*f]).map(|l| l.shape).fold(1.0, f64::min);
+    let own_family = main.and_then(|m| families.iter().find(|f| f.contains(&m)));
+    let fits_better = |line: &Measured, family: &[usize]| {
+        let shape = shape_of(line, family);
+        line.weight() > SHORT as f64 && shape < SECOND_SIMILAR && own_family.is_some_and(|own| shape < SECOND * shape_of(line, own))
+    };
+    let gain = |family: &[usize]| known.iter().filter(|l| fits_better(l, family)).count();
+    let kind = |family: &[usize]| (faces[family[0]].style.serif, faces[family[0]].style.mono);
+    let is_other = |f: &&Vec<usize>| faces[f[0]].family < COMMON_FAMILIES && own_family.is_some_and(|own| kind(own) != kind(f));
+    let common = families.iter().filter(is_other);
+    let second = common.map(|f| (gain(f), f)).max_by_key(|(n, _)| *n).filter(|(n, _)| *n >= SECOND_LINES).map(|(_, f)| f);
     let choose = |line: &Measured| {
         let best = line.fits.iter().flatten().min_by(|a, b| a.error.total_cmp(&b.error)).copied()?;
         let Some((usual, typical)) = main.and_then(|m| line.fits[m]).zip(typical.as_ref()) else { return Some(best) };
@@ -1016,6 +1037,12 @@ fn agree(lines: &[Option<Measured>], faces: &[Face], scale: f64, usual: Option<u
             && shape(family).max(0.03) < CLEARLY * own
         {
             return family.iter().filter_map(|f| line.fits[*f]).min_by(|a, b| a.error.total_cmp(&b.error));
+        }
+        // A box or what was typed into a form can have another one, too, if several lines say so.
+        if let Some(second) = second
+            && fits_better(line, second)
+        {
+            return second.iter().filter_map(|f| line.fits[*f]).min_by(|a, b| a.error.total_cmp(&b.error));
         }
         let other = other.filter(|other| {
             if faces[usual.face].style.bold {
