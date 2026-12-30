@@ -33,6 +33,8 @@ pub struct CanvasState {
     /// Index of the page in view.
     pub current: usize,
     pub go_to: Option<ObjectId>,
+    /// How far down on that page, in points.
+    pub(super) go_down: f32,
     /// The page the view went to, and how far it was scrolled then. It is the
     /// page in view until the user moves, even if it is too close to the end of
     /// the file to get to the top.
@@ -81,6 +83,7 @@ impl Default for CanvasState {
             fit_page: 0,
             current: 0,
             go_to: None,
+            go_down: 0.0,
             arrived: None,
             near_thumbs: HashSet::new(),
             zoom_request: 1.0,
@@ -127,7 +130,7 @@ fn rect_of(pages: &[PlacedPage], page: ObjectId) -> Option<Rect> {
     pages.iter().find(|p| p.id == page).map(|p| p.rect)
 }
 
-fn page_under(pages: &[PlacedPage], pos: Pos2) -> Option<PlacedPage> {
+pub(super) fn page_under(pages: &[PlacedPage], pos: Pos2) -> Option<PlacedPage> {
     pages.iter().find(|p| p.rect.contains(pos)).copied()
 }
 
@@ -1195,9 +1198,10 @@ impl App {
             jump = Some(vec2(0.0, jump.unwrap_or(self.canvas.offset).y));
         }
         let went_to = self.canvas.go_to.take().and_then(|p| pages.iter().position(|q| *q == p));
+        let down = std::mem::take(&mut self.canvas.go_down) * zoom;
         if let Some(i) = went_to {
             let x = jump.unwrap_or(self.canvas.offset).x;
-            jump = Some(vec2(x, layout.pages[i].0 - PAGE_GAP));
+            jump = Some(vec2(x, layout.pages[i].0 - PAGE_GAP + down));
             self.canvas.fit_page = i;
         }
 
@@ -1285,11 +1289,19 @@ impl App {
     // ---- selecting and dragging ------------------------------------------
 
     fn interact(&mut self, ui: &mut Ui, bg: &egui::Response, visible: &[PlacedPage]) {
-        // While typing, the mouse places the cursor. A click anywhere else
-        // finishes the text and then counts as a normal click.
         if bg.is_pointer_button_down_on() {
             self.sidebar.leave();
         }
+        let link = self.link_below(ui, bg, visible);
+        if let Some(target) = &link
+            && bg.clicked()
+            && !bg.double_clicked()
+            && !bg.triple_clicked()
+        {
+            self.open_link(target);
+        }
+        // While typing, the mouse places the cursor. A click anywhere else
+        // finishes the text and then counts as a normal click.
         if self.editor.is_some() && self.type_text(ui, bg, visible) == MouseUse::Text {
             self.text_menu(bg);
             return;
@@ -1343,7 +1355,7 @@ impl App {
         let is_on_grip = |app: &mut App| {
             pointer.is_some_and(|p| is_grip(p) && app.pick(p, page_under(visible, p)).is_none())
         };
-        if (bg.clicked() || bg.double_clicked()) && !on_field && !is_on_grip(self) {
+        if (bg.clicked() || bg.double_clicked()) && !on_field && link.is_none() && !is_on_grip(self) {
             self.click(pointer, bg.double_clicked(), visible);
         }
 
@@ -1360,7 +1372,7 @@ impl App {
         }
         self.page_menu(bg);
 
-        if let Some(pos) = pointer.filter(|_| self.canvas.drag.is_none() && !on_field) {
+        if let Some(pos) = pointer.filter(|_| self.canvas.drag.is_none() && !on_field && link.is_none()) {
             self.hover(ui, pos, handles.as_ref(), visible);
         }
         if self.editor.is_none()

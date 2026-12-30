@@ -7016,3 +7016,39 @@ fn several_places_are_blacked_out() {
     app(&mut h).undo();
     assert_eq!(lines(&mut h, 0).len(), 2);
 }
+
+// ---- links ---------------------------------------------------------------
+
+/// Click with some keys held down. Returns the address that this opens.
+fn click_address(h: &mut Ui, pos: Pos2, modifiers: Modifiers) -> Option<String> {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+    }
+    // One frame for each event, so the output is the one of the click.
+    h.step();
+    let address = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::OpenUrl(o) => Some(o.url.clone()),
+        _ => None,
+    });
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(20);
+    address
+}
+
+#[test]
+fn a_link_opens_with_a_key_while_editing() {
+    let content = text(72.0, 700.0, "See our website") + &text(72.0, 600.0, "Other text");
+    let mut h = open_pages("link", 0, &[content], Some([70, 695, 170, 715]));
+    let (on_link, beside) = (word(&mut h, "See"), word(&mut h, "Other"));
+    for modifiers in [Modifiers::COMMAND, Modifiers::CTRL] {
+        assert_eq!(click_address(&mut h, on_link, modifiers).as_deref(), Some("https://example.com"));
+        assert!(app(&mut h).selected.is_none(), "the click is only for the link");
+        assert_eq!(click_address(&mut h, beside, modifiers), None);
+        keys(&mut h, Key::Escape, 1);
+    }
+    // Without a key, it is for the text.
+    assert_eq!(click_address(&mut h, on_link, Modifiers::NONE), None);
+    assert_eq!(selected_text(&mut h), ["See our website"]);
+}

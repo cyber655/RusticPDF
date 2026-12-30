@@ -15,6 +15,7 @@ mod form;
 mod handwriting;
 mod history;
 pub mod install;
+mod links;
 mod marks;
 mod page_size;
 mod panel;

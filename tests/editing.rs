@@ -1914,3 +1914,49 @@ fn a_mark_is_taken_off_a_part_of_the_text() {
     assert_eq!(s.drawings.len(), 1);
     assert_eq!(marks_on(&s, &quad(0..13), Mark::Highlight).len(), 1);
 }
+
+#[test]
+fn links_lead_to_places_in_the_file() {
+    use lopdf::{Document, Object, dictionary};
+    use rusticpdf::link::{self, Target};
+    let mut doc = Document::load_mem(&build(helvetica(), None, &["BT ET", "BT ET"])).unwrap();
+    let pages: Vec<_> = doc.get_pages().into_values().collect();
+    let place = |top: i64| Object::from(vec![pages[1].into(), "XYZ".into(), 0.into(), top.into(), Object::Null]);
+    let text = |s: &str| Object::string_literal(s);
+    // Places with a name: in a tree, and in the list that old files have.
+    let first = dictionary! { "Limits" => vec![text("a"), text("b")], "Names" => vec![text("a"), place(10)] };
+    let named = Object::from(dictionary! { "D" => place(200) });
+    let second = dictionary! { "Limits" => vec![text("m"), text("z")], "Names" => vec![text("m"), place(10), text("part"), named] };
+    let tree = dictionary! { "Kids" => vec![Object::from(first), Object::from(second)] };
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let catalog = doc.get_object_mut(root).unwrap().as_dict_mut().unwrap();
+    catalog.set("Names", dictionary! { "Dests" => tree });
+    catalog.set("Dests", dictionary! { "Old" => place(250) });
+
+    let action = |kind: &str, key: &str, value: Object| Object::from(dictionary! { "S" => kind, key => value });
+    let links = [
+        ("Dest", place(250)),
+        ("A", action("GoTo", "D", text("part"))),
+        ("Dest", "Old".into()),
+        ("A", action("URI", "URI", text("https://example.com"))),
+        ("A", action("URI", "URI", text("file:///tmp/program"))),
+        ("Dest", text("missing")),
+    ];
+    let mut all: Vec<Object> = vec![];
+    for (i, (key, value)) in links.into_iter().enumerate() {
+        let y = 20 * i as i64;
+        let area: Vec<Object> = vec![10.into(), y.into(), 50.into(), (y + 10).into()];
+        all.push(doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => area, key => value }).into());
+    }
+    doc.get_object_mut(pages[0]).unwrap().as_dict_mut().unwrap().set("Annots", all);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+
+    let pdf = open(&bytes);
+    let lead = |i: usize| link::at(&pdf, pdf.pages()[0], (20.0, 20.0 * i as f64 + 5.0));
+    let second_page = |down: f64| Some(Target::Page { page: pdf.pages()[1], down });
+    assert_eq!([lead(0), lead(1), lead(2)], [second_page(50.0), second_page(100.0), second_page(50.0)]);
+    assert_eq!(lead(3), Some(Target::Address("https://example.com".into())));
+    // Nothing that could start a program, no unknown name, and nothing beside the links.
+    assert_eq!([lead(4), lead(5), lead(9)], [None, None, None]);
+}

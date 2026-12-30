@@ -24,10 +24,12 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>Alt</kbd> while dragging | Ten times slower, for fine work |
 | <kbd>⇧</kbd>, then drag over the page | Select everything there: text, pictures and shapes |
 | <kbd>⇧</kbd> while dragging | Turn in 15° steps, or move along one axis if it is pressed after the drag has begun |
+| <kbd>⌘</kbd> click | Open a link |
 | <kbd>⌘</kbd> <kbd>L</kbd> / <kbd>⌘</kbd> <kbd>R</kbd> | Turn the selected pages, or the one in view, to the left / right |
 | Pinch or <kbd>⌘</kbd> scroll | Zoom |
 
-On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste and print.
+On Windows and Linux, use <kbd>Ctrl</kbd> instead of <kbd>⌘</kbd>. On a Mac, <kbd>Ctrl</kbd> also works for copy, paste,
+print and links.
 
 ## Functions
 
@@ -143,6 +145,10 @@ files stay.
 
 **Going to a page.** Click the page number in the toolbar, type another one and press <kbd>Enter</kbd>. The zoom works the
 same way.
+
+**Links.** Hold <kbd>⌘</kbd> and click a link to open it in the browser, or to go to its place in the file. Without the key, a click
+selects the text there. While the pointer is on a link, the lower left corner shows where it leads. Only links to websites, mail
+addresses and pages of the same file work, because others could start programs.
 
 **Finding text.** The magnifier in the toolbar or <kbd>⌘</kbd> <kbd>F</kbd> searches the whole file, starting with the page in view.
 Capital letters make no difference, and text is also found if it goes on in the next line, or in a scan whose text was
