@@ -694,6 +694,34 @@ fn shared_form_changes_only_on_the_edited_page() {
     assert_eq!(diff(&saved, 1, &second, &shot(&saved, 1), &[]), 0);
 }
 
+/// Every change makes a copy of a form and leaves out pictures that were deleted. Saving again
+/// and again used to make the file larger each time, because the old ones stayed in it.
+#[test]
+fn what_a_change_replaces_does_not_stay_in_the_file() {
+    let count = |pdf: &Pdf, kind: &[u8]| {
+        let is_kind = |s: &lopdf::Stream| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|n| n == kind);
+        let saved = open(&pdf.to_bytes().unwrap());
+        saved.doc.objects.values().filter_map(|o| o.as_stream().ok()).filter(|s| is_kind(s)).count()
+    };
+    let form = "BT /F 20 Tf 10 100 Td (Company) Tj ET";
+    let mut pdf = open(&build(helvetica(), Some(form), &["q 1 0 0 1 20 0 cm /Logo Do Q"]));
+    for (old, new) in [("Company", "Enterprise"), ("Enterprise", "Firm"), ("Firm", "Business")] {
+        replace(&mut pdf, 0, old, new);
+        assert_eq!(count(&pdf, b"Form"), 1);
+    }
+    pdf.undo();
+    assert_eq!(lines(&scene(&open(&pdf.to_bytes().unwrap()), 0)), ["Firm"]);
+
+    let mut pdf = open(FORMS);
+    let before = count(&pdf, b"Image");
+    let s = scene(&pdf, 0);
+    edit::delete(&mut pdf, &s, &Selection::Picture(1)).unwrap();
+    pdf.commit("delete");
+    assert!(count(&pdf, b"Image") < before);
+    pdf.undo();
+    assert_eq!(count(&pdf, b"Image"), before);
+}
+
 /// Retype the first paragraph of a page so that it gets longer.
 fn lengthen(pdf: &mut Pdf, page: usize, added: &str) -> edit::Typed {
     use rusticpdf::{flow::{Flow, paragraph}, room::Room};

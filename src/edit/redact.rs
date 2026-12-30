@@ -591,22 +591,14 @@ impl Pruner {
     /// The resources of some content, with nothing but what it uses.
     fn resources(&mut self, pdf: &mut Pdf, data: &[u8], resources: &Dictionary, depth: usize) -> Dictionary {
         let mut out = resources.clone();
-        let mut todo = used_names(data);
-        let mut names: HashSet<(&str, Vec<u8>)> = HashSet::new();
         let mut kept: HashMap<&str, Dictionary> = HashMap::from([("XObject", Dictionary::new()), ("Properties", Dictionary::new())]);
-        while let Some((category, name)) = todo.pop() {
-            if !kept.contains_key(category) || !names.insert((category, name.clone())) {
+        for (category, name) in all_used(pdf, data, resources) {
+            if !kept.contains_key(category) {
                 continue;
             }
             let all = pdf.doc.look(resources, category.as_bytes()).and_then(|o| pdf.doc.dict(o));
             let Some(mut entry) = all.and_then(|d| d.get(&name).ok()).cloned() else { continue };
-            if let (Ok(id), Object::Stream(form)) = (entry.as_reference(), pdf.doc.deref(&entry).clone())
-                && name_of(pdf.doc.look(&form.dict, b"Subtype")).as_deref() == Some("Form")
-            {
-                if !form.dict.has(b"Resources") {
-                    // It uses the ones of its surroundings.
-                    todo.extend(used_names(&pdf.doc.stream_data(&entry).unwrap_or_default()));
-                }
+            if let (Ok(id), Some(form)) = (entry.as_reference(), form_of(pdf, &entry).cloned()) {
                 entry = self.form(pdf, id, form, depth + 1).into();
             }
             if let Some(kept) = kept.get_mut(category) {
@@ -646,6 +638,55 @@ impl Pruner {
         self.copies.insert(id, copy);
         copy
     }
+}
+
+/// The resources of some content without what a change took out of it: pictures, forms and
+/// fonts that were added for text. The old ones would stay in the file with every change, and
+/// it would get larger each time it is saved.
+pub(super) fn without_unused(pdf: &Pdf, data: &[u8], resources: Dictionary) -> Dictionary {
+    let entries = |category: &[u8]| pdf.doc.look(&resources, category).and_then(|o| pdf.doc.dict(o));
+    // The letters of such a font are drawn with the resources of the page.
+    let is_drawn = |font: &Dictionary| name_of(pdf.doc.look(font, b"Subtype")).as_deref() == Some("Type3") && !font.has(b"Resources");
+    if entries(b"Font").is_some_and(|all| all.iter().filter_map(|(_, o)| pdf.doc.dict(o)).any(is_drawn)) {
+        return resources;
+    }
+    let used = all_used(pdf, data, &resources);
+    let mut out = resources.clone();
+    for category in ["XObject", "Font"] {
+        let Some(all) = entries(category.as_bytes()) else { continue };
+        // Fields and notes may use the other fonts of the page.
+        let is_needed = |name: &[u8]| used.contains(&(category, name.to_vec())) || category == "Font" && !name.starts_with(b"EdF");
+        if !all.iter().all(|(name, _)| is_needed(name)) {
+            let kept = all.iter().filter(|(name, _)| is_needed(name)).map(|(name, o)| (name.clone(), o.clone()));
+            out.set(category, kept.collect::<Dictionary>());
+        }
+    }
+    out
+}
+
+/// The resources that some content uses, with those of forms that have none of their own and
+/// use the ones of their surroundings.
+fn all_used(pdf: &Pdf, data: &[u8], resources: &Dictionary) -> HashSet<(&'static str, Vec<u8>)> {
+    let mut todo = used_names(data);
+    let mut used = HashSet::new();
+    while let Some((category, name)) = todo.pop() {
+        if used.contains(&(category, name.clone())) {
+            continue;
+        }
+        if category == "XObject"
+            && let Some(entry) = pdf.doc.resource(resources, b"XObject", &name)
+            && form_of(pdf, entry).is_some_and(|form| !form.dict.has(b"Resources"))
+        {
+            todo.extend(used_names(&pdf.doc.stream_data(entry).unwrap_or_default()));
+        }
+        used.insert((category, name));
+    }
+    used
+}
+
+fn form_of<'a>(pdf: &'a Pdf, entry: &'a Object) -> Option<&'a Stream> {
+    let Object::Stream(s) = pdf.doc.deref(entry) else { return None };
+    (name_of(pdf.doc.look(&s.dict, b"Subtype")).as_deref() == Some("Form")).then_some(s)
 }
 
 /// The resources that some content uses: their category and name. Things of different
