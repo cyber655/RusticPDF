@@ -52,10 +52,10 @@ impl App {
         let pictures = candidates(&open.pdf, &self.engine.std_widths);
         match Packing::of(&pictures) {
             Some(now) => {
-                let quality = self.settings.picture_quality;
                 // Taken away, or the Enter that chose this in a menu would also answer the question.
                 self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-                self.save_window = Some(SaveWindow { pictures, now, quality, step: 0 });
+                // Losing some of the quality is a new decision for each file.
+                self.save_window = Some(SaveWindow { pictures, now, quality: Quality::Original, step: 0 });
             }
             None => _ = self.save_as(),
         }
@@ -75,12 +75,10 @@ impl App {
         let choice = if modal.should_close() { Some(Choice::Cancel) } else { modal.inner };
         let Some(choice) = choice else { return };
         let Some(SaveWindow { pictures, quality, .. }) = self.save_window.take() else { return };
-        if matches!(choice, Choice::Save) {
-            self.settings.picture_quality = quality;
-            self.settings.save();
-            if let Some(path) = self.ask_for_place() {
-                self.save_smaller(&path, quality, pictures);
-            }
+        if matches!(choice, Choice::Save)
+            && let Some(path) = self.ask_for_place()
+        {
+            self.save_smaller(&path, quality, pictures);
         }
     }
 

@@ -2,7 +2,6 @@
 
 use super::window::WindowPlace;
 use crate::scene::Granularity;
-use crate::shrink::Quality;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
@@ -25,8 +24,6 @@ pub struct Settings {
     pub updates_checked: String,
     /// The day the app last offered to open all PDFs, or "never" to stop that.
     pub default_app_asked: String,
-    /// How small the pictures were when somebody last used "Save as".
-    pub picture_quality: Quality,
     /// Whether unclear words of scans are read once more, by a slower model.
     pub reads_twice: bool,
     /// A word is unclear if the app is more uncertain of one of its letters, in percent.
@@ -48,7 +45,6 @@ impl Default for Settings {
             show_recent: true,
             updates_checked: String::new(),
             default_app_asked: String::new(),
-            picture_quality: Quality::Original,
             reads_twice: true,
             uncertainty: USUAL_UNCERTAINTY,
             window: None,
@@ -77,14 +73,6 @@ const GRANULARITY: [(Granularity, &str); 4] = [
     (Granularity::Word, "select=word"),
     (Granularity::Letter, "select=letter"),
 ];
-const QUALITY: [(Quality, &str); 4] = [
-    (Quality::Original, "pictures=original"),
-    (Quality::HIGHEST, "pictures=high"),
-    (Quality::MEDIUM, "pictures=medium"),
-    (Quality::SMALL, "pictures=small"),
-];
-/// Before the step of a quality without a name.
-const QUALITY_STEP: &str = "pictures=";
 
 impl Settings {
     /// The settings of the current user.
@@ -97,15 +85,12 @@ impl Settings {
         let has = |setting: &str| text.lines().any(|l| l.trim() == setting);
         let value = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name));
         let chosen = GRANULARITY.iter().find(|(_, name)| has(name));
-        let quality = QUALITY.iter().find(|(_, name)| has(name)).map(|(q, _)| *q);
-        let step = || value(QUALITY_STEP)?.parse::<u8>().ok();
         let uncertainty = value(UNCERTAINTY).and_then(|v| v.parse().ok()).unwrap_or(USUAL_UNCERTAINTY);
         Self {
             path: Some(path),
             panel_open: !has(PANEL_CLOSED),
             search_opens_panel: !has(NO_SEARCH_PANEL),
             granularity: chosen.map_or(Granularity::Paragraph, |(g, _)| *g),
-            picture_quality: quality.or_else(|| step().map(Quality::Smaller)).unwrap_or_default(),
             make_room: !has(NO_ROOM),
             read_mode: has(READ_MODE),
             look_for_updates: !has(NO_UPDATES),
@@ -134,11 +119,6 @@ impl Settings {
         let search = if self.search_opens_panel { "search_panel=opens" } else { NO_SEARCH_PANEL };
         let room = if self.make_room { "text_below=moves" } else { NO_ROOM };
         let mode = if self.read_mode { READ_MODE } else { "mode=edit" };
-        let named = QUALITY.iter().find(|(q, _)| *q == self.picture_quality);
-        let pictures = match self.picture_quality {
-            Quality::Smaller(step) if named.is_none() => format!("{QUALITY_STEP}{step}"),
-            _ => named.map_or("", |(_, name)| name).into(),
-        };
         let select = GRANULARITY.iter().find(|(g, _)| *g == self.granularity).map_or("", |(_, name)| name);
         let updates = if self.look_for_updates { "updates=daily" } else { NO_UPDATES };
         let recent = if self.show_recent { "recent_files=on" } else { NO_RECENT };
@@ -147,7 +127,7 @@ impl Settings {
         let (checked, asked) = (&self.updates_checked, &self.default_app_asked);
         let days = format!("{UPDATES_CHECKED}{checked}\n{DEFAULT_APP_ASKED}{asked}");
         let window = self.window.map(|w| format!("{WINDOW}{}\n", w.to_text())).unwrap_or_default();
-        let text = format!("{panel}\n{search}\n{select}\n{pictures}\n{room}\n{mode}\n{updates}\n{recent}\n{scans}\n{days}\n{window}");
+        let text = format!("{panel}\n{search}\n{select}\n{room}\n{mode}\n{updates}\n{recent}\n{scans}\n{days}\n{window}");
         let _ = std::fs::write(path, text);
     }
 

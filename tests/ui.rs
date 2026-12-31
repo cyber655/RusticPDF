@@ -16,7 +16,6 @@ use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::picture::NewPicture;
 use rusticpdf::scene::{Granularity, Line, Scene, Selection};
 use rusticpdf::shape::{Kind, Shape};
-use rusticpdf::shrink::Quality;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -6503,9 +6502,7 @@ fn smaller_file() -> PathBuf {
 
 #[test]
 fn save_as_asks_how_small_the_pictures_should_be() {
-    let folder = std::env::temp_dir().join(format!("rusticpdf-quality-{}", std::process::id()));
-    let settings = folder.join("settings.txt");
-    let mut h = start_with(Some("chrome.pdf"), || Settings::load_from(settings.clone()));
+    let mut h = start(Some("chrome.pdf"));
     app(&mut h).place_dialog = |_, _| Some(smaller_file());
     let page = scene(&mut h, 0);
     let pixel = |x: u32, y: u32| image::Rgb([(x / 5) as u8, (y / 5) as u8, (x * 7 + y * 13 + x * y % 31) as u8]);
@@ -6543,10 +6540,10 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     h.run_steps(3);
     assert!(h.query_by_label("Good for reading on a screen: at most 185 dpi, quality 78 %.").is_some());
     shot(&mut h, "save_as");
-    // Nothing is saved or remembered yet.
+    // Nothing is saved yet.
     click_button(&mut h, "Cancel");
     settle(&mut h);
-    assert!(!smaller_file().exists() && !settings.exists());
+    assert!(!smaller_file().exists());
 
     save_as(&mut h);
     click_button(&mut h, "Small");
@@ -6560,18 +6557,10 @@ fn save_as_asks_how_small_the_pictures_should_be() {
     let is_small = |o: &lopdf::Object| o.as_stream().is_ok_and(|s| s.dict.get(b"Width").is_ok_and(|w| w.as_i64().is_ok_and(|w| w == 400)));
     assert!(saved.doc.objects.values().any(is_small));
 
-    // The next time, the same is chosen already, also after a restart.
-    let mut h = start_with(None, || Settings::load_from(settings.clone()));
-    app(&mut h).open_path(&smaller_file());
-    settle(&mut h);
+    // The next time, it is a new decision.
     save_as(&mut h);
-    assert!(h.query_by_label_contains("at most 100 dpi, quality 50 %").is_some());
-    let mut between = Settings::load_from(settings.clone());
-    between.picture_quality = Quality::Smaller(10);
-    between.save();
-    assert_eq!(Settings::load_from(settings.clone()).picture_quality, Quality::Smaller(10));
+    assert!(h.query_by_label("Pictures stay exactly as they are in the open file.").is_some());
     std::fs::remove_file(smaller_file()).unwrap();
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 // ---- turning pages -------------------------------------------------------
