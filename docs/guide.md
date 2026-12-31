@@ -126,10 +126,11 @@ or change its color and thickness in the panel on the right. This is a drawing, 
 the next text field, <kbd>Enter</kbd> or a click elsewhere finishes, and <kbd>Esc</kbd> discards what was typed. Sums that a form
 calculates by itself in other programs are not updated, and buttons do nothing.
 
-**Lining up with the page before.** New text, and text you drag, snaps to the left edges of the text on the previous page and
-to the place of the last text there. In that place, new text also gets its font, size and color. On an empty page, it looks
-like the text at the end of the page before, wherever it is. Text you drag also snaps with its right edge. The sides of a
-text box snap to other text on the same page, too. Hold <kbd>Alt</kbd> to place it freely.
+**Lining up.** New text, and text you drag, snaps to the place where most of the text on the page starts, and to a second one if a
+lot of text starts there, too. Text you drag also snaps with its right edge to where the text of the page ends, and so do the sides
+of a text box. If there is hardly any text on the page, the page before counts instead. Text also snaps to the place of the last text
+on the page before. There, new text also gets its font, size and color. On an empty page, it looks like the text at the end of the
+page before, wherever it is. Hold <kbd>Alt</kbd> to place it freely.
 
 **Pictures.** Drag the round handle to turn, a corner to resize.
 

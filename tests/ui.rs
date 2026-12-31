@@ -2409,17 +2409,21 @@ fn on_page(h: &mut Ui, page: usize, x: f64, y: f64) -> Pos2 {
 fn open_second_page<'a>(name: &str, rotate: i32, second: String) -> Ui<'a> {
     let first = text(72.0, 700.0, "One") + &text(72.0, 640.0, "Two") + "1 0 0 rg BT /F1 20 Tf 150 742 Td (Title) Tj ET\n";
     let mut h = open_pages(name, rotate, &[first, second], None);
+    scroll_to_second_page(&mut h);
+    h
+}
+
+fn scroll_to_second_page(h: &mut Ui) {
     for _ in 0..30 {
-        let area = app(&mut h).page_area();
-        let id = app(&mut h).open.as_ref().unwrap().pdf.pages()[1];
-        if app(&mut h).page_rect(id).is_some_and(|r| r.top() < area.top() + 60.0) {
+        let area = app(h).page_area();
+        let id = app(h).open.as_ref().unwrap().pdf.pages()[1];
+        if app(h).page_rect(id).is_some_and(|r| r.top() < area.top() + 60.0) {
             break;
         }
-        wheel(&mut h, -100.0);
+        wheel(h, -100.0);
         h.run_steps(20);
     }
-    settle(&mut h);
-    h
+    settle(h);
 }
 
 /// Start of the baseline of a line, as displayed.
@@ -2464,6 +2468,26 @@ fn new_text_lines_up_with_the_page_before() {
         add_text_at(&mut h, at, modifiers);
         let start = start_of_line(&mut h, 1, 0).0;
         assert!((start - x).abs() < 0.6, "{start}, not {x}");
+        app(&mut h).undo();
+    }
+}
+
+#[test]
+fn new_text_lines_up_with_most_of_the_text_on_the_page() {
+    // A table with many columns, and then a page with other margins and a footer.
+    let cell = |i: i32| text(143.0 + 60.0 * f64::from(i % 4), 700.0 - 20.0 * f64::from(i / 4), "Cell");
+    let table: String = (0..20).map(cell).collect();
+    let line = |i: i32| text(121.0, 700.0 - 14.0 * f64::from(i), "A long line of the text that most of this page consists of");
+    let body: String = (0..6).map(line).collect();
+    let footer = text(35.0, 40.0, "Annual") + &text(35.0, 26.0, "Report");
+    let mut h = open_pages("line_up_most", 0, &[table, body + &footer], None);
+    scroll_to_second_page(&mut h);
+    for (x, goal) in [(124.0, 121.0), (146.0, 146.0), (206.0, 206.0), (38.0, 38.0)] {
+        let at = on_page(&mut h, 1, x, 330.0);
+        add_text_at(&mut h, at, Modifiers::NONE);
+        let line = lines(&mut h, 1).iter().position(|l| l.trim() == "New").unwrap();
+        let start = start_of_line(&mut h, 1, line).0;
+        assert!((start - goal).abs() < 0.6, "{x}: {start}, not {goal}");
         app(&mut h).undo();
     }
 }
@@ -2523,27 +2547,23 @@ fn text_lines_up_on_turned_pages() {
 
 #[test]
 fn moved_text_lines_up_on_the_right() {
-    // "Title" ends furthest to the right on the page before.
     let mut h = open_second_page("move_right", 0, text(200.0, 642.0, "Moved further"));
     let right_of = |h: &mut Ui, page: usize, line: usize| {
         let (s, start) = (scene(h, page), start_of_line(h, page, line).0);
         let units = &s.lines[line].units;
         start + units[units.len() - 1].x1 - units[0].x0
     };
-    let s = scene(&mut h, 0);
-    let title = (0..s.lines.len()).find(|l| s.lines[*l].size > 15.0).unwrap();
-    let (goal, own) = (right_of(&mut h, 0, title), right_of(&mut h, 1, 0));
-    // As far from the edge of the page as "One" is on the left: 595 - 72 = 523.
-    for goal in [goal, 523.0] {
-        // Alt is for exact moves, a tenth as far as the mouse.
-        for (modifiers, wanted) in [(Modifiers::NONE, goal), (Modifiers::ALT, own + 0.1 * (goal + 3.0 - own))] {
-            let from = on_page(&mut h, 1, 210.0, 196.0);
-            let to = on_page(&mut h, 1, 210.0 + goal - own + 3.0, 296.0);
-            drag_with(&mut h, from, &[from + (to - from) / 2.0, to], modifiers);
-            let now = right_of(&mut h, 1, 0);
-            assert!((now - wanted).abs() < 0.1, "{now}, not {wanted}");
-            app(&mut h).undo();
-        }
+    // The lines before are too short to show where text ends, so that is as far
+    // from the edge of the page as "One" is on the left: 595 - 72 = 523.
+    let (goal, own) = (523.0, right_of(&mut h, 1, 0));
+    // Alt is for exact moves, a tenth as far as the mouse.
+    for (modifiers, wanted) in [(Modifiers::NONE, goal), (Modifiers::ALT, own + 0.1 * (goal + 3.0 - own))] {
+        let from = on_page(&mut h, 1, 210.0, 196.0);
+        let to = on_page(&mut h, 1, 210.0 + goal - own + 3.0, 296.0);
+        drag_with(&mut h, from, &[from + (to - from) / 2.0, to], modifiers);
+        let now = right_of(&mut h, 1, 0);
+        assert!((now - wanted).abs() < 0.1, "{now}, not {wanted}");
+        app(&mut h).undo();
     }
 }
 

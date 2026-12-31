@@ -132,9 +132,8 @@ impl App {
         let zoom = self.canvas.zoom;
         let mut text = new_text(&scene, self.scene_before(page).as_deref(), rect, zoom, pos);
         // Alt puts it exactly where the pointer is.
-        if !ui.input(|i| i.modifiers.alt)
-            && let Some(model) = self.model_for(page)
-        {
+        if !ui.input(|i| i.modifiers.alt) {
+            let model = self.model_for(page, &scene, &[]);
             model.align_new(&mut text, zoom).paint(ui, PlacedPage { id: page, rect }, zoom);
         }
         ui.ctx().set_cursor_icon(CursorIcon::Text);
