@@ -109,7 +109,8 @@ Files with `arm64` are for ARM processors and Macs, those with `x64` for Intel a
 
 ### Updates
 
-The editor tells you about new versions. On a Mac, one click installs them. On Windows and Linux, install it again the same way.
+The editor tells you about new versions. On a Mac and on Windows, one click installs them. On Linux, and if you use the `.zip`
+on Windows, download it again.
 The daily check sends nothing about your files, and you can turn it off in the settings.
 
 ## License

@@ -94,6 +94,47 @@ var
   // The version that is there already. Empty if there is none.
   Installed: String;
 
+// The app that installs a newer version of itself, see src/app/install.rs. It
+// starts this installer and closes. Empty if somebody else has started it.
+function UpdatingApp: String;
+begin
+  Result := ExpandConstant('{param:UPDATE|}');
+end;
+
+// Windows does not let anyone write to a program that is running.
+function IsRunning(App: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(App) then
+    Exit;
+  try
+    Stream := TFileStream.Create(App, fmOpenReadWrite or fmShareDenyNone);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// Gives the app five seconds to close. If other windows of it are open after
+// that, the user has to close them, or can cancel the update.
+function WaitUntilClosed(App: String): Boolean;
+var
+  Waited: Integer;
+begin
+  Result := True;
+  Waited := 0;
+  while Result and IsRunning(App) do begin
+    if Waited < 5000 then begin
+      Sleep(200);
+      Waited := Waited + 200;
+    end else
+      Result := SuppressibleMsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['RusticPDF']),
+        mbInformation, MB_OKCANCEL, IDCANCEL) = IDOK;
+  end;
+end;
+
 // Less than 0 if this installer has a newer version than the installed one.
 function CompareInstalled: Integer;
 var
@@ -109,7 +150,9 @@ begin
   Result := True;
   if not RegQueryStringValue(HKA, Entry, 'DisplayVersion', Installed) then
     Installed := '';
-  if (Installed <> '') and not WizardSilent then
+  if UpdatingApp <> '' then
+    Result := WaitUntilClosed(UpdatingApp)
+  else if (Installed <> '') and not WizardSilent then
     if CompareInstalled > 0 then
       Result := MsgBox(FmtMessage(CustomMessage('NewerVersion'), [Installed, '{#Version}']),
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
@@ -132,4 +175,20 @@ begin
     WizardForm.NextButton.Caption := CustomMessage('UpdateButton');
   end else if CompareInstalled = 0 then
     WizardForm.ReadyLabel.Caption := FmtMessage(CustomMessage('SameVersion'), [Installed]);
+end;
+
+// Opens the app again with its files, also if the update was canceled or failed.
+procedure DeinitializeSetup;
+var
+  Files: String;
+  Code: Integer;
+begin
+  if UpdatingApp = '' then
+    Exit;
+  Files := ExpandConstant('{param:OPEN|}');
+  if Files <> '' then begin
+    StringChangeEx(Files, '|', '" "', True);
+    Files := '"' + Files + '"';
+  end;
+  Exec(UpdatingApp, Files, '', SW_SHOWNORMAL, ewNoWait, Code);
 end;

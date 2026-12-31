@@ -1,5 +1,5 @@
-//! Looks for a newer version on GitHub and offers it: on a Mac it is installed
-//! with one click, see `install`, elsewhere the download opens in the browser.
+//! Looks for a newer version on GitHub and offers it: on a Mac and on Windows it is
+//! installed with one click, see `install`, elsewhere the download opens in the browser.
 //!
 //! The address comes from `repository` in Cargo.toml. Without one there is
 //! nothing to look for, and the interface does not offer it.
@@ -115,7 +115,7 @@ pub(super) fn parse(version: &str) -> Option<Version> {
     parts.next().is_none().then_some(version)
 }
 
-fn text(version: Version) -> String {
+pub(super) fn text(version: Version) -> String {
     version.map(|n| n.to_string()).join(".")
 }
 
@@ -128,22 +128,33 @@ fn latest_page(repository: &str) -> String {
 }
 
 /// GitHub forwards ".../releases/latest" to the page of the newest release, so
-/// its address says the version. `curl` is part of macOS and Windows.
+/// its address says the version.
 fn latest_on_github(repository: &str) -> Result<Option<Version>> {
+    let mut curl = curl();
+    curl.args(["--head", "--max-time", "10"]).arg(latest_page(repository));
+    version_in(&answer(curl)?)
+}
+
+/// `curl` is part of macOS and Windows. It still needs an address.
+pub(super) fn curl() -> Command {
     let mut curl = Command::new("curl");
-    curl.args(["--silent", "--show-error", "--fail", "--head", "--max-time", "10", "--proto", "=https"]);
-    curl.arg(latest_page(repository));
+    curl.args(["--silent", "--show-error", "--fail", "--proto", "=https"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         curl.creation_flags(CREATE_NO_WINDOW);
     }
+    curl
+}
+
+/// Waits for `curl`. If it fails, the error is what it said.
+pub(super) fn answer(mut curl: Command) -> Result<String> {
     let answer = curl.output().context("curl cannot be started")?;
     if !answer.status.success() {
         bail!("{}", String::from_utf8_lossy(&answer.stderr).trim());
     }
-    version_in(&String::from_utf8_lossy(&answer.stdout))
+    Ok(String::from_utf8_lossy(&answer.stdout).into_owned())
 }
 
 /// The version in the address that the headers of an answer forward to.
@@ -218,7 +229,7 @@ impl App {
             Offer::CopyCommand => {
                 let Some(installer) = self.updates.installer else { return };
                 self.ctx.copy_text(installer.command.into());
-                self.notify("Copied. Paste it into the Terminal and press Enter, then open the app again.");
+                self.notify("Copied. Quit the app, paste this into the Terminal and press Enter. Then open the app again.");
             }
         }
     }
@@ -308,7 +319,7 @@ impl App {
                         ui.label(format!("Installing version {number}…"));
                         return;
                     }
-                    Offer::Restart => (format!("Version {number} is installed."), "Restart"),
+                    Offer::Restart => (format!("Version {number} is ready."), "Restart"),
                     Offer::CopyCommand => (format!("Version {number} could not be installed."), "Copy command"),
                 };
                 ui.label(message);

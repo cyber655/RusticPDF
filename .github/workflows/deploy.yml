@@ -171,8 +171,24 @@ jobs:
           if ($command -ne "`"$folder\RusticPDF.exe`" `"%1`"") { throw "Wrong command for PDFs: $command" }
           $app = Start-Process "$folder\RusticPDF.exe" -PassThru
           if ($app.WaitForExit(20000)) { throw "The app ended with $($app.ExitCode)" }
+
+          # Installed once more, the way the app does it for an update: the installer
+          # waits until the app is closed, and then opens it with the same files.
+          $options = "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/NOCLOSEAPPLICATIONS",
+            "/LOG=update.log", "`"/UPDATE=$folder\RusticPDF.exe`"", '"/OPEN=C:\one file.pdf|C:\two.pdf"'
+          $update = Start-Process $setup $options -PassThru
+          $null = $update.Handle # Without this, there is no exit code later.
+          if ($update.WaitForExit(3000)) { throw "The update did not wait for the app" }
           $app.Kill()
           $app.WaitForExit()
+          $ended = $update.WaitForExit(120000)
+          Get-Content update.log
+          if (-not $ended) { throw "The update does not end" }
+          if ($update.ExitCode -ne 0) { throw "The update ended with $($update.ExitCode)" }
+          $app = Get-CimInstance Win32_Process -Filter "Name = 'RusticPDF.exe'"
+          if ($app.CommandLine -notlike '*"C:\one file.pdf" "C:\two.pdf"') { throw "Wrong files: $($app.CommandLine)" }
+          Stop-Process -Id $app.ProcessId -Force
+          Wait-Process -Id $app.ProcessId -ErrorAction Ignore
 
           Start-Process "$folder\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
           if (Test-Path "$folder\RusticPDF.exe") { throw "The app is still there" }

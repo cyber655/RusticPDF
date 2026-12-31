@@ -70,6 +70,9 @@ The installer is not signed, and Windows warns about such files when they are ma
 Browsers set that mark, [`install-windows.ps1`](../install-windows.ps1) does not. WinGet trusts the versions that Microsoft
 has checked, so it installs them without this warning.
 
+For an update, the editor downloads the installer of the new version itself, which sets no mark either. “Restart” starts it
+and closes the editor. The installer waits for that, replaces the old version and opens the editor again with the same files.
+
 ## Licenses of others
 
 PDFium, the Adobe Glyph List, the fonts, the [Phosphor](https://phosphoricons.com) icons and the models of
