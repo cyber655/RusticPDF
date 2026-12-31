@@ -10,6 +10,7 @@ use crate::geom::{Affine, Point};
 use crate::scene::{Scene, Selection};
 use eframe::egui::{Pos2, Rect, Shape, Stroke, Ui};
 use lopdf::ObjectId;
+use std::cmp::Reverse;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -17,10 +18,14 @@ use std::rc::Rc;
 const REACH: f64 = 6.0;
 /// Left edges closer than this (PDF points) are the same.
 const SAME: f64 = 0.5;
-/// Two lines closer than this (PDF points) would only be confusing.
+/// Of left edges closer than this (PDF points), only the first one counts. The
+/// others are those of tables, which are often a little further in than the text.
 const APART: f64 = 10.0;
-/// A second left edge needs at least this part of the letters of the first one.
-const SECOND: f64 = 1.0 / 3.0;
+/// Another left edge needs at least this part of the letters of the main one.
+const SHARE: f64 = 1.0 / 3.0;
+/// A third left edge has to be this part of the width of a page away from the
+/// others, as in a page with three columns.
+const COLUMN: f64 = 0.2;
 /// Text that takes up less of the width of a page does not show where lines end.
 const WIDE: f64 = 1.0 / 3.0;
 /// With fewer letters, such as only the number of the page, the page before says
@@ -33,7 +38,7 @@ pub(super) struct Model {
     last: Option<LastText>,
 }
 
-/// Where most of the text of a page starts, in one or two places, and where it ends.
+/// Where most of the text of a page starts, the main place first, and where it ends.
 #[derive(Default)]
 pub(super) struct Edges {
     lefts: Vec<f64>,
@@ -41,9 +46,10 @@ pub(super) struct Edges {
     letters: usize,
 }
 
-/// Lines that start in the same place.
+/// One line of text, or all lines that start in the same place.
 struct Column {
     left: f64,
+    right: f64,
     letters: usize,
 }
 
@@ -108,33 +114,45 @@ fn closest(places: &[f64], x: f64, reach: f64) -> Option<f64> {
 impl Edges {
     /// Those of all lines but some.
     fn of(scene: &Scene, without: &[usize]) -> Edges {
-        let mut lines: Vec<Column> = vec![];
-        let mut end = f64::MIN;
-        for i in (0..scene.lines.len()).filter(|i| !without.contains(i)) {
+        let lines = (0..scene.lines.len()).filter(|i| !without.contains(i)).filter_map(|i| {
             let units = &scene.lines[i].units;
-            let Some((left, right)) = ends_of(scene, i, &(0..units.len())) else { continue };
-            end = end.max(right);
-            lines.push(Column { left, letters: units.iter().filter(|u| !u.is_space()).count() });
-        }
+            let (left, right) = ends_of(scene, i, &(0..units.len()))?;
+            Some(Column { left, right, letters: units.iter().filter(|u| !u.is_space()).count() })
+        });
+        Edges::of_lines(lines.collect(), scene.page_box.size().0)
+    }
+
+    fn of_lines(mut lines: Vec<Column>, width: f64) -> Edges {
+        // Some text goes beyond the page, where nobody sees it.
+        lines.retain(|l| (0.0..width).contains(&l.left));
+        let letters = lines.iter().map(|l| l.letters).sum();
+        let end = lines.iter().map(|l| l.right).filter(|r| *r <= width).fold(0.0, f64::max);
         lines.sort_by(|a, b| a.left.total_cmp(&b.left));
         let columns = lines.chunk_by(|a, b| b.left - a.left < SAME).filter_map(|same| {
             let longest = same.iter().max_by_key(|l| l.letters)?;
-            Some(Column { left: longest.left, letters: same.iter().map(|l| l.letters).sum() })
+            Some(Column { letters: same.iter().map(|l| l.letters).sum(), ..*longest })
         });
-        let columns: Vec<Column> = columns.collect();
-        let Some(first) = columns.iter().max_by_key(|c| c.letters) else { return Edges::default() };
-        let is_second = |c: &&Column| {
-            (c.left - first.left).abs() >= APART && c.letters as f64 >= SECOND * first.letters as f64
-        };
-        let second = columns.iter().filter(is_second).max_by_key(|c| c.letters);
-        let left = second.map_or(first.left, |s| s.left.min(first.left));
-        let width = scene.page_box.size().0;
-        Edges {
-            lefts: [Some(first), second].into_iter().flatten().map(|c| c.left).collect(),
-            // Or as far from the edge of the page as the text is on the left.
-            right: Some(if end - left >= WIDE * width { end } else { width - left }),
-            letters: lines.iter().map(|l| l.letters).sum(),
+        let mut columns: Vec<Column> = columns.collect();
+        let most = columns.iter().map(|c| c.letters).max().unwrap_or(0);
+        columns.retain(|c| c.letters as f64 >= SHARE * most as f64);
+        columns.dedup_by(|next, kept| {
+            let is_close = next.left - kept.left < APART;
+            kept.letters += if is_close { next.letters } else { 0 };
+            is_close
+        });
+        columns.sort_by_key(|c| Reverse(c.letters));
+        let mut lefts: Vec<f64> = vec![];
+        for Column { left, .. } in columns {
+            let apart = if lefts.len() < 2 { 0.0 } else { COLUMN * width };
+            if lefts.len() < 3 && lefts.iter().all(|l| (l - left).abs() >= apart) {
+                lefts.push(left);
+            }
         }
+        let right = lefts.iter().copied().reduce(f64::min).map(|left| {
+            // Or as far from the edge of the page as the text is on the left.
+            if end - left >= WIDE * width { end } else { end.max(width - left) }
+        });
+        Edges { lefts, right, letters }
     }
 
     /// Where the side of a box goes that is pulled to `x`.
@@ -252,5 +270,49 @@ impl App {
         let by = (aligned.at.0 - at.0, aligned.at.1 - at.1);
         let (dx, dy) = to_view.invert().unwrap_or(Affine::IDENTITY).apply_vec(by);
         (total.0 + dx, total.1 + dy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Edges of lines, given as left, right and letters, on a page as wide as A4.
+    fn edges(lines: &[(f64, f64, usize)]) -> (Vec<f64>, Option<f64>) {
+        let lines = lines.iter().map(|&(left, right, letters)| Column { left, right, letters });
+        let Edges { lefts, right, .. } = Edges::of_lines(lines.collect(), 595.0);
+        (lefts, right)
+    }
+
+    #[test]
+    fn only_places_with_much_text_count() {
+        // Text, a list in it, a footer and the number of the page.
+        let page = [(121.0, 536.0, 900), (139.0, 530.0, 400), (35.0, 90.0, 24), (511.0, 522.0, 2)];
+        assert_eq!(edges(&page), (vec![121.0, 139.0], Some(536.0)));
+        assert_eq!(edges(&page[..1]), (vec![121.0], Some(536.0)));
+        assert_eq!(edges(&[]), (vec![], None));
+    }
+
+    #[test]
+    fn the_margin_wins_over_the_inset_of_a_table() {
+        assert_eq!(edges(&[(145.7, 300.0, 900), (143.5, 557.0, 400)]).0, [143.5]);
+        // But not a few letters that happen to be there.
+        assert_eq!(edges(&[(145.7, 557.0, 900), (143.5, 160.0, 20)]).0, [145.7]);
+    }
+
+    #[test]
+    fn three_columns_have_three_edges() {
+        let columns = [(45.0, 212.0, 900), (222.0, 389.0, 950), (399.0, 566.0, 1000)];
+        assert_eq!(edges(&columns), (vec![399.0, 222.0, 45.0], Some(566.0)));
+        // Lists in the text are no columns.
+        assert_eq!(edges(&[(77.0, 535.0, 900), (107.0, 535.0, 800), (139.0, 535.0, 700)]).0, [77.0, 107.0]);
+    }
+
+    #[test]
+    fn the_right_edge_is_on_the_page_and_behind_the_text() {
+        assert_eq!(edges(&[(72.0, 500.0, 900), (72.0, 640.0, 90), (-31.0, 20.0, 900)]), (vec![72.0], Some(500.0)));
+        // Short lines do not show where text ends.
+        assert_eq!(edges(&[(72.0, 150.0, 90)]).1, Some(523.0));
+        assert_eq!(edges(&[(400.0, 480.0, 90)]).1, Some(480.0));
     }
 }
