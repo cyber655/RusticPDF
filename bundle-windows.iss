@@ -7,6 +7,7 @@
 
 [Setup]
 ; Never change this: it is how a newer version finds and replaces the old one.
+; It is also in [Code] below.
 AppId={{DE5AE7FE-61F9-4850-BA82-42F73DE06C0D}
 AppName=RusticPDF
 AppVersion={#Version}
@@ -27,6 +28,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
 MinVersion=10.0
+; Only asks if Windows is in neither of the two languages.
+ShowLanguageDialog=auto
 ChangesAssociations=yes
 SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\RusticPDF.exe
@@ -39,6 +42,18 @@ OutputBaseFilename={#Name}
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+
+[CustomMessages]
+en.UpdateTitle=Ready to Update
+en.UpdateText=Version %1 is installed. Click Update to replace it with version %2.
+en.UpdateButton=&Update
+en.SameVersion=Version %1 is already installed. Click Install to install it once more.
+en.NewerVersion=Version %1 is already installed, which is newer than this one.%n%nInstall version %2 anyway?
+de.UpdateTitle=Bereit zur Aktualisierung
+de.UpdateText=Version %1 ist installiert. Klicken Sie auf "Aktualisieren", um sie durch Version %2 zu ersetzen.
+de.UpdateButton=&Aktualisieren
+de.SameVersion=Version %1 ist bereits installiert. Klicken Sie auf "Installieren", um sie noch einmal zu installieren.
+de.NewerVersion=Version %1 ist bereits installiert und neuer als diese.%n%nTrotzdem Version %2 installieren?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -69,3 +84,52 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\RusticPDF.exe"; Description: "{cm:LaunchProgram,RusticPDF}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  // Where Windows lists the installed app, named after AppId.
+  Entry = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{DE5AE7FE-61F9-4850-BA82-42F73DE06C0D}_is1';
+
+var
+  // The version that is there already. Empty if there is none.
+  Installed: String;
+
+// Less than 0 if this installer has a newer version than the installed one.
+function CompareInstalled: Integer;
+var
+  Old, This: Int64;
+begin
+  StrToVersion(Installed, Old);
+  StrToVersion('{#Version}', This);
+  Result := ComparePackedVersion(Old, This);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKA, Entry, 'DisplayVersion', Installed) then
+    Installed := '';
+  if (Installed <> '') and not WizardSilent then
+    if CompareInstalled > 0 then
+      Result := MsgBox(FmtMessage(CustomMessage('NewerVersion'), [Installed, '{#Version}']),
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
+// An update keeps what was chosen the first time.
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectTasks) and (Installed <> '');
+end;
+
+procedure CurPageChanged(PageID: Integer);
+begin
+  if (PageID <> wpReady) or (Installed = '') then
+    Exit;
+  WizardForm.PageDescriptionLabel.Caption := 'RusticPDF {#Version}';
+  if CompareInstalled < 0 then begin
+    WizardForm.PageNameLabel.Caption := CustomMessage('UpdateTitle');
+    WizardForm.ReadyLabel.Caption := FmtMessage(CustomMessage('UpdateText'), [Installed, '{#Version}']);
+    WizardForm.NextButton.Caption := CustomMessage('UpdateButton');
+  end else if CompareInstalled = 0 then
+    WizardForm.ReadyLabel.Caption := FmtMessage(CustomMessage('SameVersion'), [Installed]);
+end;
