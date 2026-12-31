@@ -1347,6 +1347,99 @@ fn a_word_longer_than_a_line_stays_one_word() {
     }
 }
 
+/// A line of its own: where it starts, what the content has in front, and the text.
+type Placed<'a> = (f64, f64, &'a str, &'a str);
+
+fn placed(texts: &[Placed]) -> Vec<u8> {
+    let line = |(x, y, front, text): &Placed| format!("q {front} BT /F 10 Tf {x} {y} Td ({text}) Tj ET Q\n");
+    build(helvetica(), None, &[&texts.iter().map(line).collect::<String>()])
+}
+
+#[test]
+fn lines_are_one_text_if_nothing_sets_them_apart() {
+    use rusticpdf::flow::{BREAK, Flow, joined, paragraph};
+    const RED: &str = "1 0 0 rg";
+    let long = "Some text that was wrapped at the edge of a column";
+    // The text the first line belongs to, with "|" for lines that end on purpose.
+    let cases: [(&str, &[Placed], &str); 12] = [
+        ("wrapped", &[(20.0, 260.0, "", long), (20.0, 248.0, "", "that is not very wide")], &format!("{long} that is not very wide")),
+        ("far apart, but unfinished", &[(20.0, 260.0, "", long), (20.0, 238.0, "", "Berlin is not in")], &format!("{long} Berlin is not in")),
+        (
+            "an early end",
+            &[(20.0, 260.0, "", long), (20.0, 248.0, "", "that is not very wide"), (20.0, 236.0, "", "Another line")],
+            &format!("{long} that is not very wide|Another line"),
+        ),
+        (
+            "a little early",
+            &[(20.0, 260.0, "", "Some text that was wrapped far"), (20.0, 248.0, "", "too early, as there was room for more words")],
+            "Some text that was wrapped far too early, as there was room for more words",
+        ),
+        ("short", &[(20.0, 260.0, "", "Apples"), (20.0, 248.0, "", "Oranges"), (20.0, 236.0, "", "Kiwis")], "Apples|Oranges|Kiwis"),
+        ("a larger gap", &[(20.0, 260.0, "", "Apples"), (20.0, 248.0, "", "Oranges"), (20.0, 235.0, "", "Kiwis")], "Apples|Oranges"),
+        ("another edge", &[(20.0, 260.0, "", "Apples"), (20.0, 248.0, "", "Oranges"), (23.0, 236.0, "", "Kiwis")], "Apples|Oranges"),
+        ("another color", &[(20.0, 260.0, "", "Apples"), (20.0, 248.0, "", "Oranges"), (20.0, 236.0, RED, "Kiwis")], "Apples|Oranges"),
+        ("a box", &[(20.0, 260.0, "/EdBox1_15000 MP", "Apples"), (20.0, 248.0, "/EdBox1_15000 MP", "and some other fruit")], "Apples and some other fruit"),
+        ("two boxes", &[(20.0, 260.0, "/EdBox1_15000 MP", "Apples"), (20.0, 248.0, "/EdBox2_15000 MP", "Oranges")], "Apples"),
+        ("full, but not of the box", &[(20.0, 260.0, "/EdBox1_24000 MP", long), (20.0, 248.0, RED, "that is not very wide")], long),
+        ("one word", &[(20.0, 260.0, "", "Donau"), (23.0, 248.0, "/EdWord MP", "dampfschifffahrt is one word")], "Donaudampfschifffahrt is one word"),
+    ];
+    for (what, texts, wanted) in cases {
+        let s = scene(&open(&placed(texts)), 0);
+        let flow = Flow::whole(&s, &paragraph(&s, 0));
+        assert_eq!(joined(&flow.segments(&s)).replace(BREAK, "|"), wanted, "{what}");
+    }
+}
+
+#[test]
+fn text_may_get_as_wide_as_what_is_around_it_allows() {
+    use rusticpdf::flow::Flow;
+    let long = "Some text that was wrapped at the edge of a column";
+    let wide = "This text goes much farther to the right than all others do, up to here";
+    let right = |line: usize, texts: &[Placed]| scene(&open(&placed(texts)), 0).lines[line].quad()[1].0;
+    let below = |text| [(20.0, 260.0, "", "Name"), (20.0, 248.0, "", text)];
+    let far_below = [(20.0, 260.0, "", "Name"), (20.0, 160.0, "", long)];
+    let on_scan = [(20.0, 260.0, "", long), (20.0, 248.0, "", "that is not very wide"), (20.0, 236.0, "3 Tr", "in the picture")];
+    // The page is 300 wide.
+    let cases: [(&str, &[Placed], f64); 8] = [
+        ("the same margin as on the left", &[(20.0, 260.0, "", "Name")], 280.0),
+        ("like the other text", &far_below, right(1, &far_below)),
+        ("some letters always fit", &[(250.0, 260.0, "", "Name")], 300.0),
+        ("what is there already fits", &[(20.0, 260.0, "", wide)], right(0, &[(20.0, 260.0, "", wide)])),
+        ("also below", &below(wide), right(1, &below(wide))),
+        ("up to the next column", &[(20.0, 260.0, "", "Name"), (120.0, 260.0, "", "Price")], 114.0),
+        ("into a column that is too close", &[(20.0, 260.0, "", "1"), (44.0, 260.0, "", "Name")], 280.0),
+        ("the page if a picture shows the text", &on_scan, 282.0),
+    ];
+    for (what, texts, wanted) in cases {
+        let s = scene(&open(&placed(texts)), 0);
+        let limit = s.lines[0].frame.e + Flow::of(&s, 0).sides().1;
+        assert!((limit - wanted).abs() < 0.01, "{what}: {limit} instead of {wanted}");
+    }
+}
+
+#[test]
+fn added_lines_start_and_look_like_the_others() {
+    use rusticpdf::{flow::word_ranges, scene::Line};
+    let text = "that was wrapped at the edge of the whole column";
+    // Where the added line starts.
+    let cases: [(&str, &[Placed], f64); 3] = [
+        ("an indent is only for the first line", &[(35.0, 260.0, "", "Some text"), (20.0, 248.0, "/EdBreak1 MP", text)], 20.0),
+        ("below the text of an item", &[(20.0, 260.0, "", "1. Name")], 31.12),
+        ("two equally long lines are not stretched", &[(20.0, 260.0, "", text), (20.0, 248.0, "", text)], 20.0),
+    ];
+    for (what, texts, wanted) in cases {
+        let mut pdf = open(&placed(texts));
+        lengthen(&mut pdf, 0, &MORE.repeat(2));
+        assert!(pdf.commit("text"));
+        let s = scene(&pdf, 0);
+        assert!(s.lines.len() > texts.len() + 1, "{what}: {:?}", lines(&s));
+        let last = &s.lines[s.lines.len() - 1];
+        assert!((last.quad()[0].0 - wanted).abs() < 0.01, "{what}: {:?} instead of {wanted}", last.quad()[0]);
+        let gaps = |l: &Line| word_ranges(l).windows(2).map(|w| l.units[w[1].start].x0 - l.units[w[0].end - 1].x1).collect::<Vec<_>>();
+        assert!(s.lines.iter().flat_map(gaps).all(|gap| (gap - 2.78).abs() < 0.01), "{what}: a line is stretched");
+    }
+}
+
 #[test]
 fn stretched_letters_have_a_height_and_a_width() {
     use rusticpdf::flow::{Flow, paragraph};
