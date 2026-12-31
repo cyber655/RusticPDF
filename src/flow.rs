@@ -159,15 +159,19 @@ pub const SINGLE: f64 = 1.2;
 /// Lines this far apart belong together if nothing speaks against it, in parts
 /// of the font size.
 const CLOSE: f64 = 1.9;
-/// The cell of a table is at least this wide, in parts of the font size, even if text in
-/// front of it has pushed it along.
-const LEAST_CELL: f64 = 2.0;
 /// Up to here they do if the text clearly goes on.
 const FAR: f64 = 3.2;
 /// And items of a list if they were typed, or got wider gaps, in this app.
 const TYPED: f64 = 8.0;
 /// Other items of a list may have some space between them.
 const LOOSE: f64 = 2.2;
+/// The cell of a table is at least this wide, in parts of the font size, even if text in
+/// front of it has pushed it along.
+const LEAST_CELL: f64 = 2.0;
+/// Text ends this far in front of the next column, in parts of the font size.
+const COLUMN_GAP: f64 = 0.6;
+/// And this far in front of the edge of the page, in points.
+const LEAST_MARGIN: f64 = 18.0;
 
 /// How far a word moves (x, y).
 pub type Shift = (f64, f64);
@@ -365,7 +369,7 @@ pub fn facts_of(scene: &Scene) -> Vec<LineFacts> {
         let words = word_ranges(l);
         let text = scene.text(i, 0..l.units.len());
         let size = text_size(scene, l);
-        let space = space_width(scene, l).unwrap_or(0.26 * size);
+        let space = usual_space(scene, l, size);
         let ends = |first: &Range<usize>, last: &Range<usize>| {
             let (left, right) = l.extent(first);
             (left, right, l.extent(last).1)
@@ -501,6 +505,11 @@ fn space_width(scene: &Scene, line: &Line) -> Option<f64> {
     let width = font.width(font.encode(' ')?);
     let space = (width / 1000.0 * run.size + run.char_space) * run.h_scale * run.scale();
     (space > 0.1 * line.size).then_some(space)
+}
+
+/// The same, also for a font that has none.
+fn usual_space(scene: &Scene, line: &Line, size: f64) -> f64 {
+    space_width(scene, line).unwrap_or(0.26 * size)
 }
 
 /// "•", "–", "3.", "a)" and the like.
@@ -1095,9 +1104,6 @@ impl Flow {
     pub fn of(scene: &Scene, line: usize) -> Flow {
         let own = &scene.lines[line];
         let size = text_size(scene, own);
-        let seen = seen_from(scene, line);
-        let space = space_width(scene, own);
-        let me = seen.iter().position(|s| s.line == line);
         let mut flow = Flow {
             lines: vec![line],
             whole: false,
@@ -1111,179 +1117,32 @@ impl Flow {
             shift: 0.0,
             leading: SINGLE * size,
             justified: false,
-            space: space.unwrap_or(0.26 * size),
+            space: usual_space(scene, own, size),
             size,
             blocks: vec![],
             columns: vec![],
         };
-        let Some(me) = me else { return flow };
-        let own = &seen[me];
+        let seen = seen_from(scene, line);
+        let Some(me) = seen.iter().position(|s| s.line == line) else { return flow };
+        let around = Surroundings::of(scene, &seen, me, (flow.size, flow.space));
+        let own = around.own;
         flow.left = own.left;
         flow.starts = vec![own.left];
+        flow.first = around.first().line;
 
-        let starts_lower = |l: &Seen| {
-            let first = scene.lines[l.line].units.iter().find(|u| !u.is_space());
-            first.is_some_and(|u| u.text.starts_with(char::is_lowercase))
-        };
-        let ends_sentence =
-            |l: &Seen| scene.text(l.line, visible_units(&scene.lines[l.line])).ends_with(['.', ':', ';', '!', '?']);
-        let (mut block, mut leading) = lines_around(&seen, me, size, false);
-        // The text above an item can be closer than its own second line.
-        if own.bullet.is_some() && block.len() == 1 {
-            let (lines, gap) = lines_around(&seen, me, size, true);
-            if lines.get(1).is_some_and(|k| starts_lower(&seen[*k]) && !ends_sentence(own)) {
-                (block, leading) = (lines, gap);
-            }
-        }
-        let is_far = leading.is_some_and(|l| l > CLOSE * size);
-        // The next word did not fit any more: that is where text was wrapped.
-        let widest = block.iter().map(|i| seen[*i].right).fold(f64::MIN, f64::max);
-        let left = block.iter().map(|i| seen[*i].left).fold(f64::MAX, f64::min);
-        // Numbers in a narrow column are cells of a table.
-        let is_wide = widest - left > 12.0 * size;
-        let has_letters = |l: &Seen| scene.lines[l.line].units.iter().any(|u| u.text.contains(char::is_alphabetic));
-        // Rows end at the same edge without being full.
-        let facts = scene.facts();
-        let is_row = |l: &Seen| facts[l.line].is_row;
-        let can_be_text = |l: &Seen| (is_wide || has_letters(l)) && !is_row(l);
-        let wraps = |a: &Seen, b: &Seen| {
-            let is_full = a.right + flow.space + b.first_word > widest - 0.05 * size;
-            is_full && b.breaks == 0 && can_be_text(a) && can_be_text(b) && b.bullet.is_none()
-        };
-        let is_alone = |l: &Seen| is_alone(scene, &seen, l);
-        // Or a sentence clearly goes on, although the line is not quite full.
-        let goes_on = |a: &Seen, b: &Seen| {
-            let is_long = is_wide && a.right - left > 0.7 * (widest - left);
-            let can_go_on = b.breaks == 0 && b.bullet.is_none() && !is_row(a) && !is_row(b);
-            is_long && starts_lower(b) && !ends_sentence(a) && can_go_on && is_alone(a) && is_alone(b)
-        };
-        let wraps = |a: &Seen, b: &Seen| wraps(a, b) || goes_on(a, b);
-        // In a list of short entries that would be true for the widest one, too.
-        let is_paragraph = block.windows(2).any(|w| {
-            let (a, b) = (&seen[w[0]], &seen[w[1]]);
-            let em = (widest - left) / size;
-            let lower = starts_lower(b);
-            let goes_on = !scene.text(a.line, 0..scene.lines[a.line].units.len()).trim_end().ends_with(['.', ':', '!', '?']);
-            if is_far {
-                return wraps(a, b) && (lower || em > 22.0 && goes_on);
-            }
-            wraps(a, b) && (lower || em > 22.0 || em > 12.0 && a.right < widest - 0.05 * size)
-        });
-        // The next line looks the same and nothing sets it apart: no larger gap, no
-        // indent, no bullet. Every row of a table is a text of its own.
-        let is_next = |a: &Seen, b: &Seen| {
-            let is_close = !is_far && leading.is_some_and(|l| a.y - b.y < 1.04 * l) && !is_row(a) && !is_row(b);
-            is_close && (a.left - b.left).abs() < 0.1 * size && b.bullet.is_none() && is_alone(a) && is_alone(b)
-                && looks_alike(scene, a.line, b.line)
-        };
-        // A paragraph can have lines that end early.
-        let is_broken = |a: &Seen, b: &Seen| {
-            let is_title = seen[block[0]].line == a.line && a.right - left < 0.6 * (widest - left);
-            // Text below a bullet that is in the line has another left edge, so
-            // what comes after a complete item is something else.
-            let goes_on = a.bullet.is_none_or(|x| x < a.left) || !ends_sentence(a);
-            is_wide && !is_title && goes_on && is_next(a, b)
-        };
-        // Short lines below each other, such as an address or a list without
-        // bullets. None of them is full, and each one stays a line of its own.
-        let is_stacked = |a: &Seen, b: &Seen| {
-            let has_box = a.text_box.is_some() || b.text_box.is_some();
-            !is_paragraph && !has_box && a.bullet.is_none() && has_letters(a) && has_letters(b) && is_next(a, b)
-        };
-        // A sentence that goes on was only wrapped a little early.
-        let ends_early = |a: &Seen, b: &Seen| {
-            is_stacked(a, b) || !wraps(a, b) && (ends_sentence(a) || a.right - left < 0.7 * (widest - left))
-        };
-        // Lines that were typed below each other also belong together.
-        let goes_on = |w: &&[usize]| {
-            let (a, b) = (&seen[w[0]], &seen[w[1]]);
-            let is_same_box = match (a.text_box, b.text_box) {
-                (None, None) => false,
-                // Something else may have written this line again, without the
-                // box. It still belongs to it if it had to be a new line.
-                (Some(_), None) => {
-                    let width = scene.box_width(a.line).unwrap_or(f64::MAX);
-                    let is_full = a.right + flow.space + b.first_word > left + width - 0.05 * size;
-                    if !is_full || is_far || (a.left - b.left).abs() > 0.1 * size || !looks_alike(scene, a.line, b.line) {
-                        return false;
-                    }
-                    b.bullet.is_none()
-                }
-                (a, b) if a != b => return false,
-                _ => b.bullet.is_none(),
-            };
-            let is_same_word = !is_row(a) && scene.continues_word(b.line);
-            b.breaks > 0 || is_same_word || is_same_box || is_paragraph && (wraps(a, b) || is_broken(a, b)) || is_stacked(a, b)
-        };
-        let at = block.iter().position(|i| *i == me).unwrap();
         let mut right = own.right;
-        for w in block[at..].windows(2).take_while(goes_on) {
-            let below = &seen[w[1]];
-            flow.lines.push(below.line);
-            flow.rows.push(below.y);
-            flow.starts.push(below.left);
-            flow.joins.push(match below.breaks {
-                0 if below.text_box.is_some() || scene.continues_word(below.line) || !ends_early(&seen[w[0]], below) => {
-                    join(scene, seen[w[0]].line, below.line)
-                }
-                n => Join::Broken(n.max(1)),
-            });
-            flow.left = below.left;
-            right = right.max(below.right);
+        for (upper, lower) in around.below() {
+            flow.lines.push(lower.line);
+            flow.rows.push(lower.y);
+            flow.starts.push(lower.left);
+            flow.joins.push(around.join(upper, lower));
+            flow.left = lower.left;
+            right = right.max(lower.right);
         }
-        let above = block[..=at].windows(2).rev().take_while(goes_on);
-        flow.first = above.last().map_or(line, |w| seen[w[0]].line);
-        if let Some(l) = leading.filter(|_| is_paragraph || !is_far || flow.lines.len() > 1) {
+        if let Some(l) = around.leading.filter(|_| around.is_paragraph || !around.is_far() || flow.lines.len() > 1) {
             flow.leading = l;
         }
-        if is_paragraph {
-            flow.limit = widest;
-            let full: Vec<_> = block.iter().filter(|i| (seen[**i].right - widest).abs() < 0.12 * size).collect();
-            let stretched = |i: usize| {
-                let l = &scene.lines[seen[i].line];
-                let words = word_ranges(l);
-                let gaps: f64 = words.windows(2).map(|w| l.units[w[1].start].x0 - l.units[w[0].end - 1].x1).sum();
-                space.is_some_and(|s| words.len() > 2 && gaps / (words.len() - 1) as f64 > 1.08 * s)
-            };
-            // Lines of a narrow box can be equally long by chance.
-            flow.justified = full.len() > 2 && own.text_box.is_none() || full.iter().any(|i| stretched(**i));
-        } else {
-            // Like the other text of the page, or with the same margin as on the left.
-            let (from, to) = page_extent(scene, &scene.lines[line].frame);
-            let others = seen.iter().map(|s| s.right).filter(|r| *r <= to).fold(f64::MIN, f64::max);
-            let mirrored = to - (own.left - from).clamp(18.0, 72.0);
-            flow.limit = if others - own.left > 0.5 * (to - from) { others } else { mirrored };
-            flow.limit = flow.limit.max((own.left + 8.0 * size).min(to));
-        }
-        // Not into the next column or table cell. Separate lines can all get longer.
-        let rows = if is_paragraph { 1 } else { flow.rows.len() };
-        let mut next_column = f64::MAX;
-        for s in &seen {
-            let is_beside = |y: &f64| (-1.3 * size..0.8 * size).contains(&(s.y - y));
-            if s.left > own.right - 0.1 * size && s.line != line && flow.rows[..rows].iter().any(is_beside) {
-                next_column = next_column.min(s.left);
-            }
-        }
-        // In front of a column that is so close, as behind the number of a row, every letter
-        // would get a line of its own. Then it is better if the text runs into it.
-        if next_column - 0.6 * size < own.left + LEAST_CELL * size {
-            next_column = f64::MAX;
-        }
-        let is_beside_column = next_column - 0.6 * size < flow.limit;
-        flow.limit = flow.limit.min(next_column - 0.6 * size);
-        // What is there already fits.
-        flow.limit = flow.limit.max(right);
-        if is_beside_column {
-            flow.spare = (next_column - 0.05 * size - flow.limit).max(0.0);
-        }
-        if flow.lines.last().is_some_and(|l| is_above_scan(scene, *l)) {
-            // What a picture shows below cannot make way for another line.
-            flow.limit = (page_extent(scene, &scene.lines[line].frame).1 - 18.0).max(own.right);
-            (flow.spare, flow.justified) = (0.0, false);
-        }
-        if let Some(width) = scene.box_width(line) {
-            (flow.limit, flow.spare) = (flow.sides().0 + width, 0.0);
-        }
+        flow.find_limit(&around, right);
         if flow.lines.len() == 1
             && let [_, text, ..] = &word_ranges(&scene.lines[line])[..]
             && starts_item(scene, line)
@@ -1291,6 +1150,29 @@ impl Flow {
             flow.left = scene.lines[line].units[text.start].x0;
         }
         flow
+    }
+
+    /// How far to the right the text may go. `right` is where it ends now.
+    fn find_limit(&mut self, around: &Surroundings, right: f64) {
+        let (scene, own, size) = (around.scene, around.own, self.size);
+        self.justified = around.is_paragraph && around.is_justified();
+        let edge = if around.is_paragraph { around.right } else { around.usual_limit() };
+        // What is there already fits.
+        self.limit = edge.max(right);
+        // Separate lines can all get longer.
+        let rows = if around.is_paragraph { &self.rows[..1] } else { &self.rows };
+        if let Some(column) = around.next_column(rows).filter(|c| c - COLUMN_GAP * size < edge) {
+            self.limit = (column - COLUMN_GAP * size).max(right);
+            self.spare = (column - 0.05 * size - self.limit).max(0.0);
+        }
+        if self.lines.last().is_some_and(|l| is_above_scan(scene, *l)) {
+            // What a picture shows below cannot make way for another line.
+            self.limit = (page_extent(scene, &scene.lines[own.line].frame).1 - LEAST_MARGIN).max(own.right);
+            (self.spare, self.justified) = (0.0, false);
+        }
+        if let Some(width) = scene.box_width(own.line) {
+            (self.limit, self.spare) = (self.sides().0 + width, 0.0);
+        }
     }
 
     /// The same, but text behind a wide gap in the edited line stays where it is,
@@ -1931,8 +1813,246 @@ fn goes_on_from_above(scene: &Scene, line: usize) -> bool {
     !others.any(|(i, l)| word_ranges(l).into_iter().take(2).any(|w| is_next(l, i, w)))
 }
 
+fn starts_lower(scene: &Scene, line: usize) -> bool {
+    let first = scene.lines[line].units.iter().find(|u| !u.is_space());
+    first.is_some_and(|u| u.text.starts_with(char::is_lowercase))
+}
+
+fn ends_sentence(scene: &Scene, line: usize) -> bool {
+    scene.text(line, visible_units(&scene.lines[line])).ends_with(['.', ':', ';', '!', '?'])
+}
+
+fn has_letters(scene: &Scene, line: usize) -> bool {
+    scene.lines[line].units.iter().any(|u| u.text.contains(char::is_alphabetic))
+}
+
+/// The lines around one that could be one text with it, going by their left edge
+/// and spacing. In what follows, `upper` and `lower` are two of them next to each
+/// other.
+struct Surroundings<'a> {
+    scene: &'a Scene,
+    /// All lines of the page with this direction.
+    seen: &'a [Seen],
+    own: &'a Seen,
+    /// From top to bottom, with the own one. Only the first one can have a bullet.
+    lines: Vec<&'a Seen>,
+    /// The distance between them.
+    leading: Option<f64>,
+    /// Font size and width of a space in the own line.
+    size: f64,
+    space: f64,
+    /// Where the first of them starts, and where the last one ends.
+    left: f64,
+    right: f64,
+    /// They show that text was wrapped here.
+    is_paragraph: bool,
+}
+
+impl<'a> Surroundings<'a> {
+    fn of(scene: &'a Scene, seen: &'a [Seen], me: usize, (size, space): (f64, f64)) -> Self {
+        let own = &seen[me];
+        let (mut lines, mut leading) = lines_around(seen, me, size, false);
+        // The text above an item can be closer than its own second line.
+        if own.bullet.is_some() && lines.len() == 1 {
+            let (below, gap) = lines_around(seen, me, size, true);
+            if below.get(1).is_some_and(|k| starts_lower(scene, seen[*k].line)) && !ends_sentence(scene, own.line) {
+                (lines, leading) = (below, gap);
+            }
+        }
+        let lines: Vec<&Seen> = lines.into_iter().map(|i| &seen[i]).collect();
+        let left = lines.iter().map(|l| l.left).fold(f64::MAX, f64::min);
+        let right = lines.iter().map(|l| l.right).fold(f64::MIN, f64::max);
+        let mut around = Surroundings { scene, seen, own, lines, leading, size, space, left, right, is_paragraph: false };
+        around.is_paragraph = around.lines.windows(2).any(|w| around.shows_paragraph(w[0], w[1]));
+        around
+    }
+
+    /// Where the own line is among them.
+    fn at(&self) -> usize {
+        self.lines.iter().position(|l| l.line == self.own.line).expect("a line is one of those around it")
+    }
+
+    /// The first line of the text the own one belongs to.
+    fn first(&self) -> &'a Seen {
+        let above = self.lines[..=self.at()].windows(2).rev().take_while(|w| self.belong_together(w[0], w[1]));
+        above.last().map_or(self.own, |w| w[0])
+    }
+
+    /// The lines below that belong to the same text, each one behind the line above it.
+    fn below(&self) -> impl Iterator<Item = (&'a Seen, &'a Seen)> {
+        let pairs = self.lines[self.at()..].windows(2).map(|w| (w[0], w[1]));
+        pairs.take_while(|(upper, lower)| self.belong_together(upper, lower))
+    }
+
+    fn width(&self) -> f64 {
+        self.right - self.left
+    }
+
+    /// How much of the width a line needs.
+    fn length(&self, l: &Seen) -> f64 {
+        l.right - self.left
+    }
+
+    /// Numbers in a narrow column are cells of a table.
+    fn is_wide(&self) -> bool {
+        self.width() > 12.0 * self.size
+    }
+
+    /// The lines are so far apart that more has to speak for one text.
+    fn is_far(&self) -> bool {
+        self.leading.is_some_and(|l| l > CLOSE * self.size)
+    }
+
+    /// The columns of a table are in the line.
+    fn is_row(&self, l: &Seen) -> bool {
+        self.scene.facts()[l.line].is_row
+    }
+
+    /// Whether this is all the text at its height, and not in a table.
+    fn is_plain(&self, l: &Seen) -> bool {
+        !self.is_row(l) && is_alone(self.scene, self.seen, l)
+    }
+
+    /// Whether the next word did not fit any more in front of an edge.
+    fn is_full(&self, upper: &Seen, lower: &Seen, edge: f64) -> bool {
+        upper.right + self.space + lower.first_word > edge - 0.05 * self.size
+    }
+
+    /// Whether text was only wrapped between two lines.
+    fn is_wrapped(&self, upper: &Seen, lower: &Seen) -> bool {
+        // Rows end at the same edge without being full.
+        let can_be_text = |l: &Seen| (self.is_wide() || has_letters(self.scene, l.line)) && !self.is_row(l);
+        let is_full = self.is_full(upper, lower, self.right) && can_be_text(upper) && can_be_text(lower);
+        lower.breaks == 0 && (is_full || self.is_unfinished(upper, lower))
+    }
+
+    /// Whether a sentence clearly goes on, although the line is not quite full.
+    fn is_unfinished(&self, upper: &Seen, lower: &Seen) -> bool {
+        let is_long = self.is_wide() && self.length(upper) > 0.7 * self.width();
+        let goes_on = is_long && starts_lower(self.scene, lower.line) && !ends_sentence(self.scene, upper.line);
+        goes_on && self.is_plain(upper) && self.is_plain(lower)
+    }
+
+    /// Whether two lines show that all of them are a paragraph. In a list of short
+    /// entries, text also seems to be wrapped behind the widest one.
+    fn shows_paragraph(&self, upper: &Seen, lower: &Seen) -> bool {
+        if !self.is_wrapped(upper, lower) {
+            return false;
+        }
+        let em = self.width() / self.size;
+        let text = |l: &Seen| self.scene.text(l.line, 0..self.scene.lines[l.line].units.len());
+        let is_long = if self.is_far() {
+            em > 22.0 && !text(upper).trim_end().ends_with(['.', ':', '!', '?'])
+        } else {
+            em > 22.0 || em > 12.0 && upper.right < self.right - 0.05 * self.size
+        };
+        is_long || starts_lower(self.scene, lower.line)
+    }
+
+    /// Whether the lower line looks the same and nothing sets it apart: no larger
+    /// gap, no indent. Every row of a table is a text of its own.
+    fn fits_below(&self, upper: &Seen, lower: &Seen) -> bool {
+        let is_close = !self.is_far() && self.leading.is_some_and(|l| upper.y - lower.y < 1.04 * l);
+        let is_aligned = (upper.left - lower.left).abs() < 0.1 * self.size;
+        is_close && is_aligned && self.is_plain(upper) && self.is_plain(lower) && looks_alike(self.scene, upper.line, lower.line)
+    }
+
+    /// Whether a line of a paragraph ends early, and the paragraph still goes on.
+    fn is_broken(&self, upper: &Seen, lower: &Seen) -> bool {
+        let is_title = self.lines[0].line == upper.line && self.length(upper) < 0.6 * self.width();
+        // Text below a bullet that is in the line has another left edge, so
+        // what comes after a complete item is something else.
+        let is_whole_item = upper.bullet.is_some_and(|x| x >= upper.left) && ends_sentence(self.scene, upper.line);
+        self.is_wide() && !is_title && !is_whole_item && self.fits_below(upper, lower)
+    }
+
+    /// Short lines below each other, such as an address or a list without bullets.
+    /// None of them is full, and each one stays a line of its own.
+    fn is_stacked(&self, upper: &Seen, lower: &Seen) -> bool {
+        let has_box = upper.text_box.is_some() || lower.text_box.is_some();
+        let have_letters = has_letters(self.scene, upper.line) && has_letters(self.scene, lower.line);
+        !self.is_paragraph && !has_box && upper.bullet.is_none() && have_letters && self.fits_below(upper, lower)
+    }
+
+    /// Whether a line below a box belongs to it. Something else may have written it
+    /// again, without the box. Then it had to be a new line.
+    fn lost_its_box(&self, upper: &Seen, lower: &Seen) -> bool {
+        let width = self.scene.box_width(upper.line).unwrap_or(f64::MAX);
+        let is_indented = (upper.left - lower.left).abs() > 0.1 * self.size;
+        let is_next = self.is_full(upper, lower, self.left + width) && !self.is_far() && !is_indented;
+        is_next && looks_alike(self.scene, upper.line, lower.line)
+    }
+
+    fn belong_together(&self, upper: &Seen, lower: &Seen) -> bool {
+        match (upper.text_box, lower.text_box) {
+            (None, None) => {}
+            (Some(_), None) => return self.lost_its_box(upper, lower),
+            (a, b) => return a == b,
+        }
+        // Lines that were typed below each other also belong together.
+        let is_same_word = !self.is_row(upper) && self.scene.continues_word(lower.line);
+        let is_in_paragraph = || self.is_paragraph && (self.is_wrapped(upper, lower) || self.is_broken(upper, lower));
+        lower.breaks > 0 || is_same_word || is_in_paragraph() || self.is_stacked(upper, lower)
+    }
+
+    /// How a line goes on in the next one of the same text.
+    fn join(&self, upper: &Seen, lower: &Seen) -> Join {
+        if lower.breaks > 0 {
+            return Join::Broken(lower.breaks);
+        }
+        // A sentence that goes on was only wrapped a little early.
+        let ends_early = || {
+            let is_short = ends_sentence(self.scene, upper.line) || self.length(upper) < 0.7 * self.width();
+            self.is_stacked(upper, lower) || !self.is_wrapped(upper, lower) && is_short
+        };
+        if lower.text_box.is_some() || self.scene.continues_word(lower.line) || !ends_early() {
+            join(self.scene, upper.line, lower.line)
+        } else {
+            Join::Broken(1)
+        }
+    }
+
+    /// Whether both edges of a paragraph are straight.
+    fn is_justified(&self) -> bool {
+        let is_full = |l: &&&Seen| (l.right - self.right).abs() < 0.12 * self.size;
+        let full: Vec<&&Seen> = self.lines.iter().filter(is_full).collect();
+        let space = space_width(self.scene, &self.scene.lines[self.own.line]);
+        let is_stretched = |l: &Seen| {
+            let gaps = gaps_of(&self.scene.lines[l.line]);
+            let sum: f64 = gaps.iter().map(|(_, gap)| gap).sum();
+            space.is_some_and(|s| gaps.len() > 1 && sum / gaps.len() as f64 > 1.08 * s)
+        };
+        // Lines of a narrow box can be equally long by chance.
+        full.len() > 2 && self.own.text_box.is_none() || full.iter().any(|l| is_stretched(l))
+    }
+
+    /// How far a single line may go: like the other text of the page, or with the
+    /// same margin as on the left.
+    fn usual_limit(&self) -> f64 {
+        let own = self.own;
+        let (from, to) = page_extent(self.scene, &self.scene.lines[own.line].frame);
+        let others = self.seen.iter().map(|s| s.right).filter(|r| *r <= to).fold(f64::MIN, f64::max);
+        let mirrored = to - (own.left - from).clamp(LEAST_MARGIN, 72.0);
+        let limit = if others - own.left > 0.5 * (to - from) { others } else { mirrored };
+        limit.max((own.left + 8.0 * self.size).min(to))
+    }
+
+    /// Where the next column or table cell starts that is beside one of the `rows`.
+    fn next_column(&self, rows: &[f64]) -> Option<f64> {
+        let (own, size) = (self.own, self.size);
+        let is_beside = |s: &&Seen| rows.iter().any(|y| (-1.3 * size..0.8 * size).contains(&(s.y - y)));
+        let behind = self.seen.iter().filter(|s| s.left > own.right - 0.1 * size && s.line != own.line);
+        let column = behind.filter(is_beside).map(|s| s.left).reduce(f64::min)?;
+        // In front of a column that is so close, as behind the number of a row, every letter
+        // would get a line of its own. Then it is better if the text runs into it.
+        let is_too_close = column - COLUMN_GAP * size < own.left + LEAST_CELL * size;
+        (!is_too_close).then_some(column)
+    }
+}
+
 /// Lines with the same left edge and spacing around `me`, from top to bottom,
-/// and the distance between them. With `is_first`, nothing above counts.
+/// and the distance between them. Only the first one can have a bullet. With
+/// `is_first`, nothing above counts.
 fn lines_around(seen: &[Seen], me: usize, size: f64, is_first: bool) -> (Vec<usize>, Option<f64>) {
     let marks = marks_of(seen);
     let closest = |i: usize, up: f64, aside: f64, fits: &dyn Fn(usize) -> bool| {
