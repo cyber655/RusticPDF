@@ -8,6 +8,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Windows opens this in a window of its own, which would close before anyone can
+# read the last message.
+if [[ $OSTYPE == @(msys|cygwin)* && -t 0 ]]; then
+  trap 'read -r -p "Press Enter to close. " || true' EXIT
+fi
+
 fail() {
   echo "$1" >&2
   exit 1
@@ -20,6 +26,12 @@ changes=$(git status --porcelain)
 $changes"
 git fetch --quiet origin main || fail "GitHub cannot be reached, nothing was changed."
 git merge-base --is-ancestor origin/main main || fail "GitHub has newer commits. Run this first: git pull"
+command -v gh > /dev/null ||
+  fail "The GitHub CLI is missing, nothing was changed. Install it from https://cli.github.com and run this again in a new window."
+if ! gh api user --silent 2> /dev/null; then
+  echo "You are not logged in to GitHub, so that comes first."
+  gh auth login --hostname github.com --git-protocol https --web || fail "The login failed, nothing was changed."
+fi
 
 old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 if [[ ! $old =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
