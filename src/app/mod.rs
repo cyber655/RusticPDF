@@ -575,11 +575,14 @@ impl App {
     pub fn undo(&mut self) {
         // Undo during a change cancels just that change.
         if self.editor.is_some() {
-            let is_unchanged = self.is_just_reopened();
+            let is_unchanged = self.is_text_unchanged();
             self.finish_text_editor(Ending::Discard);
             if !is_unchanged {
                 return;
             }
+        }
+        if self.form_editor.take().is_some_and(|e| e.has_changed()) {
+            return;
         }
         if self.undo_line() {
             return;
@@ -699,11 +702,13 @@ impl App {
         clipboard::accept_ctrl(&ctx);
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Longer shortcuts first: ⌘S would also match ⇧⌘S.
-        // While typing, undo belongs to the text field.
+        // While typing, undo belongs to the text field, as long as there is something to take back.
         let in_text = self.editor.is_some() && !self.is_just_reopened();
         let typing = in_text || self.is_typing_search() || self.form_editor.is_some();
+        let in_field = self.is_typing_search() || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
+        let has_typed = self.has_typed_text() || in_field;
         let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
-        let (save, undo, open) = (hit(&SAVE), !typing && hit(&UNDO), hit(&OPEN));
+        let (save, undo, open) = (hit(&SAVE), !has_typed && hit(&UNDO), hit(&OPEN));
         let (new, new_tab, close) = (hit(&NEW), hit(&NEW_TAB), hit(&CLOSE));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
         let find = hit(&FIND);

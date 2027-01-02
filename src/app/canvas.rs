@@ -1792,8 +1792,20 @@ impl App {
         (e.set_cursor, e.last_cursor, e.is_reopened) = (Some(cursor), cursor, true);
     }
 
+    /// Whether the text being edited has other letters than before.
+    pub(super) fn has_typed_text(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.text != e.old_text())
+    }
+
+    /// Whether text is only open for typing, without any change so far. Undo then
+    /// means what was done before. Text that was just added is a change itself.
+    pub(super) fn is_text_unchanged(&self) -> bool {
+        let is_unchanged = |e: &TextEditor| !e.is_new() && e.text == e.old_text() && e.format == Format::default();
+        self.editor.as_ref().is_some_and(is_unchanged)
+    }
+
     /// Whether the text was only opened again and nothing has happened since.
-    /// Undo then means what was done before.
+    /// Redo then means what was undone before.
     pub(super) fn is_just_reopened(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.is_reopened && !e.touched && e.format == Format::default())
     }
