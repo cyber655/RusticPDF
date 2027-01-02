@@ -187,8 +187,18 @@ jobs:
           if ($update.ExitCode -ne 0) { throw "The update ended with $($update.ExitCode)" }
           $app = Get-CimInstance Win32_Process -Filter "Name = 'RusticPDF.exe'"
           if ($app.CommandLine -notlike '*"C:\one file.pdf" "C:\two.pdf"') { throw "Wrong files: $($app.CommandLine)" }
-          Stop-Process -Id $app.ProcessId -Force
-          Wait-Process -Id $app.ProcessId -ErrorAction Ignore
+
+          # And the way a user does it while the app is open: the installer closes it.
+          $app = Get-Process -Id $app.ProcessId
+          for ($i = 0; $i -lt 60 -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
+          if ($app.MainWindowHandle -eq 0) { throw "The app has no window" }
+          $again = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=again.log" -PassThru
+          $null = $again.Handle
+          $ended = $again.WaitForExit(120000)
+          Get-Content again.log
+          if (-not $ended) { throw "The installer does not end while the app is open" }
+          if ($again.ExitCode -ne 0) { throw "The installer could not close the app: $($again.ExitCode)" }
+          if (-not $app.WaitForExit(1000)) { throw "The app is still open" }
 
           Start-Process "$folder\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
           if (Test-Path "$folder\RusticPDF.exe") { throw "The app is still there" }

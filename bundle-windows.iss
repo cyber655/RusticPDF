@@ -135,6 +135,79 @@ begin
   end;
 end;
 
+function FindWindowEx(Parent, After: HWND; ClassName: String; Title: UINT_PTR): HWND;
+external 'FindWindowExW@user32.dll stdcall';
+function GetWindowThreadProcessId(Window: HWND; var Process: DWORD): DWORD;
+external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenProcess(Access: DWORD; Inherit: BOOL; Process: DWORD): THandle;
+external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageName(Process: THandle; Flags: DWORD; Path: String; var Size: DWORD): BOOL;
+external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+external 'CloseHandle@kernel32.dll stdcall';
+
+// The program that a window belongs to. Empty if Windows does not tell.
+function ProgramOf(Window: HWND): String;
+var
+  Process, Size: DWORD;
+  Handle: THandle;
+begin
+  Result := '';
+  GetWindowThreadProcessId(Window, Process);
+  Handle := OpenProcess($1000 { PROCESS_QUERY_LIMITED_INFORMATION }, False, Process);
+  if Handle = 0 then
+    Exit;
+  Size := 1024;
+  SetLength(Result, Size);
+  if QueryFullProcessImageName(Handle, 0, Result, Size) then
+    SetLength(Result, Size)
+  else
+    Result := '';
+  CloseHandle(Handle);
+end;
+
+// Does the same as the button at the top right of each window of the app, so it
+// still asks about unsaved changes.
+procedure CloseWindows(App: String);
+var
+  Window: HWND;
+begin
+  // The name that winit gives to its windows. The app also has hidden ones, which
+  // have to stay in case the user does not want to close it.
+  Window := FindWindowEx(0, 0, 'Window Class', 0);
+  while Window <> 0 do begin
+    if CompareText(ProgramOf(Window), App) = 0 then
+      PostMessage(Window, $0010 { WM_CLOSE }, 0, 0);
+    Window := FindWindowEx(0, Window, 'Window Class', 0);
+  end;
+end;
+
+// Whether the app may be closed. Without a page that asks, only the option decides.
+function MayClose: Boolean;
+var
+  I: Integer;
+begin
+  Result := WizardForm.PreparingYesRadio.Checked;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/NOCLOSEAPPLICATIONS') = 0 then
+      Result := False;
+end;
+
+// Inno Setup would close the app with the Restart Manager of Windows right after
+// this. That always fails: the app does not know its messages, and a hidden window
+// of the graphics library never answers them.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}\RusticPDF.exe');
+  if (CurStep <> ssInstall) or not MayClose or not IsRunning(App) then
+    Exit;
+  CloseWindows(App);
+  if not WaitUntilClosed(App) then
+    Abort;
+end;
+
 // Less than 0 if this installer has a newer version than the installed one.
 function CompareInstalled: Integer;
 var
