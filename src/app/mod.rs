@@ -41,7 +41,7 @@ mod window;
 #[cfg(windows)]
 mod window_frame;
 
-use crate::document::Pdf;
+use crate::document::{MAX_UNDO, Pdf};
 use crate::edit;
 use crate::pdfium::{Engine, PasswordNeeded};
 use crate::scene::{Granularity, Scene, Selection};
@@ -73,6 +73,8 @@ pub struct OpenFile {
     opened: std::time::SystemTime,
     /// While its pictures are packed for a new file.
     saving: Option<save_as::Saving>,
+    /// Whether it was said that the oldest changes can no longer be undone.
+    knows_limit: bool,
 }
 
 impl OpenFile {
@@ -395,7 +397,7 @@ impl App {
     fn show_file(&mut self, pdf: Pdf, path: PathBuf, is_new: bool) {
         self.opened_files += 1;
         let opened = std::time::SystemTime::now();
-        self.show_in_tab(OpenFile { id: self.opened_files, pdf, path, is_new, opened, saving: None });
+        self.show_in_tab(OpenFile { id: self.opened_files, pdf, path, is_new, opened, saving: None, knows_limit: false });
         // An error may be about another file that was to be opened with this one.
         self.message.take_if(|m| m.kind != MessageKind::Error);
     }
@@ -1073,6 +1075,16 @@ impl App {
         MESSAGE_BOTTOM + height
     }
 
+    /// Say once per file that undo does not go back to the start any more. It waits for other messages.
+    fn explain_limit(&mut self) {
+        let Some(open) = self.open.as_mut().filter(|o| !o.knows_limit && o.pdf.history_is_cut()) else { return };
+        if self.message.is_none() {
+            open.knows_limit = true;
+            self.notify(format!("You can undo the last {MAX_UNDO} changes. Older ones stay in the document."));
+            self.ctx.request_repaint();
+        }
+    }
+
     fn show_message(&mut self, ui: &Ui) {
         let now = self.ctx.input(|i| i.time);
         let Some(m) = self.message.take_if(|m| m.until > now) else {
@@ -1195,6 +1207,7 @@ impl App {
         self.show_save_window();
         self.default_app_window();
         self.show_message(ui);
+        self.explain_limit();
         self.update_title();
         self.update_menu();
     }

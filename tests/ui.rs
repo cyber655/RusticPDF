@@ -1471,6 +1471,30 @@ fn empty_pages_are_added_with_the_button_below_the_list() {
 }
 
 #[test]
+fn a_message_says_once_that_old_changes_cannot_be_undone() {
+    let (mut h, pages) = open_blank("limit", &[(300, 200), (300, 200)]);
+    let turn = |h: &mut Ui, times: usize| {
+        let pdf = &mut app(h).open.as_mut().unwrap().pdf;
+        for _ in 0..times {
+            pdf.rotate_pages(&pages.iter().copied().collect(), 90);
+            assert!(pdf.commit("turn"));
+        }
+        settle(h);
+    };
+    let is_shown = |h: &mut Ui| app(h).message_text().is_some_and(|m| m.starts_with("You can undo the last 200 changes."));
+    turn(&mut h, 200);
+    assert!(!is_shown(&mut h));
+    turn(&mut h, 1);
+    assert!(is_shown(&mut h));
+    let end = h.ctx.input(|i| i.time) + 6.0;
+    while h.ctx.input(|i| i.time) < end {
+        h.step();
+    }
+    turn(&mut h, 1);
+    assert!(!is_shown(&mut h));
+}
+
+#[test]
 fn a_page_that_is_undone_is_no_longer_selected() {
     use egui_kittest::kittest::NodeT;
     let (mut h, old) = open_blank("undone_page", &[(595, 842)]);

@@ -252,7 +252,8 @@ pub(crate) struct Parcel {
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 /// Our own entry in pages that were made for text from the page before.
 const CONTINUES: &[u8] = b"PdfEditor_Continues";
-const MAX_UNDO: usize = 200;
+/// How many changes can be undone. After that, the oldest ones are only kept in the document.
+pub const MAX_UNDO: usize = 200;
 /// In place of the saved revision. No change ever gets this number.
 const NEVER_SAVED: u64 = u64::MAX;
 
