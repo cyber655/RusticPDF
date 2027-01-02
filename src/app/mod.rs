@@ -352,8 +352,11 @@ impl App {
     }
 
     fn error(&mut self, e: anyhow::Error) {
-        let until = self.ctx.input(|i| i.time) + 12.0;
-        self.message = Some(Message { text: format!("{e:#}"), kind: MessageKind::Error, until });
+        let text = format!("{e:#}");
+        // Long ones take longer to read.
+        let seconds = (4.0 + 0.04 * text.chars().count() as f64).min(12.0);
+        let until = self.ctx.input(|i| i.time) + seconds;
+        self.message = Some(Message { text, kind: MessageKind::Error, until });
     }
 
     pub fn message_text(&self) -> Option<&str> {
