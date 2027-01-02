@@ -28,6 +28,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
 MinVersion=10.0
+; Otherwise it says that it opens the editor again, which only the last page offers.
+RestartApplications=no
 ; Everything goes into the folder of the user. Another one can be given with /DIR=.
 DisableDirPage=yes
 ; Only asks if Windows is in neither of the two languages.
