@@ -57,6 +57,8 @@ const RULE_THICKNESS: f64 = 0.2;
 const RULE_TURN: f64 = 0.05;
 /// If letters go on that far behind the end of a line, only a part of a word was read.
 const GOES_ON: f64 = 0.7;
+/// Other text is next to a line if it is that close to one of its ends.
+const BESIDE: f64 = 0.6;
 /// If the letters start or end that far inside of where the line was read, some are missing. In a
 /// short line, that counts sooner. They would stay in the picture next to the new text.
 const MISSING: f64 = 0.8;
@@ -288,7 +290,11 @@ pub struct Shown {
 /// `backdrop`, that goes, if possible.
 pub fn trace_page(shown: &Shown, read: Vec<ocr::Line>, backdrop: Option<Backdrop>, fonts: &mut SystemFonts) -> TracedPage {
     let mut faces = Face::load(fonts);
-    let lines: Vec<Option<Rough>> = read.iter().map(Rough::of_read).collect();
+    let mut lines: Vec<Option<Rough>> = read.iter().map(Rough::of_read).collect();
+    for i in 0..lines.len() {
+        let touches = lines[i].as_ref().map(|l| l.touches(lines.iter().flatten()));
+        lines[i].iter_mut().zip(touches).for_each(|(l, touches)| l.touches = touches);
+    }
     let tilt = tilt_of(lines.iter().flatten());
     let measure = |fonts: &SystemFonts, faces: &[Face]| -> Vec<Option<Measured>> {
         lines.iter().map(|l| Measured::new(shown, l.as_ref()?, tilt, fonts, faces).ok()).collect()
@@ -346,7 +352,7 @@ fn use_normal_spaces(lines: &mut [TracedLine]) {
 /// Make text of a single recognized line, see [`Scene::scanned_lines`], however
 /// different it looks. Nothing is on the page yet.
 pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) -> Result<TracedLine> {
-    let own = Rough::of_line(scene, &scene.scanned_lines[line]);
+    let mut own = Rough::of_line(scene, &scene.scanned_lines[line]);
     ensure!(!own.words.is_empty(), "There is no text here");
     let middle = scene.scanned_lines[line].quad();
     let scale = sharpness(pdf, scene, Some(crate::geom::quad_center(&middle)));
@@ -354,6 +360,7 @@ pub fn trace_line(pdf: &mut Pdf, scene: &Scene, line: usize, engine: &Engine) ->
     let (scanned, real) = (rough(&scene.scanned_lines), rough(&scene.lines));
     // Long lines of the scan may all have become real text by now.
     let tilt = tilt_of(scanned.iter().filter(|l| l.is_long())).or_else(|| tilt_of(scanned.iter().chain(&real)));
+    own.touches = own.touches(scanned.iter().chain(&real));
     let area = own.around(scale);
     let (page_w, page_h) = scene.page_box.size();
     let (left, top) = (area.x0.floor().max(0.0), area.y0.floor().max(0.0));
@@ -609,6 +616,9 @@ struct Rough {
     frame: Affine,
     length: f64,
     size: f64,
+    /// Whether other text is that close to its start and its end that its letters could be
+    /// taken for some of this line, as in narrow columns of a table.
+    touches: [bool; 2],
 }
 
 /// Whether a word is only a sign like "■" or "☐", but no bullet. That is what a small
@@ -629,18 +639,29 @@ impl Rough {
         let words: Vec<ocr::Word> = line.words.iter().filter(is_text).cloned().collect();
         let line = ocr::Line { words, ..*line };
         let (frame, length, size) = super::place_of(&line)?;
-        Some(Rough { words: line.words.into_iter().map(|w| w.text).collect(), frame, length, size })
+        Some(Rough { words: line.words.into_iter().map(|w| w.text).collect(), frame, length, size, touches: [false; 2] })
     }
 
     fn of_line(scene: &Scene, l: &Line) -> Rough {
         let (x0, x1) = l.extent(&(0..l.units.len()));
         let text: String = l.units.iter().map(|u| &u.text[..]).collect();
         let frame = Affine::translate(x0, 0.0).then(&l.frame).then(&scene.page_box.to_view());
-        Rough { words: text.split_whitespace().filter(|w| !is_sign(w)).map(str::to_string).collect(), frame, length: x1 - x0, size: l.size }
+        Rough { words: text.split_whitespace().filter(|w| !is_sign(w)).map(str::to_string).collect(), frame, length: x1 - x0, size: l.size, touches: [false; 2] }
     }
 
     fn is_long(&self) -> bool {
         self.length > LONG * self.size
+    }
+
+    /// See [`Rough::touches`]. The line itself may be among the others.
+    fn touches<'a>(&self, others: impl Iterator<Item = &'a Rough>) -> [bool; 2] {
+        let Some(inverse) = self.frame.invert() else { return [false; 2] };
+        let is_near = |(x, y): Point, end: f64| (x - end).abs() < BESIDE * self.size && y.abs() < 0.5 * self.size;
+        others.fold([false; 2], |[start, end], o| {
+            let [from, to] = [0.0, o.length].map(|x| inverse.apply(o.frame.apply((x, 0.0))));
+            let middle = (from.0 + to.0) / 2.0;
+            [start || middle < 0.0 && is_near(to, 0.0), end || middle > self.length && is_near(from, self.length)]
+        })
     }
 
     /// What has to be looked at, in pixels of the page.
@@ -729,6 +750,9 @@ impl Measured {
         let frame = Affine::scale(1.0 / scale, 1.0 / scale).then(&direction).then(&Affine::scale(scale, scale));
         let frame = frame.then(&Affine::translate(-(left as f64), -(top as f64)));
         let (length, size) = (line.length * scale, line.size * scale);
+        for (_, end) in line.touches.iter().zip([0.0, length]).filter(|(touches, _)| **touches) {
+            strip.end_at_gap(&frame, end, length, size);
+        }
         // The size and place are only known well enough after a first look. Without
         // them, letters of the line above would be taken for a part of this one.
         let look = |strip: &mut Strip| -> Result<(Letters, Option<Fit>)> {
@@ -1211,9 +1235,34 @@ impl Strip {
                 next.extend(self.neighbors(i).filter(|n| !closed[*n] && !beyond[*n]));
             }
         }
-        self.beyond = self.grown(&beyond, stroke);
+        // What was left out before stays so.
+        self.beyond = self.grown(&beyond, stroke).iter().zip(&self.beyond).map(|(a, b)| a | b).collect();
         self.paper = vec![light; solid.len()];
         self.box_color = Some(color);
+    }
+
+    /// Leave out the other text that starts or ends next to one `end` of a line. It was only
+    /// read roughly where that is, but there is a gap between them.
+    fn end_at_gap(&mut self, frame: &Affine, end: f64, length: f64, size: f64) {
+        let Some(inverse) = frame.invert() else { return };
+        let places: Vec<Point> = (0..self.light.len()).map(|i| inverse.apply(self.middle(i))).collect();
+        let first = end - BESIDE * size;
+        let mut ink = vec![0.0f32; (2.0 * BESIDE * size) as usize + 1];
+        for (i, (x, y)) in places.iter().enumerate() {
+            if *x >= first && (0.0..0.75 * size).contains(y) && let Some(sum) = ink.get_mut((x - first) as usize) {
+                *sum += (self.paper[i] - self.light[i]).abs();
+            }
+        }
+        let (least, most) = ink.iter().fold((f32::MAX, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        let columns: Vec<usize> = (0..ink.len()).collect();
+        let is_empty = |i: &usize| ink[*i] <= least + 0.15 * (most - least);
+        let gaps = columns.chunk_by(|a, b| is_empty(a) == is_empty(b)).filter(|gap| is_empty(&gap[0]));
+        let Some(gap) = gaps.max_by_key(|gap| gap.len()) else { return };
+        let middle = first + (gap[0] + gap[gap.len() - 1] + 1) as f64 / 2.0;
+        let is_start = end < length / 2.0;
+        for (beyond, (x, _)) in self.beyond.iter_mut().zip(places) {
+            *beyond |= if is_start { x < middle } else { x > middle };
+        }
     }
 
     /// Take some ink for something else than letters.
