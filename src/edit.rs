@@ -2174,8 +2174,9 @@ fn write_plan(
             scene.page
         } else {
             let page = pdf.add_page(before, PageSize::Same);
-            let resources = redact::without_unused(pdf, &transfer.data, transfer.resources);
-            let mut st = Stream::new(Dictionary::new(), transfer.data);
+            let data = redact::without_idle_fonts(transfer.data);
+            let resources = redact::without_unused(pdf, &data, transfer.resources);
+            let mut st = Stream::new(Dictionary::new(), data);
             let _ = st.compress();
             let content = pdf.add(st);
             let mut dict = pdf.page_dict(page).clone();
@@ -2812,6 +2813,7 @@ fn write_page(pdf: &mut Pdf, scene: &Scene, data: Vec<u8>, resources: Dictionary
         // The page is written as a whole, without the missing part.
         bail!("A part of this page is damaged and would get lost, so the page cannot be edited");
     }
+    let data = redact::without_idle_fonts(data);
     let resources = redact::without_unused(pdf, &data, resources);
     let mut st = Stream::new(Dictionary::new(), data);
     let _ = st.compress();
@@ -2870,6 +2872,7 @@ fn assemble(pdf: &mut Pdf, scene: &Scene, mut edits: StreamEdits, content: Conte
         for key in [&b"Filter"[..], b"DecodeParms", b"Length"] {
             dict.remove(key);
         }
+        let data = redact::without_idle_fonts(data);
         dict.set("Resources", redact::without_unused(pdf, &data, resources));
         if let Some(reach) = &edit.reach {
             grow_box(pdf, &mut dict, ctx, reach);

@@ -694,6 +694,30 @@ fn shared_form_changes_only_on_the_edited_page() {
     assert_eq!(diff(&saved, 1, &second, &shot(&saved, 1), &[]), 0);
 }
 
+/// The font of a letter that was typed and deleted again used to stay in the file. After
+/// opening it once more, the next letter brought another one.
+#[test]
+fn fonts_of_deleted_letters_do_not_pile_up() {
+    let fonts = |pdf: &Pdf| {
+        let has_file = |o: &&lopdf::Object| o.as_dict().is_ok_and(|d| d.has(b"FontFile2"));
+        pdf.doc.objects.values().filter(has_file).count()
+    };
+    let mut pdf = open(&build(helvetica(), None, &["BT /F 20 Tf 10 100 Td (Company) Tj ET"]));
+    // This one stays.
+    replace(&mut pdf, 0, "Company", "Company Ж");
+    for _ in 0..4 {
+        pdf = open(&pdf.to_bytes().unwrap());
+        replace(&mut pdf, 0, "Company", "Company Ω");
+        pdf = open(&pdf.to_bytes().unwrap());
+        assert_eq!(fonts(&pdf), 2);
+        assert_eq!(lines(&scene(&pdf, 0)), ["Company Ω Ж"]);
+        replace(&mut pdf, 0, "Company Ω", "Company");
+        pdf = open(&pdf.to_bytes().unwrap());
+        assert_eq!(fonts(&pdf), 1);
+        assert_eq!(lines(&scene(&pdf, 0)), ["Company Ж"]);
+    }
+}
+
 /// Every change makes a copy of a form and leaves out pictures that were deleted. Saving again
 /// and again used to make the file larger each time, because the old ones stayed in it.
 #[test]

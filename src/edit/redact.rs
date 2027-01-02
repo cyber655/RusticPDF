@@ -664,6 +664,50 @@ pub(super) fn without_unused(pdf: &Pdf, data: &[u8], resources: Dictionary) -> D
     out
 }
 
+/// Content that no longer names fonts for added text if nothing is written in them, such as
+/// after deleting what was typed. Else, they would stay in the file for good, and each time it
+/// is opened and changed again, there could be another one.
+pub(super) fn without_idle_fonts(mut data: Vec<u8>) -> Vec<u8> {
+    let ops = parse(&data);
+    let is_text = |t: &Token| matches!(t, Token::Str(s) if !s.is_empty());
+    // Where the current font was set, also for the states that were put aside.
+    let (mut current, mut states) = (None, vec![]);
+    let mut live = HashSet::new();
+    for (i, op) in ops.iter().enumerate() {
+        let writes = match &op.name[..] {
+            b"Tf" => {
+                current = Some(i);
+                false
+            }
+            b"q" => {
+                states.push(current);
+                false
+            }
+            b"Q" => {
+                current = states.pop().unwrap_or(current);
+                false
+            }
+            b"Tj" | b"'" | b"\"" => op.args.iter().any(is_text),
+            b"TJ" => op.args.iter().any(|t| matches!(t, Token::Array(a) if a.iter().any(is_text))),
+            // A form begins with the font of its surroundings.
+            b"Do" => true,
+            _ => false,
+        };
+        live.extend(current.filter(|_| writes));
+    }
+    let added = |i: usize| ops[i].name_arg().filter(|n| ops[i].name == b"Tf" && n.starts_with(b"EdF"));
+    let kept: HashSet<&[u8]> = live.iter().filter_map(|i| added(*i)).collect();
+    // The size still counts for gaps, so only the name changes, to that of a font which stays.
+    let Some(other) = kept.iter().min() else { return data };
+    let idle = (0..ops.len()).rev().filter_map(|i| Some((&ops[i], added(i)?))).filter(|(_, name)| !kept.contains(name));
+    for (op, name) in idle {
+        let Some(at) = data[op.range.clone()].windows(name.len()).position(|w| w == name) else { continue };
+        let start = op.range.start + at;
+        data.splice(start..start + name.len(), other.iter().copied());
+    }
+    data
+}
+
 /// The resources that some content uses, with those of forms that have none of their own and
 /// use the ones of their surroundings.
 fn all_used(pdf: &Pdf, data: &[u8], resources: &Dictionary) -> HashSet<(&'static str, Vec<u8>)> {
