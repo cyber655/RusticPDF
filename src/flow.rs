@@ -2,6 +2,7 @@
 //! width of a column and the lines of a paragraph have to be guessed from how
 //! the text is laid out.
 
+use crate::addresses;
 use crate::font::UNKNOWN;
 use crate::geom::{Affine, Point};
 use crate::scene::{Line, Place, Rgb, Scene, Unit};
@@ -524,8 +525,14 @@ fn is_bullet(word: &str) -> bool {
 
 const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
 
+/// Whether a mail address was too long for the upper line and ends in the lower one.
+fn is_divided_address(scene: &Scene, upper: usize, lower: usize) -> bool {
+    let text = |line: usize| scene.text(line, 0..scene.lines[line].units.len());
+    looks_alike(scene, upper, lower) && addresses::goes_on(&text(upper), &text(lower))
+}
+
 fn join(scene: &Scene, upper: usize, lower: usize) -> Join {
-    if scene.continues_word(lower) {
+    if scene.continues_word(lower) || is_divided_address(scene, upper, lower) {
         return Join::Compound;
     }
     let text = |i: usize| scene.text(i, 0..scene.lines[i].units.len());
@@ -1923,7 +1930,18 @@ impl<'a> Surroundings<'a> {
         // Rows end at the same edge without being full.
         let can_be_text = |l: &Seen| (self.is_wide() || has_letters(self.scene, l.line)) && !self.is_row(l);
         let is_full = self.is_full(upper, lower, self.right) && can_be_text(upper) && can_be_text(lower);
-        lower.breaks == 0 && (is_full || self.is_unfinished(upper, lower))
+        lower.breaks == 0 && (is_full || self.is_unfinished(upper, lower)) && !self.are_entries(upper, lower)
+    }
+
+    /// Whether these are two mail addresses. Each one is a text of its own.
+    fn are_entries(&self, upper: &Seen, lower: &Seen) -> bool {
+        let text = |l: &Seen| self.scene.text(l.line, 0..self.scene.lines[l.line].units.len());
+        addresses::are_entries(&text(upper), &text(lower))
+    }
+
+    /// Whether the lower line begins in the middle of a word.
+    fn continues_word(&self, upper: &Seen, lower: &Seen) -> bool {
+        self.scene.continues_word(lower.line) || !self.is_far() && is_divided_address(self.scene, upper.line, lower.line)
     }
 
     /// Whether a sentence clearly goes on, although the line is not quite full.
@@ -1990,7 +2008,7 @@ impl<'a> Surroundings<'a> {
             (a, b) => return a == b,
         }
         // Lines that were typed below each other also belong together.
-        let is_same_word = !self.is_row(upper) && self.scene.continues_word(lower.line);
+        let is_same_word = !self.is_row(upper) && self.continues_word(upper, lower);
         let is_in_paragraph = || self.is_paragraph && (self.is_wrapped(upper, lower) || self.is_broken(upper, lower));
         lower.breaks > 0 || is_same_word || is_in_paragraph() || self.is_stacked(upper, lower)
     }
@@ -2005,7 +2023,7 @@ impl<'a> Surroundings<'a> {
             let is_short = ends_sentence(self.scene, upper.line) || self.length(upper) < 0.7 * self.width();
             self.is_stacked(upper, lower) || !self.is_wrapped(upper, lower) && is_short
         };
-        if lower.text_box.is_some() || self.scene.continues_word(lower.line) || !ends_early() {
+        if lower.text_box.is_some() || self.continues_word(upper, lower) || !ends_early() {
             join(self.scene, upper.line, lower.line)
         } else {
             Join::Broken(1)

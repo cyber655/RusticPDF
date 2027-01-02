@@ -82,6 +82,31 @@ fn mails(word: &str) -> Vec<Found> {
     word.match_indices('@').filter_map(mail).collect()
 }
 
+/// Endings of mail addresses that begin like a shorter one, such as ".co".
+const LONG_ENDINGS: [&str; 5] = ["com", "info", "net", "org", "edu"];
+
+/// Whether a mail address at the end of a line only is complete with the word the next
+/// line begins with. In a narrow cell of a table, it is divided without a hyphen.
+pub fn goes_on(upper: &str, lower: &str) -> bool {
+    let (Some(start), Some(rest)) = (upper.split_whitespace().next_back(), lower.split_whitespace().next()) else { return false };
+    let whole = format!("{start}{rest}");
+    let found = mails(&whole);
+    let [(place, _)] = &found[..] else { return false };
+    if start.matches('@').count() != 1 || place.end <= start.len() {
+        return false;
+    }
+    let ending = |address: &str| address.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let is_cut_off = || ending(start).len() < ending(&whole[..place.end]).len() && LONG_ENDINGS.contains(&&ending(&whole[..place.end])[..]);
+    mails(start).is_empty() || !rest.contains('.') && is_cut_off()
+}
+
+/// Whether two lines begin with a mail address each, and the upper one is nothing else.
+/// Such lines are entries of a list or a table, even if they are equally long.
+pub fn are_entries(upper: &str, lower: &str) -> bool {
+    let is_single = upper.split_whitespace().count() == 1;
+    is_single && upper.contains('@') && lower.split_whitespace().next().is_some_and(|w| w.contains('@'))
+}
+
 /// Whether a computer can have this name.
 fn is_name(host: &str) -> bool {
     host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)))
@@ -95,7 +120,7 @@ fn has_ending(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::find_all;
+    use super::{are_entries, find_all, goes_on};
 
     #[test]
     fn addresses_are_found_in_sentences() {
@@ -114,6 +139,23 @@ mod tests {
             assert_eq!((&line[place.clone()], &whole[..]), (written, address));
         }
         assert_eq!(find_all("jane@example.com,john@example.com or www.example.com").len(), 3);
+    }
+
+    #[test]
+    fn divided_mail_addresses_are_recognized() {
+        for (upper, lower) in [
+            ("JANE.DOE@EXAMP", "LE.COM"), ("jane@example.", "com"), ("Mail: jane@example.co", "m or by phone"), ("jane@", "example.com"),
+        ] {
+            assert!(goes_on(upper, lower), "{upper} {lower}");
+        }
+        for (upper, lower) in [
+            ("jane@example.com", "Berlin"), ("jane@example.com", "john@example.com"), ("jane@example.de", "m"), ("jane@home", "Berlin"),
+            ("jane@example.co", "Main St."), ("Jane", "jane@example.com"), ("", ""),
+        ] {
+            assert!(!goes_on(upper, lower), "{upper} {lower}");
+        }
+        assert!(are_entries("jane@example.com", "john@example.com"));
+        assert!(!are_entries("To: jane@example.com,", "john@example.com") && !are_entries("jane@example.com", "Berlin"));
     }
 
     #[test]

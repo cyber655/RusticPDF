@@ -1391,6 +1391,38 @@ fn lines_are_one_text_if_nothing_sets_them_apart() {
 }
 
 #[test]
+fn a_mail_address_in_a_table_is_one_word_in_its_own_cell() {
+    use rusticpdf::flow::{Flow, change, joined, paragraph};
+    let rows = [
+        (20.0, 260.0, "", "1"), (50.0, 260.0, "", "JANE.DOE@EXAMP"), (190.0, 260.0, "", "Sales"),
+        (50.0, 248.0, "", "LE.COM"),
+        (20.0, 232.0, "", "2"), (50.0, 232.0, "", "JOHN.DOE@EXA.COM"), (190.0, 232.0, "", "Sales"),
+        (20.0, 216.0, "", "3"), (50.0, 216.0, "", "JACK.DOE@EXA.COM"), (190.0, 216.0, "", "Sales"),
+    ];
+    let mut pdf = open(&placed(&rows));
+    let s = scene(&pdf, 0);
+    let at = |s: &Scene, text: &str| lines(s).iter().position(|l| l.trim() == text).unwrap_or_else(|| panic!("{text}: {:?}", lines(s)));
+    for text in ["JOHN.DOE@EXA.COM", "JACK.DOE@EXA.COM"] {
+        assert_eq!(paragraph(&s, at(&s, text)), [at(&s, text)]);
+    }
+    let first = at(&s, "JANE.DOE@EXAMP");
+    assert_eq!(paragraph(&s, first), [first, at(&s, "LE.COM")]);
+    assert_eq!(paragraph(&s, at(&s, "LE.COM")), [first, at(&s, "LE.COM")]);
+    // What is typed pushes the rest into the second line, and nothing is on top of it.
+    let flow = Flow::whole(&s, &paragraph(&s, first));
+    let mut segments = flow.segments(&s);
+    assert_eq!(joined(&segments), "JANE.DOE@EXAMPLE.COM");
+    change(&mut segments, "JANE.DOE@EXAMPPPPPLE.COM");
+    edit::retype(&mut pdf, &s, &flow, &segments, &edit::Format::default(), None).unwrap();
+    assert!(pdf.commit("text"));
+    let s = scene(&pdf, 0);
+    let own: Vec<String> = s.paragraph(s.lines.iter().position(|l| (l.frame.e - 50.0).abs() < 0.1 && l.frame.f > 259.0).unwrap())
+        .into_iter().map(|l| lines(&s)[l].clone()).collect();
+    assert_eq!((own.len(), &own.concat()[..]), (2, "JANE.DOE@EXAMPPPPPLE.COM"));
+    assert_eq!(s.lines.len(), rows.len());
+}
+
+#[test]
 fn text_may_get_as_wide_as_what_is_around_it_allows() {
     use rusticpdf::flow::Flow;
     let long = "Some text that was wrapped at the edge of a column";
