@@ -1833,6 +1833,71 @@ fn has_letters(scene: &Scene, line: usize) -> bool {
     scene.lines[line].units.iter().any(|u| u.text.contains(char::is_alphabetic))
 }
 
+/// The rows of a table, seen from one of its columns. The first column shows where they
+/// begin: below that, the other cells can have more lines.
+struct Rows {
+    /// Baselines of the first line of every row, from top to bottom.
+    starts: Vec<f64>,
+    /// Baselines of the lines in the own column.
+    own: Vec<f64>,
+    size: f64,
+}
+
+impl Rows {
+    /// Returns nothing if this is not clearly a table: it needs three rows, and three
+    /// columns with a narrow one in front. Other text can have columns, too.
+    fn around(scene: &Scene, seen: &[Seen], me: &Seen, size: f64) -> Option<Rows> {
+        let is_own = |l: &&Seen| (l.left - me.left).abs() < 0.6 * size;
+        let own: Vec<f64> = seen.iter().filter(is_own).map(|l| l.y).collect();
+        let mut before: Vec<&Seen> = seen.iter().filter(|l| l.right < me.left && l.left < me.left - size).collect();
+        before.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let is_narrow = |column: &&[&Seen]| {
+            let narrow = column.iter().filter(|l| l.right - l.left < 12.0 * size).count();
+            narrow >= 3 && 5 * narrow >= 4 * column.len()
+        };
+        let mut column = before.chunk_by(|a, b| b.left - a.left < 0.3 * size).find(is_narrow)?.to_vec();
+        column.sort_by(|a, b| b.y.total_cmp(&a.y));
+        // Text in the first column can be wrapped as well, but the number of a row is not.
+        let is_number = |l: &Seen| {
+            let text = scene.text(l.line, 0..scene.lines[l.line].units.len());
+            text.trim().trim_end_matches(['.', ')']).parse::<u32>().is_ok()
+        };
+        let is_start = |i: &usize| *i == 0 || column[i - 1].y - column[*i].y > 1.35 * size || is_number(column[*i]);
+        let starts: Vec<f64> = (0..column.len()).filter(is_start).map(|i| column[i].y).collect();
+        let rows = Rows { starts, own, size };
+        let has_third = |y: f64| seen.iter().any(|l| rows.is_at(l.y, y) && !is_own(&l) && l.left > column[0].left + size);
+        let full = rows.starts.iter().filter(|y| rows.has_own(**y) && has_third(**y)).count();
+        (full >= 3).then_some(rows)
+    }
+
+    fn is_at(&self, a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.5 * self.size
+    }
+
+    fn has_own(&self, y: f64) -> bool {
+        self.own.iter().any(|own| self.is_at(*own, y))
+    }
+
+    /// The number of the row at this height, or 0 above the table.
+    fn row_at(&self, y: f64) -> usize {
+        self.starts.iter().filter(|start| **start > y - 0.5 * self.size).count()
+    }
+
+    /// Whether two lines are in one cell. Its text has to begin at the top of the row: in
+    /// the middle, the first column does not show where the row begins.
+    fn is_one_cell(&self, upper: &Seen, lower: &Seen) -> bool {
+        let row = self.row_at(lower.y);
+        let is_same = row > 0 && row == self.row_at(upper.y);
+        is_same && upper.y - lower.y < CLOSE * self.size && self.has_own(self.starts[row - 1])
+    }
+
+    /// Whether the lower line is in another row, and text begins at the top of both.
+    fn are_apart(&self, upper: &Seen, lower: &Seen) -> bool {
+        let row = self.row_at(lower.y);
+        row != self.row_at(upper.y) && self.is_at(self.starts[row - 1], lower.y)
+    }
+}
+
 /// The lines around one that could be one text with it, going by their left edge
 /// and spacing. In what follows, `upper` and `lower` are two of them next to each
 /// other.
@@ -1853,6 +1918,8 @@ struct Surroundings<'a> {
     right: f64,
     /// They show that text was wrapped here.
     is_paragraph: bool,
+    /// If they are in a table.
+    rows: Option<Rows>,
 }
 
 impl<'a> Surroundings<'a> {
@@ -1866,10 +1933,21 @@ impl<'a> Surroundings<'a> {
                 (lines, leading) = (below, gap);
             }
         }
-        let lines: Vec<&Seen> = lines.into_iter().map(|i| &seen[i]).collect();
+        let mut lines: Vec<&Seen> = lines.into_iter().map(|i| &seen[i]).collect();
+        let rows = if lines.len() > 1 { Rows::around(scene, seen, own, size) } else { None };
+        if let Some(rows) = &rows {
+            // Only the own cell, and what was typed there.
+            let is_apart = |w: &[&Seen]| w[1].breaks == 0 && !scene.continues_word(w[1].line) && rows.are_apart(w[0], w[1]);
+            let cells = lines.chunk_by(|a, b| !is_apart(&[*a, *b]));
+            let cell = cells.into_iter().find(|c| c.iter().any(|l| l.line == own.line)).map(<[_]>::to_vec);
+            lines = cell.unwrap_or(lines);
+            if lines.len() == 1 {
+                leading = None;
+            }
+        }
         let left = lines.iter().map(|l| l.left).fold(f64::MAX, f64::min);
         let right = lines.iter().map(|l| l.right).fold(f64::MIN, f64::max);
-        let mut around = Surroundings { scene, seen, own, lines, leading, size, space, left, right, is_paragraph: false };
+        let mut around = Surroundings { scene, seen, own, lines, leading, size, space, left, right, is_paragraph: false, rows };
         around.is_paragraph = around.lines.windows(2).any(|w| around.shows_paragraph(w[0], w[1]));
         around
     }
@@ -2010,7 +2088,8 @@ impl<'a> Surroundings<'a> {
         // Lines that were typed below each other also belong together.
         let is_same_word = !self.is_row(upper) && self.continues_word(upper, lower);
         let is_in_paragraph = || self.is_paragraph && (self.is_wrapped(upper, lower) || self.is_broken(upper, lower));
-        lower.breaks > 0 || is_same_word || is_in_paragraph() || self.is_stacked(upper, lower)
+        let is_one_cell = || self.rows.as_ref().is_some_and(|r| r.is_one_cell(upper, lower)) && !self.are_entries(upper, lower);
+        lower.breaks > 0 || is_same_word || is_one_cell() || is_in_paragraph() || self.is_stacked(upper, lower)
     }
 
     /// How a line goes on in the next one of the same text.

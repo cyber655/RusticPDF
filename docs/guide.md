@@ -57,7 +57,8 @@ after the pages selected there, or else after the one in view. A right-click in 
 **Typing.** The box around a text gets wider while you type, up to the margin or the next column. After that, the text
 continues on the next line. A word that is longer than a line is divided. Selected by paragraph (the default), the whole
 paragraph is one text box, and words also move up again when there is room.
-In a table, every row is a text of its own, and its other columns stay where they are. Text that does not fit into its cell
+In a table, every row is a text of its own, and its other columns stay where they are. Lines in one cell belong together if
+a narrow first column, such as with numbers, shows where the rows begin. Text that does not fit into its cell
 continues below in the same cell, and the rows below move down. Only a long number pushes the next column along.
 
 **Text boxes.** Pull the left or right side of the frame to make a text narrower or wider, and a corner to make the letters

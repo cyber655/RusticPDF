@@ -1423,6 +1423,32 @@ fn a_mail_address_in_a_table_is_one_word_in_its_own_cell() {
 }
 
 #[test]
+fn every_cell_of_a_table_is_a_text_of_its_own() {
+    use rusticpdf::flow::{BREAK, Flow, joined, paragraph};
+    // The rows begin where the first column has text. Their distance says nothing.
+    let rows = [
+        (20.0, 275.0, "", "No."), (50.0, 275.0, "", "Task"), (190.0, 275.0, "", "Team"),
+        (20.0, 260.0, "", "1"), (50.0, 260.0, "", "Water all the plants"), (190.0, 260.0, "", "House and"),
+        (50.0, 247.0, "", "in the garden"), (190.0, 247.0, "", "garden"),
+        (20.0, 232.0, "", "2"), (50.0, 232.0, "", "Clean the windows of"), (190.0, 232.0, "", "House"),
+        (50.0, 219.0, "", "the kitchen"),
+        (20.0, 204.0, "", "3"), (50.0, 204.0, "", "Paint the long fence"), (190.0, 204.0, "", "Garden"),
+        (20.0, 189.0, "", "4"), (50.0, 189.0, "", "Repair the old bench"), (190.0, 189.0, "", "Garden"),
+    ];
+    let s = scene(&open(&placed(&rows)), 0);
+    let wanted = [
+        ("Task", "Task"), ("Water", "Water all the plants in the garden"), ("in the garden", "Water all the plants in the garden"),
+        ("House and", "House and garden"), ("Clean", "Clean the windows of the kitchen"), ("the kitchen", "Clean the windows of the kitchen"),
+        ("Paint", "Paint the long fence"), ("Repair", "Repair the old bench"),
+    ];
+    for (start, text) in wanted {
+        let line = lines(&s).iter().position(|l| l.starts_with(start)).unwrap();
+        let flow = Flow::whole(&s, &paragraph(&s, line));
+        assert_eq!(joined(&flow.segments(&s)).replace(BREAK, "|"), text, "{start}");
+    }
+}
+
+#[test]
 fn text_may_get_as_wide_as_what_is_around_it_allows() {
     use rusticpdf::flow::Flow;
     let long = "Some text that was wrapped at the edge of a column";
