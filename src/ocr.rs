@@ -194,7 +194,7 @@ impl Reader {
             }
         }
         let lines = lines.into_iter().flatten().filter(|l| l.confidence >= MIN_CONFIDENCE).collect();
-        Ok(sort_for_reading(lines))
+        Ok(sort_for_reading(divided_at_columns(lines)))
     }
 
     /// What each of the strips says.
@@ -456,6 +456,35 @@ fn sort_for_reading(mut lines: Vec<Line>) -> Vec<Line> {
         }
     }
     columns.into_iter().flatten().collect()
+}
+
+/// Cells of a table can be so close to each other that they were read as one line. The
+/// lines above and below show where the next column starts.
+fn divided_at_columns(lines: Vec<Line>) -> Vec<Line> {
+    let start = |l: &Line| l.words[0].start;
+    let is_beside = |a: &Line, b: &Line| (start(a).1 - start(b).1).abs() < 0.5 * a.height.min(b.height);
+    // Only what has text in front of it is in a column of a table.
+    let has_text_before = |l: &&Line| lines.iter().any(|o| is_beside(o, l) && start(o).0 < start(l).0 - l.height);
+    let cells: Vec<(Point, f64)> = lines.iter().filter(has_text_before).map(|l| (start(l), l.height)).collect();
+    let starts_column = |line: &Line, (x, y): Point| {
+        let is_near = |((cell_x, cell_y), height): &(Point, f64), down: f64| {
+            let is_alike = (height / line.height - 1.0).abs() < 0.5;
+            let distance = (cell_y - y) * down / line.height;
+            is_alike && (cell_x - x).abs() < 0.25 * line.height && (0.5..6.0).contains(&distance)
+        };
+        // A title above two columns has nothing like that on one of its sides.
+        [1.0, -1.0].iter().all(|down| cells.iter().any(|cell| is_near(cell, *down)))
+    };
+    let places = |line: &Line| (1..line.words.len()).filter(|i| starts_column(line, line.words[*i].start)).collect::<Vec<_>>();
+    let all: Vec<Vec<usize>> = lines.iter().map(places).collect();
+    let mut out = vec![];
+    for (mut line, places) in lines.into_iter().zip(all) {
+        for at in places.into_iter().rev() {
+            out.push(Line { words: line.words.split_off(at), ..line });
+        }
+        out.push(line);
+    }
+    out
 }
 
 impl Line {
@@ -872,7 +901,7 @@ impl Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gray, Letter, Line, Strip, Word, certainty_of, whiten, without_doubtful_signs, words_of};
+    use super::{Gray, Letter, Line, Strip, Word, certainty_of, divided_at_columns, sort_for_reading, whiten, without_doubtful_signs, words_of};
 
     #[test]
     fn only_unclear_letters_and_digits_make_a_word_unclear() {
@@ -946,6 +975,24 @@ mod tests {
         };
         assert!(is_number("8", 0.9) && is_number("12", 0.9) && is_number("3)", 0.9));
         assert!(!is_number("8", 0.5) && !is_number("•", 1.0) && !is_number(")", 1.0) && !is_number("3⁰", 1.0) && !is_number("2025", 1.0));
+    }
+
+    #[test]
+    fn cells_that_touch_are_divided_where_the_next_column_starts() {
+        let line = |y: f64, words: &[(f64, &str)]| {
+            let word = |(x, text): &(f64, &str)| Word { text: (*text).into(), start: (*x, y), end: (x + 30.0, y), certainty: 1.0 };
+            Line { words: words.iter().map(word).collect(), height: 10.0, confidence: 1.0 }
+        };
+        let texts = |lines: Vec<Line>| -> Vec<String> {
+            let text = |l: &Line| l.words.iter().map(|w| &w.text[..]).collect::<Vec<_>>().join(" ");
+            sort_for_reading(divided_at_columns(lines)).iter().map(text).collect()
+        };
+        let touching: &[(f64, &str)] = &[(0.0, "jane@example.com"), (101.0, "Sales"), (135.0, "North")];
+        let table = vec![line(0.0, &[(0.0, "Mail")]), line(0.0, &[(100.0, "Team")]), line(15.0, touching), line(30.0, &[(0.0, "m")]), line(30.0, &[(100.0, "East")])];
+        assert_eq!(texts(table), ["Mail", "jane@example.com", "m", "Team", "Sales North", "East"]);
+        // A title above two columns.
+        let columns = vec![line(0.0, touching), line(15.0, &[(0.0, "One")]), line(15.0, &[(100.0, "Two")]), line(30.0, &[(0.0, "a")]), line(30.0, &[(100.0, "b")])];
+        assert!(texts(columns).contains(&"jane@example.com Sales North".into()));
     }
 
     #[test]
