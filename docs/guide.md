@@ -13,7 +13,7 @@ What the editor can do, in detail. [Back to the overview](../README.md)
 | <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Save / Save as |
 | <kbd>⌘</kbd> <kbd>P</kbd> | Print |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Find text; <kbd>Enter</kbd> goes to the next place, <kbd>⇧</kbd> <kbd>Enter</kbd> to the one before |
-| <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo; the last line while writing by hand |
+| <kbd>⌘</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | Undo / Redo, also with <kbd>⌘</kbd> <kbd>Y</kbd>; the last line while writing by hand |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy text, a picture or the pages selected in the list / Paste text, a picture or pages |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>V</kbd> | Paste text so that it looks like the text on the page |
 | <kbd>Enter</kbd> | Edit the selected text, or finish typing or writing by hand |

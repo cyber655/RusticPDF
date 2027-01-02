@@ -264,6 +264,8 @@ const ROTATE_LEFT: KeyboardShortcut = cmd(Key::L);
 const ROTATE_RIGHT: KeyboardShortcut = cmd(Key::R);
 const UNDO: KeyboardShortcut = cmd(Key::Z);
 const REDO: KeyboardShortcut = cmd_shift(Key::Z);
+/// What many people are used to from Windows.
+const REDO_Y: KeyboardShortcut = cmd(Key::Y);
 
 impl App {
     pub fn new(ctx: &Context, engine: Engine, settings: Settings) -> Self {
@@ -707,7 +709,7 @@ impl App {
         let typing = in_text || self.is_typing_search() || self.form_editor.is_some();
         let in_field = self.is_typing_search() || self.form_editor.as_ref().is_some_and(|e| e.has_changed());
         let has_typed = self.has_typed_text() || in_field;
-        let (save_as, redo) = (hit(&SAVE_AS), !typing && hit(&REDO));
+        let (save_as, redo) = (hit(&SAVE_AS), !typing && (hit(&REDO) || hit(&REDO_Y)));
         let (save, undo, open) = (hit(&SAVE), !has_typed && hit(&UNDO), hit(&OPEN));
         let (new, new_tab, close) = (hit(&NEW), hit(&NEW_TAB), hit(&CLOSE));
         let print = hit(&PRINT) || hit(&PRINT_CTRL);
