@@ -1,6 +1,6 @@
 #!/bin/bash
 # Raises the version in Cargo.toml and Cargo.lock, commits that and pushes it with
-# its tag. Then it can start the deployment. Asks which part to raise, or takes it
+# its tag. Then it can release it. Asks which part to raise, or takes it
 # as an argument: ./bump-version.sh [patch|minor|major]
 #
 # If something goes wrong, just run it again: a version that is not on GitHub yet
@@ -79,8 +79,9 @@ git push --quiet --atomic origin main "v$new" ||
   fail "Version $new is only on this computer so far. Run ./bump-version.sh again to push it."
 echo "Pushed main and v$new"
 
-read -r -p "Start the deployment now? [Y/n] " answer || answer=n
+read -r -p "Release version $new now? [Y/n] " answer || answer=n
 if [[ $answer == [nN]* ]] || ! gh workflow run deploy.yml --ref "v$new"; then
-  echo "To start it on GitHub: Actions > Deploy > Run workflow, with the tag v$new."
+  echo "Version $new is not released yet. To do that on GitHub: Actions > Deploy > Run workflow, with the tag v$new."
+  exit
 fi
-echo "When it has finished, publish the draft of the release that it makes. Homebrew and WinGet then get it by themselves."
+echo "GitHub now tests and builds version $new. If all of that works, it publishes the release and brings it to Homebrew and WinGet."

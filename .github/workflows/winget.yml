@@ -1,6 +1,7 @@
 # Brings a new release to WinGet: suggests its version and checksums to
 # https://github.com/microsoft/winget-pkgs, where Microsoft checks them before
-# anyone gets them. Starts when a release is published on GitHub. If that failed,
+# anyone gets them. The workflow "Deploy" starts it after a release, and so does
+# GitHub when you publish a release by hand. If that failed,
 # start it by hand: Actions > WinGet > Run workflow. It then takes the newest
 # release. WinGet has to know an older version already: the first one is sent in
 # by hand.

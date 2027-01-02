@@ -1,8 +1,8 @@
 # Tests and builds the editor on every system. The finished files can be
 # downloaded from the page of each run. It only starts by hand: on GitHub under
 # Actions > Deploy > Run workflow. Started on a tag like "v0.2.0" instead of a
-# branch, it also makes a draft of a release, which becomes public when you
-# publish it on GitHub.
+# branch, it also publishes a release when everything has worked, and brings it to
+# Homebrew and WinGet.
 name: Deploy
 
 on:
@@ -211,12 +211,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write # To start the other workflows.
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - name: Draft of the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RusticPDF ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "RusticPDF ${GITHUB_REF_NAME#v}" --generate-notes
+      # GitHub does not start them by itself for a release that a workflow publishes.
+      - name: Start the workflows for Homebrew and WinGet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run homebrew.yml --repo "$GITHUB_REPOSITORY"
+          gh workflow run winget.yml --repo "$GITHUB_REPOSITORY"

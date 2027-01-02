@@ -29,8 +29,8 @@ powershell -ExecutionPolicy Bypass -File bundle-windows.ps1  # builds the .zip a
 
 [GitHub Actions](../.github/workflows/deploy.yml) tests and builds all systems. It only starts by hand, under **Actions →
 Deploy → Run workflow**. For a new release, run `./bump-version.sh` on `main`: it raises the version, commits it, pushes it
-with its tag, such as `v0.2.0`, and asks whether to start the workflow on that tag. That needs the [GitHub
-CLI](https://cli.github.com). Then publish the draft that appears under Releases. [Another
+with its tag, such as `v0.2.0`, and asks whether to release it. That needs the [GitHub CLI](https://cli.github.com). The
+workflow then runs on that tag and publishes the release when all tests and builds have worked. [Another
 workflow](../.github/workflows/homebrew.yml) then brings it to Homebrew, by updating the cask in
 [homebrew-tap](https://github.com/cyber655/homebrew-tap). [A third one](../.github/workflows/winget.yml) suggests it to
 [WinGet](https://github.com/microsoft/winget-pkgs), where Microsoft checks it first. It needs the secret `WINGET_TOKEN`: a

@@ -1,5 +1,6 @@
 # Brings a new release to Homebrew: puts its version and checksum into the cask
-# in the repository homebrew-tap. Starts when a release is published on GitHub.
+# in the repository homebrew-tap. The workflow "Deploy" starts it after a release,
+# and so does GitHub when you publish a release by hand.
 # If that failed, start it by hand: Actions > Homebrew > Run workflow. It then
 # takes the newest release.
 name: Homebrew
