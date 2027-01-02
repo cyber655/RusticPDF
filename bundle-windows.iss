@@ -54,6 +54,8 @@ de.UpdateText=Version %1 ist installiert. Klicken Sie auf "Aktualisieren", um si
 de.UpdateButton=&Aktualisieren
 de.SameVersion=Version %1 ist bereits installiert. Klicken Sie auf "Installieren", um sie noch einmal zu installieren.
 de.NewerVersion=Version %1 ist bereits installiert und neuer als diese.%n%nTrotzdem Version %2 installieren?
+en.RemoveSettings=Also remove your settings and the list of recent files?
+de.RemoveSettings=Sollen auch die Einstellungen und die Liste der letzten Dateien entfernt werden?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -122,7 +124,12 @@ end;
 function WaitUntilClosed(App: String): Boolean;
 var
   Waited: Integer;
+  Text: String;
 begin
+  if IsUninstaller then
+    Text := SetupMessage(msgUninstallAppRunningError)
+  else
+    Text := SetupMessage(msgSetupAppRunningError);
   Result := True;
   Waited := 0;
   while Result and IsRunning(App) do begin
@@ -130,7 +137,7 @@ begin
       Sleep(200);
       Waited := Waited + 200;
     end else
-      Result := SuppressibleMsgBox(FmtMessage(SetupMessage(msgSetupAppRunningError), ['RusticPDF']),
+      Result := SuppressibleMsgBox(FmtMessage(Text, ['RusticPDF']),
         mbInformation, MB_OKCANCEL, IDCANCEL) = IDOK;
   end;
 end;
@@ -264,4 +271,32 @@ begin
     Files := '"' + Files + '"';
   end;
   Exec(UpdatingApp, Files, '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+// Asks whether the settings should go, too. A silent uninstaller keeps them.
+procedure RemoveSettings;
+var
+  Folder: String;
+begin
+  // The same as in src/app/settings.rs.
+  Folder := ExpandConstant('{userappdata}\RusticPDF');
+  if UninstallSilent or not DirExists(Folder) then
+    Exit;
+  if MsgBox(CustomMessage('RemoveSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    DelTree(Folder, True, True, True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}\RusticPDF.exe');
+  // An open app could not be removed, and would save its settings again at the end.
+  if (CurUninstallStep = usAppMutexCheck) and IsRunning(App) then begin
+    CloseWindows(App);
+    if not WaitUntilClosed(App) then
+      Abort;
+  end;
+  if CurUninstallStep = usPostUninstall then
+    RemoveSettings;
 end;

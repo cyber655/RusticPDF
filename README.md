@@ -113,6 +113,14 @@ The editor tells you about new versions. On a Mac and on Windows, one click inst
 on Windows, download it again.
 The daily check sends nothing about your files, and you can turn it off in the settings.
 
+### Uninstall
+
+On Windows, you are asked whether to remove your settings and the list of recent files, too. Elsewhere they stay, unless you remove
+them:
+
+- **Mac**: `brew uninstall --zap rusticpdf`, or move the app and `~/Library/Application Support/RusticPDF` to the trash
+- **Linux**: delete the folder `~/.config/RusticPDF`
+
 ## License
 
 [Apache 2.0](LICENSE). If you pass the editor on, include the [NOTICE](NOTICE) file. The libraries and fonts in it

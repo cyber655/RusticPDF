@@ -203,6 +203,7 @@ jobs:
           Start-Process "$folder\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
           if (Test-Path "$folder\RusticPDF.exe") { throw "The app is still there" }
           if (Test-Path HKCU:\Software\Classes\RusticPDF.pdf) { throw "The entry for PDFs is still there" }
+          if (-not (Test-Path "$env:APPDATA\RusticPDF")) { throw "The settings are gone, but nobody was asked" }
 
   release:
     if: github.ref_type == 'tag'
