@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 551 1055" width="551" height="1055">
+<!-- The picture on the last page of the installer for Windows: the crab of icon.svg and the name. installer-light.png is made from
+this file, and installer-dark.png with #7E2320 instead of #B3302C and #E4E4E7 instead of #fff. -->
+<rect width="551" height="1055" fill="#B3302C"/>
+<text x="275.5" y="230" text-anchor="middle" font-family="Figtree, sans-serif" font-size="88" font-weight="700" fill="#fff">RusticPDF</text>
+<g transform="translate(-82.9 322) scale(.7)">
+<path d="M262 400Q262 540 380 590M762 400Q762 540 644 590" fill="none" stroke="#F3B9B2" stroke-width="54" stroke-linecap="round"/>
+<path d="M346 640V530A166 150 0 0 1 678 530V640Z" fill="#F3B9B2"/>
+<path d="M446 420V330M578 420V330" fill="none" stroke="#F3B9B2" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M257 381L336 329A86 86 0 1 1 262 286Z" fill="#F3B9B2" stroke="#F3B9B2" stroke-width="18" stroke-linejoin="round"/>
+<path d="M767 381L762 286A86 86 0 1 1 688 329Z" fill="#F3B9B2" stroke="#F3B9B2" stroke-width="18" stroke-linejoin="round"/>
+<circle cx="446" cy="308" r="62" fill="#fff"/>
+<circle cx="446" cy="314" r="30" fill="#B3302C"/>
+<circle cx="578" cy="308" r="62" fill="#fff"/>
+<circle cx="578" cy="314" r="30" fill="#B3302C"/>
+<path d="M344 518H680A76 76 0 0 1 756 594V1060H268V594A76 76 0 0 1 344 518Z" fill="#B3302C"/>
+<path d="M344 540H680A54 54 0 0 1 734 594V1060H290V594A54 54 0 0 1 344 540Z" fill="#fff"/>
+<rect x="366" y="640" width="292" height="36" rx="18" fill="#B3302C"/>
+<rect x="366" y="720" width="292" height="36" rx="18" fill="#B3302C"/>
+<rect x="366" y="800" width="292" height="36" rx="18" fill="#B3302C"/>
+<rect x="366" y="880" width="180" height="36" rx="18" fill="#B3302C"/>
+</g>
+</svg>

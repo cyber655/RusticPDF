@@ -28,12 +28,22 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #endif
 MinVersion=10.0
+; Everything goes into the folder of the user. Another one can be given with /DIR=.
+DisableDirPage=yes
 ; Only asks if Windows is in neither of the two languages.
 ShowLanguageDialog=auto
 ChangesAssociations=yes
 SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\RusticPDF.exe
-WizardStyle=modern
+; Light or dark like Windows. Needs Inno Setup 6.7 or newer.
+WizardStyle=modern dynamic windows11 hidebevels
+; On the last page, and at the top right of the others.
+WizardImageFile=assets\installer-light.png
+WizardImageFileDynamicDark=assets\installer-dark.png
+WizardSmallImageFile=assets\icon.png
+WizardSmallImageFileDynamicDark=assets\icon.png
+WizardSmallImageBackColor=none
+WizardSmallImageBackColorDynamicDark=none
 Compression=lzma2
 SolidCompression=yes
 OutputDir=dist

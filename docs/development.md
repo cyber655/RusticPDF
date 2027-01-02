@@ -5,7 +5,7 @@ How the editor is built and released. [Back to the overview](../README.md)
 ## Build
 
 You need [Rust](https://rustup.rs), and Python for the bundle scripts. On Windows, everything works in PowerShell. If you
-want the installer, you also need [Inno Setup](https://jrsoftware.org/isdl.php) there.
+want the installer, you also need [Inno Setup](https://jrsoftware.org/isdl.php) 6.7 or newer there.
 
 ```sh
 ./fetch-ocr.sh              # downloads the models that recognize text in scans
