@@ -13,7 +13,7 @@ use crate::flow::{
     unit_text, usual_text, visible_units, word_of,
 };
 use crate::font::{Code, Font, Style, UNKNOWN};
-use crate::geom::{Affine, Point, Quad, quad_of};
+use crate::geom::{Affine, Point, Quad, quad_center, quad_contains, quad_of};
 use crate::group::{Group, picture_area};
 use crate::lexer::{Op, Token, fmt_num, parse};
 use crate::ocr;
@@ -23,7 +23,7 @@ use crate::scene::{
     BOX_MARK, BREAK_MARK, Bounds, Item, Line, OpRef, Picture, Place, Rgb, Run, SCAN_MARK, Scene, Selection, StreamCtx, TextBox, Unit,
     WORD_MARK,
 };
-use crate::shape::{Shape, Style as Look};
+use crate::shape::{Shape, Style as Look, order};
 use anyhow::{Context, Result, bail};
 pub use backdrop::Backdrop;
 pub use draw::{Mark, NewShape, add_shape, mark_text, marks_on, unmark_text};
@@ -83,18 +83,18 @@ pub struct Cut {
     pub lift: f64,
 }
 
-/// Move, rotate or scale the selection. `m` works in page space.
+/// Move, rotate or scale the selection. `m` works in page space. What was recognized in a
+/// scan goes along with it.
 pub fn transform(pdf: &mut Pdf, scene: &Scene, sel: &Selection, m: &Affine) -> Result<()> {
+    let moved = |group: &Group| {
+        let mut edit = PageEdit::of_group(scene, group, *m, 0);
+        edit.move_recognized(scene, &group.pictures, *m);
+        edit
+    };
     match sel {
-        Selection::Picture(i) => {
-            let pic = &scene.pictures[*i];
-            let ctx = &scene.streams[pic.stream];
-            let state = State::at(ctx, pic.op, &scene.page_box);
-            let bytes = moved_ops(ctx, &state, &(pic.op..pic.op + 1), m)?;
-            write_stream(pdf, scene, pic.stream, vec![Replacement { op: pic.op, bytes }], vec![])
-        }
+        Selection::Picture(i) => moved(&Group { pictures: vec![*i], ..Group::default() }).write(pdf, scene),
         Selection::Drawing(all) => reshape(pdf, scene, all, m, &Look::default()),
-        Selection::Group(group) => PageEdit::of_group(scene, group, *m, 0).write(pdf, scene),
+        Selection::Group(group) => moved(group).write(pdf, scene),
         _ => restyle(pdf, scene, &scene.parts(sel), Clips::Leave, |p| p.transform = Some(*m)),
     }
 }
@@ -1432,6 +1432,8 @@ enum Clips {
 struct PageEdit {
     clips: Clips,
     runs: Vec<(usize, Vec<Part>)>,
+    /// Text that cannot be seen, but belongs to a scan that moves.
+    unseen: Vec<(Run, Vec<Part>)>,
     others: Vec<Moved>,
 }
 
@@ -1794,6 +1796,47 @@ impl PageEdit {
         out
     }
 
+    /// Move what was recognized in some scans: the patches on their old letters, the new text
+    /// and the invisible one. Otherwise the old letters would show up next to the new ones.
+    fn move_recognized(&mut self, scene: &Scene, scans: &[usize], transform: Affine) {
+        // The topmost picture behind something, unless that is a patch.
+        let scan_behind = |at: Point, place: &[usize]| {
+            let is_behind = |(i, p): &(usize, &Picture)| {
+                !p.is_patch
+                    && order(scene, p.stream, p.op)[..] < *place
+                    && quad_contains(&scene.quad(&Selection::Picture(*i)), at, 0.5)
+            };
+            let behind = scene.pictures.iter().enumerate().filter(is_behind);
+            behind.max_by_key(|(_, p)| order(scene, p.stream, p.op)).map(|(i, _)| i).filter(|i| scans.contains(i))
+        };
+        // Also what is off the page, or it would be left there when the scan comes back.
+        let mut patched = BTreeSet::new();
+        for p in scene.pictures.iter().chain(&scene.hidden_pictures).filter(|p| p.is_patch) {
+            let quad = quad_of(&p.matrix, 0.0, 0.0, 1.0, 1.0);
+            let Some(scan) = scan_behind(quad_center(&quad), &order(scene, p.stream, p.op)) else { continue };
+            patched.insert(scan);
+            let mut area = Bounds::EMPTY;
+            area.add(&quad);
+            self.others.push(Moved { stream: p.stream, ops: p.op..p.op + 1, area, transform, sheet: 0 });
+        }
+        let scan_of = |run: &Run| {
+            run.scan_line?;
+            scan_behind(run.matrix_at(run.width / 2.0).apply((0.0, 0.0)), &order(scene, run.stream, run.op))
+        };
+        let whole = |run: &Run| {
+            let items = run.items.iter().map(|i| Piece::Original(*i)).collect();
+            vec![Part { items, transform: Some(transform), ..Part::default() }]
+        };
+        for (i, run) in scene.runs.iter().enumerate() {
+            // Without patches, the background is gone, and the text is on its own.
+            if scan_of(run).is_some_and(|scan| patched.contains(&scan)) {
+                self.runs.push((i, whole(run)));
+            }
+        }
+        let unseen = scene.scanned.iter().chain(&scene.hidden).filter(|r| scan_of(r).is_some());
+        self.unseen.extend(unseen.map(|r| (r.clone(), whole(r))));
+    }
+
     /// Move a whole line as it is.
     fn move_line(&mut self, scene: &Scene, line: usize, transform: Affine, sheet: usize, breaks: Option<usize>) {
         for (i, r) in scene.lines[line].runs.iter().enumerate() {
@@ -1821,8 +1864,8 @@ impl PageEdit {
             Other(&'a Moved),
         }
         let mut jobs: BTreeMap<(usize, usize), Job> = BTreeMap::new();
-        for (run, parts) in &self.runs {
-            let run = &scene.runs[*run];
+        let seen = self.runs.iter().map(|(run, parts)| (&scene.runs[*run], parts));
+        for (run, parts) in seen.chain(self.unseen.iter().map(|(run, parts)| (run, parts))) {
             if sheet == 0 || parts.iter().any(|p| p.sheet == sheet) {
                 jobs.insert((run.stream, run.op), Job::Text(run, parts));
             }

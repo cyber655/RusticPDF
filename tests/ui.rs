@@ -10,7 +10,7 @@ use rusticpdf::app::updates::{Source, Version};
 use rusticpdf::app::{App, Screen, Settings, WindowPlace};
 use rusticpdf::document::Pdf;
 use rusticpdf::edit::{TracedPage, add_traced};
-use rusticpdf::geom::quad_center;
+use rusticpdf::geom::{Affine, quad_center};
 use rusticpdf::ocr::{Reader, Scan};
 use rusticpdf::pdfium::{Engine, View};
 use rusticpdf::picture::NewPicture;
@@ -6421,6 +6421,33 @@ fn the_background_can_go_after_the_text_was_recognized() {
     assert!(read.pictures.iter().all(|p| !p.is_patch && p.matrix.det().abs() < 0.5 * 612.0 * 792.0));
     let now = lines(&mut h, 0);
     assert!(with_scan.iter().all(|l| now.iter().filter(|n| *n == l).count() == 1), "{with_scan:?} {now:?}");
+}
+
+#[test]
+fn what_was_recognized_moves_with_the_scan() {
+    let mut h = open_scan("moved_scan");
+    recognize(&mut h, "This page (1)");
+    // Where the scan, its patches and the text are, also if that is not on the page.
+    let places = |h: &mut Ui| {
+        let s = scene(h, 0);
+        let pictures = s.pictures.iter().chain(&s.hidden_pictures).map(|p| (p.matrix.e, p.matrix.f));
+        let text = s.runs.iter().chain(&s.hidden).map(|r| r.matrix_at(0.0)).map(|m| (m.e, m.f));
+        pictures.chain(text).collect::<Vec<(f64, f64)>>()
+    };
+    let before = places(&mut h);
+    assert!(scene(&mut h, 0).pictures.iter().any(|p| p.is_patch));
+    // Far enough that some of it is off the page, and back again.
+    for (dx, moved) in [(300.0, 300.0), (-300.0, 0.0)] {
+        let page = scene(&mut h, 0);
+        let pdf = &mut app(&mut h).open.as_mut().unwrap().pdf;
+        rusticpdf::edit::transform(pdf, &page, &Selection::Picture(0), &Affine::translate(dx, 0.0)).unwrap();
+        pdf.commit("Move");
+        settle(&mut h);
+        let now = places(&mut h);
+        assert_eq!(now.len(), before.len());
+        let is_moved = |a: &(f64, f64)| now.iter().any(|b| (b.0 - a.0 - moved).abs() < 0.1 && (b.1 - a.1).abs() < 0.1);
+        assert!(before.iter().all(is_moved), "{before:?} {now:?}");
+    }
 }
 
 #[test]

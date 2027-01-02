@@ -63,7 +63,7 @@ pub const SCAN_MARK: &[u8] = b"EdScan";
 pub const WORD_MARK: &[u8] = b"EdWord";
 
 /// In pictures of paper on top of letters in a scan that have become real text.
-/// They belong to the scan, so they cannot be selected and never move.
+/// They belong to the scan, so they cannot be selected and only move together with it.
 pub const PATCH: &[u8] = b"PdfEditor_Patch";
 
 /// The box some text is in.

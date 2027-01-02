@@ -212,6 +212,7 @@ Good to know:
   The lower it is, the more words are read twice, and the longer it takes. Below 10 %, clear pages can even get worse.
 - Lines that are too unclear stay a picture. The search finds them, and a click makes text of them, too.
 - If such a line is below a text that gets longer, nothing moves down for that text: the line belongs to the scan and stays.
+- With “Keep”, the new text moves along if you move the scan.
 - With “Keep”, the old letters are only covered, so they are still in the file. To remove something for good, black it out.
 - Nothing leaves your computer. You can go on working meanwhile, and undo takes back all pages at once.
 - It is made for printed text in Latin, Greek and Cyrillic letters, not for handwriting.
